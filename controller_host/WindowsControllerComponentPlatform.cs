@@ -58,6 +58,7 @@ internal sealed class WindowsControllerComponentPlatform : IControllerComponentP
         => ControllerRuntimeRecovery.Reconcile(this, owned, retireConfiguration);
 
     public void PreparePayloadTools() => signingTools = ControllerSigningTools.Find();
+    public bool HasWindowsSignedPayload => ControllerSignedPayload.Embedded;
 
     public ControllerSignerProof PrepareSigner(ControllerComponentRecord value)
     {
@@ -97,12 +98,19 @@ internal sealed class WindowsControllerComponentPlatform : IControllerComponentP
 
     public ControllerPayloadProof BuildAndVerifyPayload(ControllerComponentRecord value)
     {
-        if (identity is null) throw new CryptographicException("The exact controller signer is not open.");
         if (value.PayloadHashes.Count == 6)
         {
             HoldPayload(value);
             return new(value.PayloadDirectory, value.PayloadHashes);
         }
+        if (value.WindowsSigned)
+        {
+            var payload = ControllerSignedPayload.Stage(Storage, value, Save);
+            value.PayloadHashes = payload.Files;
+            HoldPayload(value);
+            return payload;
+        }
+        if (identity is null) throw new CryptographicException("The exact controller signer is not open.");
         staged = new ControllerStagedPayload(Storage, signingTools
             ?? throw new InvalidOperationException("Controller signing tools were not prepared."));
         return staged.Build(value, identity.Certificate, Save);
@@ -130,11 +138,17 @@ internal sealed class WindowsControllerComponentPlatform : IControllerComponentP
             if (!new HashSet<string>(Directory.EnumerateFiles(value.PayloadDirectory).Select(Path.GetFileName)!, StringComparer.OrdinalIgnoreCase).SetEquals(files.Keys)
                 || Directory.EnumerateDirectories(value.PayloadDirectory).Any())
                 throw new IOException("Unlisted prepared controller content was rejected.");
-            ControllerSignatureVerifier.VerifyPackage(Path.Combine(value.PayloadDirectory, "hidmaestro.cat"),
-                Path.Combine(value.PayloadDirectory, "HIDMaestro.dll"), files["HIDMaestro.dll"], files["hidmaestro.inf"], value.CertificateDer);
-            ControllerSignatureVerifier.VerifyPackage(Path.Combine(value.PayloadDirectory, "hidmaestro_xusb.cat"),
-                Path.Combine(value.PayloadDirectory, "HMXInput.dll"), files["HMXInput.dll"], files["hidmaestro_xusb.inf"], value.CertificateDer);
+            VerifyPreparedPackage("hidmaestro", "HIDMaestro.dll");
+            VerifyPreparedPackage("hidmaestro_xusb", "HMXInput.dll");
             payloadLeases.AddRange(files.Values); files.Clear();
+
+            void VerifyPreparedPackage(string stem, string driver)
+            {
+                var catalog = Path.Combine(value.PayloadDirectory, stem + ".cat");
+                var inf = files[stem + ".inf"];
+                if (value.WindowsSigned) ControllerSignedPayload.VerifyPackage(catalog, files[driver], inf);
+                else ControllerSignatureVerifier.VerifyPackage(catalog, files[driver].Name, files[driver], inf, value.CertificateDer);
+            }
         }
         finally { foreach (var stream in files.Values) stream.Dispose(); }
     }

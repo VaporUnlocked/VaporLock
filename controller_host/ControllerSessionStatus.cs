@@ -19,7 +19,7 @@ internal sealed class ControllerSessionStatus : IDisposable
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VaporLock", "controller-sessions");
         path = Path.GetFullPath(requested);
         if (!Path.GetDirectoryName(path)!.Equals(root, StringComparison.OrdinalIgnoreCase)
-            || !Regex.IsMatch(Path.GetFileName(path), @"\A(?:install|uninstall|session)-[0-9a-f]{32}\.json\z", RegexOptions.CultureInvariant))
+            || !Regex.IsMatch(Path.GetFileName(path), @"\A(?:install|uninstall|repair|session)-[0-9a-f]{32}\.json\z", RegexOptions.CultureInvariant))
             throw new IOException("Controller status output is outside its generated session folder.");
         var chain = new Stack<string>();
         for (var item = new DirectoryInfo(root); item is not null; item = item.Parent) chain.Push(item.FullName);

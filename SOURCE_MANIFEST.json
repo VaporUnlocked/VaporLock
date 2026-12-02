@@ -25,7 +25,7 @@
     {
       "path": "CMakeLists.txt",
       "bytes": 28565,
-      "sha256": "c20d10b4f0ab9a5db1ade8eb9c9b1d3f484e1f3b22752ea6cb6ec5602991bbfa"
+      "sha256": "6218ba8574f10cd7b79eaa2026f5811e9ff9fb16e50be2ffdf08b5af5608c1b5"
     },
     {
       "path": "CMakePresets.json",
@@ -44,8 +44,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8154,
-      "sha256": "03f5d3ee628f22cb0882bc302ed1c5025e091f0d8e5fccc022a593bd7eaffdd9"
+      "bytes": 8569,
+      "sha256": "7a7852a22d5318b5dd7edb56aff1e7e17b0281506c932d0e6ac4ba0b2ff856e7"
     },
     {
       "path": "RunGui.bat",
@@ -64,8 +64,8 @@
     },
     {
       "path": "VaporLock-Settings-Guide.html",
-      "bytes": 1664227,
-      "sha256": "7278e3e1be52699962b12da70a90c25c81271671b118fae0485c28984b74a200"
+      "bytes": 1664381,
+      "sha256": "005b9430fccd34b147c4b7dabb3b7f62511c66031557f69e38d228e2416a590f"
     },
     {
       "path": "aim-testing-suite/BUNDLED_LICENSES.txt",
@@ -75,7 +75,7 @@
     {
       "path": "aim-testing-suite/CMakeLists.txt",
       "bytes": 3399,
-      "sha256": "0ad3969d15488efbbc21e0493f35b3776aa290042eefa673dc626063bb4dd1de"
+      "sha256": "abe57df1fd1d74028015e7917e47701daf735752de4d3e6e9fe104f333c56bc4"
     },
     {
       "path": "aim-testing-suite/LICENSE",
@@ -1304,8 +1304,8 @@
     },
     {
       "path": "app/Win32VaporLock.cpp",
-      "bytes": 358054,
-      "sha256": "73184a17633f8a457ee9ff83e78ec70db3928df71f6413fdd3b262223b888c28"
+      "bytes": 351781,
+      "sha256": "eb2d27bbc2fd277f6c10f000d58e1ed06792bc753f2fc82c6732967b0da97214"
     },
     {
       "path": "app/WindowCapture.cpp",
@@ -11989,13 +11989,18 @@
     },
     {
       "path": "controller_host/ControllerComponentTransaction.cs",
-      "bytes": 13758,
-      "sha256": "9ae9b0ca02d25cd64145f718a72e5f7684a8ec44b83bcc173c5cacf6fb69d58a"
+      "bytes": 15238,
+      "sha256": "f8c2e39e7b9d6b33a70d29da6989af48df981e025d3a8339eaf75d7dcf24a011"
     },
     {
       "path": "controller_host/ControllerFrameReader.cs",
       "bytes": 4181,
       "sha256": "40090a0eb07317f03c71780ea34b4f90379de8641d5dca23c7a53a6dcd92a028"
+    },
+    {
+      "path": "controller_host/ControllerLegacyRepair.cs",
+      "bytes": 3171,
+      "sha256": "0fb1aeaa434f52c8ba971591bf9c8c99be2ef038b801ce264077e153e4ff0fd0"
     },
     {
       "path": "controller_host/ControllerProtectedStorage.cs",
@@ -12019,8 +12024,8 @@
     },
     {
       "path": "controller_host/ControllerRuntimeOwnership.cs",
-      "bytes": 23755,
-      "sha256": "9acb776fa484333aa5d48e4c670d111bdba414559274a4471cbc9f10db7308e0"
+      "bytes": 24595,
+      "sha256": "5b6c6cd97cb10b4cf43e949e980f414a025df84884799563dcb87c1397f673b9"
     },
     {
       "path": "controller_host/ControllerRuntimeRecovery.cs",
@@ -12028,14 +12033,29 @@
       "sha256": "9faa9daf29956196c86c7972ca1f25fb1a993666b04a86ee9306c7f914f97468"
     },
     {
+      "path": "controller_host/ControllerSessionService.cs",
+      "bytes": 9551,
+      "sha256": "124ab1f41c3058d882bbf32dde106c78d01f63ca8ecb3c7a9ffbb88f08937e1a"
+    },
+    {
+      "path": "controller_host/ControllerSessionServiceRegistration.cs",
+      "bytes": 14867,
+      "sha256": "5f73bd9b04cf296b02c774863986d2303f702b59f5d1aa014cb3ed2cc9649cb4"
+    },
+    {
       "path": "controller_host/ControllerSessionStatus.cs",
-      "bytes": 5283,
-      "sha256": "20827163d6781f0a7a678a38b9a981896d3b331936326614ecff72ca83cb31a9"
+      "bytes": 5290,
+      "sha256": "1435a28fa77800d5e77b9951e006e6cb391e717d0227a67aac1528d477c9bd4b"
     },
     {
       "path": "controller_host/ControllerSignatureVerifier.cs",
       "bytes": 14529,
       "sha256": "41f15be3d37af8f0c09884c801727ecebf479fe78a601e9f57b3091043c4d22d"
+    },
+    {
+      "path": "controller_host/ControllerSignedPayload.cs",
+      "bytes": 4008,
+      "sha256": "edd1b504148c6ac2aedbff1513c2061c44cd66e0b45e25f2356aced96ab2471d"
     },
     {
       "path": "controller_host/ControllerSigningIdentity.cs",
@@ -12058,24 +12078,44 @@
       "sha256": "a239f6acc702a6f32ffdff97c988be723b2e49c05f4b84c24b87358d76480faf"
     },
     {
+      "path": "controller_host/ControllerUsbTransport.cs",
+      "bytes": 4263,
+      "sha256": "8be7789c14eb95e36f56dfd7d92d5fabefc4ea38b18f7ac7a05cc1cc075fef35"
+    },
+    {
+      "path": "controller_host/ControllerWindowsDriverTrust.cs",
+      "bytes": 4222,
+      "sha256": "a7b30dbc35a70ce221e6a1a2baa2cdd4806027eedf0e2f1e8cc5591b15e6a849"
+    },
+    {
       "path": "controller_host/ControllerWindowsPackages.cs",
-      "bytes": 9078,
-      "sha256": "bca262eedfb205d2143a21b2a33b47ce29b44b0dac9fe02aab33cb1dcf453f92"
+      "bytes": 9891,
+      "sha256": "e29b246bd6cc1fbdd2d86ae5eebf3ec48f486811ed1eda851865db7a7d308730"
+    },
+    {
+      "path": "controller_host/ControllerWindowsServiceRunner.cs",
+      "bytes": 3191,
+      "sha256": "9fba70dd9010852087d185a1d8222dca60b133ca25e1413bdb54f3bf0cb7092f"
+    },
+    {
+      "path": "controller_host/ControllerXInputSlots.cs",
+      "bytes": 5243,
+      "sha256": "dbcd9b7f2043242d502dea75aeec471790e23eb44861590a0126d2f6150c0205"
     },
     {
       "path": "controller_host/Program.cs",
-      "bytes": 23804,
-      "sha256": "6a165de8e100a9a7d85a011ef9166049a980e462744480d1035753d51fc7f534"
+      "bytes": 32234,
+      "sha256": "dc8da2ed74036c701835464b4ea5cba5fd76c934ac6bfb016626cc18eab3bdcc"
     },
     {
       "path": "controller_host/VaporLockControllerHost.csproj",
-      "bytes": 2450,
-      "sha256": "1d92c9bd16390cd55685ed95cca8c0a8c8894a5cbded14ff09e8ab3317e896a9"
+      "bytes": 3370,
+      "sha256": "4bdf5591d6f2c40c01368612564a96dfc64be095964feb99bb661ff7f9b07985"
     },
     {
       "path": "controller_host/WindowsControllerComponentPlatform.cs",
-      "bytes": 14087,
-      "sha256": "0f5b613a72d8b61f1cfb66f2b0cba8c2b2000d24d6d717f9b27f905a649dee77"
+      "bytes": 14497,
+      "sha256": "b5f26ece685a611c625b2f834eb130dde1d017ac48261b33b50eb2cc8a0263d6"
     },
     {
       "path": "controller_host/hidmaestro_integration/EmbeddedResources.props",
@@ -12439,8 +12479,8 @@
     },
     {
       "path": "docs/RELEASE_NOTES.md",
-      "bytes": 6737,
-      "sha256": "42a1941665f1d3a8f3a42c4860599684d5b9563287d4c6909ef32605a0980df3"
+      "bytes": 7998,
+      "sha256": "2acbeaed12996415b5d2fe4f2ddac4460cdf914a457c9c573ebd729a45bfa316"
     },
     {
       "path": "docs/settings-guide/source.html",
@@ -12459,28 +12499,28 @@
     },
     {
       "path": "guides/VaporLock_Settings_Guide_de.html",
-      "bytes": 1669648,
-      "sha256": "c1b353bf105cb6a4edee166352558934759860b6a2bdf500a14704514ca33737"
+      "bytes": 1669830,
+      "sha256": "bc8a40b4a91a59c970ec969a5f16eca13714f9548606285f5304f2a5b49d207b"
     },
     {
       "path": "guides/VaporLock_Settings_Guide_en.html",
-      "bytes": 1666756,
-      "sha256": "2c0724a539d644579d58ccfd429a634bd2fb64031c139758343f726484bc0cfa"
+      "bytes": 1666909,
+      "sha256": "524caad403b405fc3a4bafa898050c2446e9b37b059b608a7910142cc147b20f"
     },
     {
       "path": "guides/VaporLock_Settings_Guide_fr.html",
-      "bytes": 1670491,
-      "sha256": "6b80826d5dc2f5f4d99d737b5887c0c251efcd79093609d5e9e0f844f79e1be1"
+      "bytes": 1670714,
+      "sha256": "64488d16496765072d427a845db428f757420e8ab670909e4e48af077447b742"
     },
     {
       "path": "guides/VaporLock_Settings_Guide_ru.html",
-      "bytes": 1684375,
-      "sha256": "c4f42eb3f37adb07e993071180c168243c25c59b020aebdb23901a0e11ac32a8"
+      "bytes": 1684689,
+      "sha256": "bbad544d682c0f91d6dda31ff22560fecfddb972290dd3b5e1e841a1882ec15d"
     },
     {
       "path": "guides/VaporLock_Settings_Guide_zh-CN.html",
-      "bytes": 1664407,
-      "sha256": "bb2eaf307adb7099849b05faafdde5cf336ff1340eeac8a43e8491de69301956"
+      "bytes": 1664558,
+      "sha256": "f4345247020364a7106058b45e785beec024ca00c1c2e78e93a71aff58394656"
     },
     {
       "path": "hardware/README.md",
@@ -12510,7 +12550,7 @@
     {
       "path": "product_version.txt",
       "bytes": 7,
-      "sha256": "8f74f4a02b9f7e225a14ea2a775d0c0ae6e7a683a546e7ecb50af3823f5d6fcc"
+      "sha256": "2ba6fd74b89fc9b132bedccf4d179978eef150b2d80aa8bd0b54fdcf3bcd70ca"
     },
     {
       "path": "requirements-community.txt",
@@ -12531,6 +12571,11 @@
       "path": "selection/TargetSelector.h",
       "bytes": 327,
       "sha256": "08daad77e5c4c4ccc96351436bbecd6e73db17ff00f12ff12597a3a6bdb22c2b"
+    },
+    {
+      "path": "tests/ControllerComponent.Tests.csproj",
+      "bytes": 694,
+      "sha256": "ab4ce70c260bddf3f2c64aab0a5f57b8054f2b2766bf46f99976bb1033abfc29"
     },
     {
       "path": "tests/aim_output_tests.h",
@@ -12571,6 +12616,11 @@
       "path": "tests/compensation_output_tests.h",
       "bytes": 10420,
       "sha256": "2b4f50ed3264a990725eda5ac9f29a7d4f1024c7ea777dd20c06a7e906e47b7c"
+    },
+    {
+      "path": "tests/controller_component_tests.cs",
+      "bytes": 8932,
+      "sha256": "029564cfc8caeb919a0354a2c52f6567e71f3620101928c3f077c188e0993b3a"
     },
     {
       "path": "tests/controller_pipe_tests.h",
@@ -12659,8 +12709,8 @@
     },
     {
       "path": "tests/test_community_package.py",
-      "bytes": 3733,
-      "sha256": "62fe5dd188b5fecbdc37b7736a4cb885768e620d7d4d21a3fff5cf98559ba02d"
+      "bytes": 4516,
+      "sha256": "dac3ef9b22d3232cc67c30f27efe828f2d7d3d79458391c66442ea7d66016682"
     },
     {
       "path": "tests/test_public_build_tools.py",
@@ -12744,8 +12794,8 @@
     },
     {
       "path": "tools/build_controller_host.ps1",
-      "bytes": 9339,
-      "sha256": "572bf47e67fad9c69ce1278ffe9d1200e7998785bcfe7a3ccbb7abcfcea7bd8c"
+      "bytes": 14858,
+      "sha256": "8c444cb7972f7aa64fb276f00c0a40ff600a29a1bd4e5f76895dcb4f01e83d63"
     },
     {
       "path": "tools/build_public_client.py",
@@ -12759,8 +12809,8 @@
     },
     {
       "path": "tools/export_public_source.py",
-      "bytes": 37359,
-      "sha256": "2a3c3e18119df7d3322682b08f2814c8ab163ab29e51dac1efd6432867295db5"
+      "bytes": 37432,
+      "sha256": "81a3056c02ead1e3f951b85869ef735ce4f846a907d2edc9383b33425a73e014"
     },
     {
       "path": "tools/fetch_sam_weights.py",
@@ -12769,8 +12819,8 @@
     },
     {
       "path": "tools/package_community_release.py",
-      "bytes": 12807,
-      "sha256": "b819348a2d7a8b71b6e4350f1019c97158d3479d9652a7e97069574c74452fdf"
+      "bytes": 13213,
+      "sha256": "9493e4b8ee17745adcacfcca36ce3646df2d0eade7102ad7ea2799c2561b4d6f"
     },
     {
       "path": "tools/refresh_public_manifests.py",
@@ -13228,11 +13278,6 @@
       "sha256": "c775ee83345be8d5e8f127135053af3645a446967536640408ceeaf75f41e830"
     },
     {
-      "path": "ui/controller_bridge_install.py",
-      "bytes": 4661,
-      "sha256": "45b98bae277bd366d4846485413fbf3feb731ec044263a9e9fb79c034e6f8714"
-    },
-    {
       "path": "ui/controller_thresholds.py",
       "bytes": 1011,
       "sha256": "dafe14695119ca2a4111bc61d92c1e4473ccf47ddc450b634bd4316ed2b14cb0"
@@ -13304,8 +13349,8 @@
     },
     {
       "path": "ui/default_profile.py",
-      "bytes": 8478,
-      "sha256": "48090d376b9a1aabdf2fbbe0051878547489030808c9d7ec1aefccf24d3b11a0"
+      "bytes": 8475,
+      "sha256": "0bebc2e99ad94355449f79924a3eefaa180b78d48c1eb597fec4c1c6e047f55f"
     },
     {
       "path": "ui/dependency_install_lock.py",
@@ -13364,8 +13409,8 @@
     },
     {
       "path": "ui/localization.py",
-      "bytes": 305487,
-      "sha256": "9045bf36427c88ad0b291bfae975a72e043228465147afaf4ad4732a35b4c1f6"
+      "bytes": 310879,
+      "sha256": "bad6f6e1232bebd262ee33b8f0ec750f49096016d6a5aaf5644a90bf52b27a98"
     },
     {
       "path": "ui/mission_icons.py",
@@ -13504,8 +13549,8 @@
     },
     {
       "path": "ui/settings_guide.py",
-      "bytes": 41410,
-      "sha256": "37b1b8aebaf19e6d4a4ee5f3547f7539d1071ba89267b5c2a5d527f6be6a91c2"
+      "bytes": 41435,
+      "sha256": "137c756a34bdb1bf7c5fbe873aa3d17f2481f0bcd44c55a13bb2ff49d4e26c02"
     },
     {
       "path": "ui/shared_preview.py",
@@ -13574,8 +13619,8 @@
     },
     {
       "path": "ui/vapor_lock_gui.py",
-      "bytes": 698780,
-      "sha256": "5c46fd3eb1f40a204ed958f7fd6d961cd2f2d432967a77b583947a37bfe56aa9"
+      "bytes": 700004,
+      "sha256": "9a37cb9238265dac31ed666fe02056ffad81e3397b0521ee90845759a3408aab"
     },
     {
       "path": "ui/video_input_ui.py",
@@ -13589,8 +13634,8 @@
     },
     {
       "path": "ui/visual_geometry_ui.py",
-      "bytes": 15265,
-      "sha256": "4b9b4352ed3e4bd306dc4c001c223ef1b99960befcdd2d24dafe25756b1f3fbb"
+      "bytes": 15264,
+      "sha256": "3075047946489513b1290c97878a5f84a90bcdaf9c2e9ef93779972f0ccda0e1"
     },
     {
       "path": "ui/vlui_archive.py",
@@ -14008,8 +14053,8 @@
       "sha256": "3bd555ac403d612b43220bc4abe80a576eaf80f6847ddaf68b8ccc0a210ead4e"
     }
   ],
-  "file_count": 2801,
-  "total_source_bytes": 48579447,
+  "file_count": 2809,
+  "total_source_bytes": 48643927,
   "limitations": [
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",

@@ -12,6 +12,20 @@ internal static class ControllerWindowsPackages
     private static string DriverStore => Path.Combine(Environment.SystemDirectory, "DriverStore", "FileRepository");
     private static readonly Regex OemName = new(@"\Aoem[0-9]+\.inf\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static bool VerifyUsbTransport()
+    {
+        var present = false;
+        foreach (var directory in Directory.EnumerateDirectories(DriverStore, "usbip2_ude.inf_*", SearchOption.TopDirectoryOnly))
+        {
+            using var inf = OpenSystemInput(Path.Combine(directory, ControllerUsbTransport.Inf), DriverStore);
+            using var binary = OpenSystemInput(Path.Combine(directory, ControllerUsbTransport.Binary), DriverStore);
+            using var catalog = OpenSystemInput(Path.Combine(directory, ControllerUsbTransport.Catalog), DriverStore);
+            ControllerUsbTransport.VerifyPackage(inf, binary, catalog);
+            present = true;
+        }
+        return present;
+    }
+
     internal static void RefuseForeignPackages(ControllerComponentRecord? owned)
     {
         var count = 0;
@@ -73,7 +87,8 @@ internal static class ControllerWindowsPackages
             || record.PayloadHashes[package.OriginalInf] != package.InfSHA256 || record.PayloadHashes[driverName] != package.DriverSHA256
             || record.PayloadHashes[Path.ChangeExtension(package.OriginalInf, ".cat")] != package.CatalogSHA256)
             throw new CryptographicException("The Windows controller package bytes differ from their protected provenance.");
-        ControllerSignatureVerifier.VerifyPackage(catalogPath, driverPath, driver, inf, record.CertificateDer);
+        if (record.WindowsSigned) ControllerSignedPayload.VerifyPackage(catalogPath, driver, inf);
+        else ControllerSignatureVerifier.VerifyPackage(catalogPath, driverPath, driver, inf, record.CertificateDer);
     }
 
     internal static void Remove(ControllerPackageEntry package, ControllerComponentRecord record)

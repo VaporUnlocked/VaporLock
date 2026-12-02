@@ -16,19 +16,28 @@
   <PropertyGroup Condition="'$(HIDMaestroDependencyRoot)' == ''">
     <HIDMaestroDependencyRoot>$(MSBuildThisFileDirectory)..\build\controller-host-deps</HIDMaestroDependencyRoot>
   </PropertyGroup>
+  <PropertyGroup>
+    <HIDMaestroUsbRoot>$(HIDMaestroDependencyRoot)\usbip</HIDMaestroUsbRoot>
+  </PropertyGroup>
 
   <!-- The release builder retrieves this pinned, verified dependency. Keeping
        it outside the source tree makes the normal source checkout small while
        the Premium portable build remains fully self-contained. -->
   <ItemGroup>
     <Compile Remove="hidmaestro_integration\**\*.cs" />
+    <InternalsVisibleTo Include="VaporLock.ControllerComponent.Tests" />
     <ProjectReference Include="hidmaestro_integration\HIDMaestro.VaporLock.Integration.csproj" />
+    <Reference Include="HIDMaestro.Core">
+      <HintPath>$(HIDMaestroUsbRoot)\HIDMaestro.Core.dll</HintPath>
+      <Aliases>usb</Aliases>
+      <Private>true</Private>
+    </Reference>
     <Reference Include="Microsoft.Windows.SDK.NET">
-      <HintPath>$(HIDMaestroDependencyRoot)\Microsoft.Windows.SDK.NET.dll</HintPath>
+      <HintPath>$(HIDMaestroUsbRoot)\Microsoft.Windows.SDK.NET.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="WinRT.Runtime">
-      <HintPath>$(HIDMaestroDependencyRoot)\WinRT.Runtime.dll</HintPath>
+      <HintPath>$(HIDMaestroUsbRoot)\WinRT.Runtime.dll</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>
@@ -40,6 +49,12 @@
     </Content>
   </ItemGroup>
   <Import Project="ControllerResources.props" />
+  <ItemGroup Condition="'$(ControllerSignedDriverRoot)' != ''">
+    <SignedControllerFile Include="$(ControllerSignedDriverRoot)\hidmaestro.inf;$(ControllerSignedDriverRoot)\hidmaestro_xusb.inf;$(ControllerSignedDriverRoot)\hidmaestro.cat;$(ControllerSignedDriverRoot)\hidmaestro_xusb.cat;$(ControllerSignedDriverRoot)\HIDMaestro.dll;$(ControllerSignedDriverRoot)\HMXInput.dll" />
+    <EmbeddedResource Include="@(SignedControllerFile)">
+      <LogicalName>VaporLock.SignedController.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
   <!-- A separate acceptance executable, never a production runtime switch. -->
   <PropertyGroup Condition="'$(ControllerAcceptanceBuild)' == 'true'">
     <AssemblyName>VaporLockControllerAcceptance</AssemblyName>

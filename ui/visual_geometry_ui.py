@@ -33,8 +33,8 @@ class TargetingSample(QWidget):
 
     picked = Signal(float, float)
     ZONES = (
-        ("retention_radius", "Retention", "#a29ad0"),
-        ("acquisition_radius", "Acquisition", "#80bcf2"),
+        ("retention_radius", "Drop range", "#a29ad0"),
+        ("acquisition_radius", "Grab range", "#80bcf2"),
         ("near_radius", "Near", "#73d0c1"),
         ("snap_radius", "Snap", "#b3ef88"),
     )
@@ -232,7 +232,7 @@ def open_region_editor(center):
     except (OSError,ValueError):
         center.log('WARN',center.t('Physical display information is unavailable.'));return
     guard=EditGuard(center,stopped=True)
-    dialog,layout=dialog_base(center,'Pixel capture region','regionEditor')
+    dialog,layout=dialog_base(center,'Screen area watched','regionEditor')
     layout.addWidget(label(center.t('Drag on the display diagram or enter exact physical pixels. Left/top are relative to the selected display, not the desktop. No screenshot is taken.')))
     monitor=QComboBox();monitor.setObjectName('regionMonitor');monitor.setPlaceholderText(center.t('Choose a display'))
     for d in displays:

@@ -29,7 +29,7 @@ internal sealed class ControllerRuntimeOwnership : IVaporLockPreparedControllerC
     {
         platform = owner; record = owned;
         if (record.Phase != "installed" || record.Packages.Count != 2
-            || !platform.TrustPresent("Root", record) || !platform.TrustPresent("TrustedPublisher", record))
+            || !ControllerComponentTransaction.HasRequiredTrust(platform, record))
             throw new IOException("Install or repair the VaporLock-managed controller component before starting it.");
         foreach (var package in record.Packages) platform.VerifyPackage(package, record);
         platform.HoldPayload(record);
@@ -223,7 +223,8 @@ internal sealed class ControllerRuntimeOwnership : IVaporLockPreparedControllerC
         {
             if (root is not null)
             {
-                if (owned is null) throw new IOException("An existing HIDMaestro configuration has no VaporLock ownership record.");
+                if (owned is null || (owned.Phase == "removed" && root.GetValue("VaporLockComponentId") is null))
+                    throw new IOException("An old HIDMaestro configuration is still present. In Output device, choose Repair leftover setup, then retry Install controller support.");
                 VerifyRootMarker(root, owned);
                 if (root.GetValueNames().Any(name => name != "VaporLockComponentId"))
                     throw new IOException("Shared controller configuration was detected; it was preserved.");
@@ -244,6 +245,19 @@ internal sealed class ControllerRuntimeOwnership : IVaporLockPreparedControllerC
                     && id.EndsWith("\\" + entry.Subject, StringComparison.OrdinalIgnoreCase)
                     && !owned.Events.Any(done => done.Operation == entry.Operation && done.State == "complete"))))
                 throw new IOException("An existing or newly conflicting HIDMaestro device is not VaporLock-managed.");
+    }
+
+    internal static bool RepairLegacyConfiguration()
+    {
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var software = machine.OpenSubKey("SOFTWARE", writable: true)
+            ?? throw new IOException("Windows controller setup storage is unavailable.");
+        return ControllerLegacyRepair.ArchiveMarker(software, () =>
+        {
+            ControllerWindowsPackages.RefuseForeignPackages(null);
+            if (DriverInstances().Any())
+                throw new IOException("Another HIDMaestro device is still registered. Remove it using the tool that installed it before repairing the setup marker.");
+        });
     }
     private static void VerifyBinding(ControllerDeviceEntry device, ControllerComponentRecord owned)
     {

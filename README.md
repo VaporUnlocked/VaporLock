@@ -125,16 +125,26 @@ historical official-build authorization is required for your changes.
 
 From a source checkout, run `.\tools\build_controller_host.ps1` to build the
 Xbox One/Series-compatible controller host. The script verifies the pinned
-HIDMaestro package, restores the bridge resources, and runs the driver-free
-self-test. VaporLock finds the host in `build/controller-host`, and the release
-packager includes a verified build from that location when present.
+HIDMaestro releases and validates the bundled USB transport against its
+Microsoft-signed driver catalog. The release packager includes the verified
+host from `build/controller-host` when present.
 
-For first-time controller setup or a repair that needs to regenerate the driver
-packages, install a matching [Windows SDK and Windows Driver Kit](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)
-in the default location. Then open **Movement > Transport**, select the
-Xbox One-compatible bridge, and choose **Install controller component**.
-Setup uses SignTool and Inf2Cat from the installed kits and asks for consent
-before adding the local controller signing certificate to the machine trust stores.
+In **Movement > Output device**, select the Xbox-compatible controller and
+choose **Install controller support**. Approve the Windows prompt once for
+your account. The signed Xbox One transport needs no SDK, Driver Kit, or
+signing certificate from you. The controller service starts on demand from
+your normal account. **Remove controller component** revokes the service
+approval and removes any older driver components VaporLock owns. The shared
+signed USB transport remains available to other apps.
+
+If an old HIDMaestro setup marker blocks installation, choose **Repair
+leftover setup**, then retry installation. Repair backs up the marker under
+`HKLM\SOFTWARE` and checks for existing HIDMaestro packages and devices.
+
+For legacy UMDF maintainer builds, `-PrepareDriverSigningInputs` exports the
+two INF and DLL pairs. `-SignedDriverDirectory <folder>` accepts both legacy
+packages and their matching signed catalogs. The default bundle uses the
+signed USB transport.
 
 VaporLock Proving Grounds source is included in `aim-testing-suite`. Build it
 with that folder's `build.ps1`, then open **Proving Grounds** in the Control

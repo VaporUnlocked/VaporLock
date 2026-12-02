@@ -1,6 +1,11 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = "HostBuild")]
 param(
     [string]$OutputDirectory = "",
+    [Parameter(ParameterSetName = "HostBuild")]
+    [string]$SignedDriverDirectory = "",
+    [Parameter(ParameterSetName = "SigningInputs", Mandatory = $true)]
+    [switch]$PrepareDriverSigningInputs,
+    [Parameter(ParameterSetName = "HostBuild")]
     [switch]$Clean
 )
 
@@ -12,7 +17,8 @@ $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = "false"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $BuildRoot = Join-Path $ProjectRoot "build"
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $ProjectRoot "build\controller-host"
+    $outputName = if ($PrepareDriverSigningInputs) { "controller-signing-inputs" } else { "controller-host" }
+    $OutputDirectory = Join-Path $BuildRoot $outputName
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]'\/')
 if (-not $OutputDirectory.StartsWith("$BuildRoot\", [StringComparison]::OrdinalIgnoreCase)) {
@@ -33,6 +39,9 @@ $HidMaestroArchiveName = "HIDMaestro-v$HidMaestroVersion.zip"
 $HidMaestroUrl = "https://github.com/hifihedgehog/HIDMaestro/releases/download/v$HidMaestroVersion/$HidMaestroArchiveName"
 $HidMaestroSha256 = "A337DDC70E90FF969DEAAAAD8C3F3F8B7A0EE5B61A6A9FF6183CA35950BD8503"
 $HidMaestroCoreSha256 = "95C6D3EC0D41CD7B3ADDA80DA3FFBCD19C9466CC50E08A973C7745A16C7E0BDE"
+$UsbArchiveName = "HIDMaestro-v2.3.0.zip"
+$UsbArchiveUrl = "https://github.com/hifihedgehog/HIDMaestro/releases/download/v2.3.0/$UsbArchiveName"
+$UsbArchiveSha256 = "FDDB61B76D076AA2CF508A46C1E30E23AA75B4AE622D52B15E7259959FD12295"
 
 function Get-HashText {
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Algorithm)
@@ -122,6 +131,9 @@ if ((Get-HashText $CoreDll "SHA256") -ne $HidMaestroCoreSha256) {
 }
 
 if ((Test-Path -LiteralPath $OutputDirectory) -and -not $Clean) {
+    if ($PrepareDriverSigningInputs) {
+        throw "The signing input folder already exists. Select a new -OutputDirectory under build."
+    }
     throw "Controller output already exists. Use -Clean to rebuild a generated directory under build."
 }
 
@@ -133,7 +145,72 @@ $resources = Join-Path $DependencyRoot "resources"
 if ($LASTEXITCODE -ne 0) {
     throw "The required resources could not be restored from the verified HIDMaestro assembly."
 }
+
+if ($PrepareDriverSigningInputs) {
+    $packages = [ordered]@{
+        hidmaestro = @("hidmaestro.inf", "HIDMaestro.dll")
+        hidmaestro_xusb = @("hidmaestro_xusb.inf", "HMXInput.dll")
+    }
+    [xml]$driverResourceMap = Get-Content -LiteralPath (Join-Path $ProjectRoot "controller_host\ControllerResources.props") -Raw
+    $staging = Join-Path $BuildRoot "controller-signing-inputs-$([Guid]::NewGuid().ToString('N'))"
+    try {
+        $checksums = foreach ($package in $packages.GetEnumerator()) {
+            $folder = Join-Path $staging $package.Key
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            foreach ($name in $package.Value) {
+                $resource = $driverResourceMap.Project.ItemGroup.EmbeddedResource |
+                    Where-Object LogicalName -CEQ "VaporLock.ControllerResources.$name"
+                if (@($resource).Count -ne 1) { throw "Missing or ambiguous driver resource: $name" }
+                $restored = Join-Path $resources ([IO.Path]::GetFileName($resource.Include))
+                $target = Join-Path $folder $name
+                $hash = Get-HashText $restored "SHA256"
+                Copy-Item -LiteralPath $restored -Destination $target
+                if ((Get-HashText $target "SHA256") -ne $hash) { throw "Driver input copy mismatch: $name" }
+                "$($hash.ToLowerInvariant())  $($package.Key)/$name"
+            }
+        }
+        $checksums | Set-Content -LiteralPath (Join-Path $staging "SHA256SUMS.txt") -Encoding ASCII
+        Copy-Item -LiteralPath (Join-Path $DependencyRoot "LICENSE") -Destination (Join-Path $staging "HIDMAESTRO-LICENSE.txt")
+        Copy-Item -LiteralPath (Join-Path $DependencyRoot "THIRD-PARTY-NOTICES.txt") -Destination (Join-Path $staging "HIDMAESTRO-THIRD-PARTY-NOTICES.txt")
+        $outputParent = [IO.Directory]::CreateDirectory((Split-Path -Parent $OutputDirectory))
+        for ($parent = $outputParent; $null -ne $parent; $parent = $parent.Parent) {
+            if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Signing input output directory must be a regular build directory." }
+        }
+        [IO.Directory]::Move($staging, $OutputDirectory)
+    }
+    finally {
+        if (Test-Path -LiteralPath $staging) { Remove-GeneratedDirectory $staging }
+    }
+    Write-Host "Unsigned driver signing inputs are ready at $OutputDirectory"
+    return
+}
+
+$usbDependencyRoot = Join-Path $DependencyRoot "usbip"
+$usbArchivePath = Join-Path $CacheRoot $UsbArchiveName
+Get-VerifiedDownload $UsbArchiveUrl $usbArchivePath "SHA256" $UsbArchiveSha256
+New-Item -ItemType Directory -Path $usbDependencyRoot -Force | Out-Null
+$usbArchive = [IO.Compression.ZipFile]::OpenRead($usbArchivePath)
+try {
+    foreach ($filename in @("HIDMaestro.Core.dll", "Microsoft.Windows.SDK.NET.dll", "WinRT.Runtime.dll", "LICENSE", "THIRD-PARTY-NOTICES.txt")) {
+        $entry = $usbArchive.GetEntry($filename)
+        if ($null -eq $entry) { $entry = $usbArchive.GetEntry("HIDMaestroTest/$filename") }
+        if ($null -eq $entry) { throw "The verified HIDMaestro USB transport archive did not contain $filename." }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $usbDependencyRoot $filename), $true)
+    }
+}
+finally { $usbArchive.Dispose() }
+
 $PublishDirectory = Join-Path $BuildRoot "controller-host-$([Guid]::NewGuid().ToString('N'))"
+$driverRoot = ""
+if ($SignedDriverDirectory) {
+    $driverRoot = (Resolve-Path -LiteralPath $SignedDriverDirectory).Path
+    foreach ($name in @("hidmaestro.inf", "hidmaestro_xusb.inf", "hidmaestro.cat", "hidmaestro_xusb.cat", "HIDMaestro.dll", "HMXInput.dll")) {
+        $file = Get-Item -LiteralPath (Join-Path $driverRoot $name)
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt 16MB) {
+            throw "Invalid signed controller package member: $name"
+        }
+    }
+}
 try {
     & $Dotnet publish $HostProject `
         --configuration Release `
@@ -141,6 +218,7 @@ try {
         --self-contained true `
         --output $PublishDirectory `
         "-p:HIDMaestroDependencyRoot=$DependencyRoot" `
+        "-p:ControllerSignedDriverRoot=$driverRoot" `
         "-p:PublishReadyToRun=false"
     if ($LASTEXITCODE -ne 0) {
         throw "The Xbox One-compatible controller host failed to build."
@@ -156,15 +234,22 @@ try {
             Copy-Item -LiteralPath $source -Destination (Join-Path $PublishDirectory $name) -Force
         }
     }
+    Copy-Item -LiteralPath (Join-Path $usbDependencyRoot "LICENSE") -Destination (Join-Path $PublishDirectory "HIDMAESTRO-USB-LICENSE.txt")
+    Copy-Item -LiteralPath (Join-Path $usbDependencyRoot "THIRD-PARTY-NOTICES.txt") -Destination (Join-Path $PublishDirectory "HIDMAESTRO-USB-THIRD-PARTY-NOTICES.txt")
 
     $HostExecutable = Join-Path $PublishDirectory "VaporLockControllerHost.exe"
     if (-not (Test-Path -LiteralPath $HostExecutable)) {
         throw "The controller host executable is missing after publish."
     }
-    & $HostExecutable --self-test
+    $testOutput = & $HostExecutable --self-test
     if ($LASTEXITCODE -ne 0) {
         throw "The controller host failed its pre-package self-test."
     }
+    $testResult = $testOutput | ConvertFrom-Json
+    if (!$testResult.signed_usb_transport_verified -or $testResult.windows_signed_packages_verified -ne [bool]$driverRoot) {
+        throw "The controller host contains different driver resources than requested."
+    }
+    $testOutput | Write-Output
 
     $files = @(Get-ChildItem -LiteralPath $PublishDirectory -Recurse -File | ForEach-Object {
         @{
@@ -175,6 +260,8 @@ try {
     $receipt = @{
         schema_version = 1
         version = (Get-Content -LiteralPath (Join-Path $ProjectRoot "product_version.txt") -Raw).Trim()
+        driver_signing = "windows-signed"
+        driver_transport = if ($driverRoot) { "signed-umdf" } else { "signed-usbip" }
         files = $files
     } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText((Join-Path $PublishDirectory "CONTROLLER_BUILD.json"), $receipt + [Environment]::NewLine)

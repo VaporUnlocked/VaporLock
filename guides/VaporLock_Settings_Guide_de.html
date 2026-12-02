@@ -309,7 +309,7 @@
         <div class="category-header"><h2>Zielerfassung</h2><span class="category-label">REFERENZ &amp; ZIELBINDUNG</span></div>
         <article class="topic" id="anchor">
           <h3>Wie ziele ich auf einen anderen Teil der Box?</h3>
-          <p><span class="answer">Zielerfassung → Richtlinie → Anker</span> bestimmt den Referenzpunkt. Wählen Sie Mitte, Oberkante, Unterkante oder oberes Viertel der Box und stimmen Sie die Position über Versätze ab.</p>
+          <p><span class="answer">Zielerfassung → Zielpunkt → Zielpunktvorgabe</span> bestimmt den Referenzpunkt. Wählen Sie Mitte, Oberkante, Unterkante oder oberes Viertel der Box und stimmen Sie die Position über Versätze ab.</p>
           <ul>
             <li><code>anchor_x</code>: <code>0</code> ist die Boxmitte; <code>-0.5</code> und <code>+0.5</code> erreichen den linken beziehungsweise rechten Rand.</li>
             <li><code>anchor_y</code>: Im Mittenmodus verschieben negative Werte nach oben und positive nach unten. <code>-0.5</code> erreicht die Oberkante.</li>
@@ -442,7 +442,7 @@
           <h3>Die Controllertaste aktiviert keine Bewegung</h3>
           <p>Setzen Sie unter <strong>Bewegung → Steuerung → Aktivierung</strong> den Wert <code>activation_source</code> auf <code>controller</code> oder <code>either</code>. Wählen Sie die Taste in <code>controller_binding</code> und prüfen Sie <code>controller_slot</code>.</p>
           <p>Die Belegung autorisiert Bewegung; der gewählte Ausgabetransport sendet sie. Wird der Controller in einem anderen Slot erkannt, wählen Sie diesen Slot.</p>
-        <p>Schwellen für Aktivierungstrigger: Rohwerte liegen zwischen 0 und 255. Ab der Druckschwelle wird aktiviert; unterhalb der Loslassschwelle wird losgelassen. Beide Schwellen müssen zwischen 1 und 255 liegen; die Loslassschwelle darf die Druckschwelle nicht überschreiten. Der Standard 30/30 erhält das bisherige Verhalten. Eine niedrigere Loslassschwelle verhindert wiederholtes Aktivieren nahe der Druckschwelle. Wählen Sie „Schwellen anwenden“: Das Paar wird im Profil gespeichert und gilt ab dem nächsten Start. Dies betrifft nur Aktivierungstrigger, nicht die manuelle Zielsperre oder die Weiterleitung physischer Controller-Eingaben.</p>
+        <p>Druck- und Lösepunkte der Trigger. Rohwerte liegen zwischen 0 und 255. Ab der Druckschwelle wird aktiviert; unterhalb der Loslassschwelle wird losgelassen. Beide Schwellen müssen zwischen 1 und 255 liegen; die Loslassschwelle darf die Druckschwelle nicht überschreiten. Der Standard 30/30 erhält das bisherige Verhalten. Eine niedrigere Loslassschwelle verhindert wiederholtes Aktivieren nahe der Druckschwelle. Wählen Sie „Schwellen anwenden“: Das Paar wird im Profil gespeichert und gilt ab dem nächsten Start. Dies betrifft nur Aktivierungstrigger, nicht die manuelle Zielsperre oder die Weiterleitung physischer Controller-Eingaben.</p>
 </article>
         <article class="topic" id="no-movement" data-accent="purple">
           <h3>Ein Ziel wird erkannt, aber nichts bewegt sich</h3>
@@ -596,22 +596,22 @@
         <div class="category-header"><h2>Externe Hardware</h2><span class="category-label">BEWEGUNGSTRANSPORT</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU oder eine serielle HID-Brücke bewegt nichts</h3>
-          <p>Wählen Sie unter <strong>Bewegung → Transport</strong> das passende Protokoll: MAKCU legacy, MAKCU binary oder VaporLock HID bridge für unterstützte Arduino-, RP2350- und Teensy-Geräte. Geben Sie unter <strong>Hardware-Bewegungsadapter</strong> auf derselben Registerkarte den Windows-<code>COM</code>-Port und die konfigurierte Baudrate ein.</p>
+          <p>Wählen Sie unter <strong>Bewegung → Ausgabegerät</strong> das passende Protokoll: MAKCU legacy, MAKCU binary oder VaporLock HID bridge für unterstützte Arduino-, RP2350- und Teensy-Geräte. Geben Sie unter <strong>Hardware-Bewegungsadapter</strong> auf derselben Registerkarte den Windows-<code>COM</code>-Port und die konfigurierte Baudrate ein.</p>
           <p>Schließen Sie andere Programme, die den seriellen Port belegen. Starten Sie die Aufnahme und prüfen Sie <strong>Status &amp; Diagnose</strong>: VaporLock prüft den Adapter vor der Ausgabe und beendet die Sitzung bei Schreibfehlern.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net ist gewählt, empfängt aber keine Bewegung</h3>
-          <p>Vergleichen Sie unter <strong>Bewegung → Transport → Hardware-Bewegungsadapter</strong> IPv4-Adresse, UDP-Port und Gerätecode mit den tatsächlichen KMBox-Net-v3/v4-Einstellungen. PC und Gerät müssen über die gewünschte Netzwerkroute kommunizieren können.</p>
+          <p>Vergleichen Sie unter <strong>Bewegung → Ausgabegerät → Hardware-Bewegungsadapter</strong> IPv4-Adresse, UDP-Port und Gerätecode mit den tatsächlichen KMBox-Net-v3/v4-Einstellungen. PC und Gerät müssen über die gewünschte Netzwerkroute kommunizieren können.</p>
           <p>Halten Sie den Gerätecode geheim. Er ist ein lokaler Verbindungsnachweis, kein Aktivierungsschlüssel.</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A lässt sich nicht initialisieren</h3>
-          <p>Wählen Sie die <strong>offizielle KMBox-A-DLL</strong> unter <strong>Bewegung → Transport → Hardware-Bewegungsadapter</strong> und prüfen Sie Hersteller- und Produkt-IDs. Die App nutzt dokumentierte Initialisierungs- und Bewegungsaufrufe; fremde oder inkompatible DLLs stellen den benötigten Adapter nicht bereit.</p>
+          <p>Wählen Sie die <strong>offizielle KMBox-A-DLL</strong> unter <strong>Bewegung → Ausgabegerät → Hardware-Bewegungsadapter</strong> und prüfen Sie Hersteller- und Produkt-IDs. Die App nutzt dokumentierte Initialisierungs- und Bewegungsaufrufe; fremde oder inkompatible DLLs stellen den benötigten Adapter nicht bereit.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>Die Controllerausgabe funktioniert, aber das Ziel liest einen anderen Controller</h3>
-          <p>Prüfen Sie unter <strong>Bewegung → Transport</strong> die <strong>Controllerroute</strong>. <strong>Primäre Controllerbrücke</strong> spiegelt physische Eingaben in die Xbox-kompatible Ausgabe für Programme, die Controller 1 lesen; <strong>Separater Controller</strong> erzeugt ein weiteres Gerät. Prüfen Sie Stickbewegung und Slotreihenfolge mit <strong>Windows-Controllertest öffnen</strong>.</p>
-          <p>Die Controllerkomponente ist optional und muss ausdrücklich mit Windows-Administratorfreigabe installiert werden. Die Transportauswahl allein installiert sie nicht.</p>
+          <p>Prüfen Sie unter <strong>Bewegung → Ausgabegerät</strong> die <strong>Controllerroute</strong>. <strong>Meinen Controller spiegeln</strong> spiegelt physische Eingaben in die Xbox-kompatible Ausgabe für Programme, die Controller 1 lesen; <strong>Neuer virtueller Controller</strong> erzeugt ein weiteres Gerät. Prüfen Sie Stickbewegung und Slotreihenfolge mit <strong>Windows-Controllertest öffnen</strong>.</p>
+          <p>Wählen Sie <strong>Controller-Unterstützung installieren</strong> und bestätigen Sie die Windows-Abfrage. Der freigegebene Dienst startet bei Bedarf für Controller-Sitzungen. Blockiert eine alte Einrichtung die Installation, wählen Sie <strong>Alte Einrichtung reparieren</strong> und versuchen Sie es erneut.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>Virtuelle Mausausgabe ist nicht verfügbar</h3>

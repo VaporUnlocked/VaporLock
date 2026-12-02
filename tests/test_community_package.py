@@ -32,11 +32,20 @@ class PackageTests(unittest.TestCase):
             }
             (host/module.CONTROLLER_BUILD).write_text(json.dumps(metadata), encoding='utf-8')
             self.assertEqual(len(module.inventory(package, version='2.0.1')), len(metadata['files']) + 1)
+            with self.assertRaisesRegex(ValueError, 'Windows-signed controller packages'):
+                module.inventory(package, version='2.0.1', release=True)
+            metadata['driver_signing'] = 'local-development'
+            (host/module.CONTROLLER_BUILD).write_text(json.dumps(metadata), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Windows-signed controller packages'):
+                module.inventory(package, version='2.0.1', release=True)
+            metadata['driver_signing'] = 'windows-signed'
+            (host/module.CONTROLLER_BUILD).write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(len(module.inventory(package, version='2.0.1', release=True)), len(metadata['files']) + 1)
             with self.assertRaises(ValueError):
-                module.inventory(package, version='2.0.2')
+                module.inventory(package, version='2.0.2', release=True)
             (host/'coreclr.dll').write_bytes(b'changed')
             with self.assertRaises(ValueError):
-                module.inventory(package, version='2.0.1')
+                module.inventory(package, version='2.0.1', release=True)
 
     def test_code_models_remain_but_user_model_root_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,5 +1,6 @@
+extern alias usb;
+
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -8,11 +9,12 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using HIDMaestro;
+using Usb = usb::HIDMaestro;
 
 namespace VaporLockControllerHost;
 
 /// <summary>
-/// Elevated, local-only companion for the optional Xbox One/Series bridge.
+/// Local companion and approved Windows service for the optional Xbox bridge.
 /// It owns the virtual HID device and accepts compact controller snapshots
 /// from the native engine over a per-session named pipe. No network service,
 /// device identity, or controller data leaves this computer.
@@ -41,6 +43,15 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--session-service"])
+        {
+            try { return ControllerWindowsServiceRunner.Run(token => ControllerSessionService.ServeAsync(ServeSessionAsync, token)); }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+        }
         Options options;
         try
         {
@@ -64,7 +75,7 @@ internal static class Program
         try
         {
             sessionStatus = new ControllerSessionStatus(options.StatusFile);
-            return await RunAsync(options);
+            return options.ServiceSession ? await RunSessionClientAsync(options) : await RunAsync(options);
         }
         catch (Exception error)
         {
@@ -91,18 +102,28 @@ internal static class Program
             }
             foreach (var id in CompatibleProfiles)
                 VerifyNeutralFrame(VaporLockIntegration.EmbeddedProfile(id));
-            var profile = VaporLockIntegration.EmbeddedProfile(profileId);
+            var signedPackages = ControllerSignedPayload.Embedded;
+            if (signedPackages) ControllerSignedPayload.VerifyEmbedded();
+            ControllerUsbTransport.VerifyEmbedded();
+            using var usbContext = new Usb.HMContext(Usb.HMBackend.Usbip);
+            usbContext.LoadDefaultProfiles();
+            foreach (var id in CompatibleProfiles)
+                VerifyUsbNeutralFrame(ControllerUsbTransport.Resolve(usbContext, id));
+            var deviceName = signedPackages ? VaporLockIntegration.EmbeddedProfile(profileId).Name
+                : ControllerUsbTransport.Resolve(usbContext, profileId).Name;
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 state = "self-test",
                 message = "Verified controller profiles, driver resources and frame handling without a driver context.",
-                profile = profile.Id,
-                device_name = profile.Name,
+                profile = profileId,
+                device_name = deviceName,
                 compatible = true,
                 pipe_access = "current-user",
                 protocol_version = ControllerFrameReader.Version,
                 profiles_verified = CompatibleProfiles.Count,
                 driver_resources_verified = ControllerResources.Files.Length,
+                windows_signed_packages_verified = signedPackages,
+                signed_usb_transport_verified = true,
                 neutralization = "verified",
             }));
             return 0;
@@ -148,83 +169,175 @@ internal static class Program
 
         using var platform = new WindowsControllerComponentPlatform();
         var transaction = new ControllerComponentTransaction(platform);
+        if (options.RepairLegacy)
+        {
+            if (platform.Read() is { Phase: not "removed" })
+                throw new IOException("VaporLock already has a controller installation record. Use Install or repair controller support for that installation.");
+            WriteStatus(options, "repairing", "Checking for an old controller setup marker.", null);
+            var repaired = ControllerRuntimeOwnership.RepairLegacyConfiguration();
+            WriteStatus(options, "repaired", repaired
+                ? "The old setup marker was backed up. You can now install controller support."
+                : "There is no leftover setup marker to repair.", null);
+            return 0;
+        }
         if (options.Uninstall)
         {
             WriteStatus(options, "removing", "Removing Vapor Lock's local Xbox-compatible controller component.", null);
-            transaction.Remove();
-            WriteStatus(options, "uninstalled", "VaporLock-managed controller support was removed. Foreign and preexisting components were preserved.", null);
+            var usbApproved = ControllerUsbTransport.Approved(platform.Storage);
+            var legacy = platform.Read();
+            if (usbApproved || legacy is not null) ControllerSessionServiceRegistration.Remove(platform.Storage);
+            if (usbApproved) ControllerUsbTransport.Approve(platform.Storage, false);
+            if (legacy is not null || !usbApproved) transaction.Remove();
+            WriteStatus(options, "uninstalled", usbApproved
+                ? "VaporLock controller support was removed. The shared signed USB transport remains installed."
+                : "VaporLock-managed controller support was removed. Foreign and preexisting components were preserved.", null);
             return 0;
         }
         if (options.InstallOnly)
         {
             WriteStatus(options, "installing", "Installing or repairing explicitly approved VaporLock-managed controller support.", null);
-            transaction.Install(options.MachineTrustConsent);
-            WriteStatus(options, "installed", "Both owned controller packages are registered. Start a session to verify the virtual device.", null, options.Profile);
+            var useUsb = !ControllerSignedPayload.Embedded && !options.MachineTrustConsent;
+            if (useUsb) ControllerUsbTransport.Install();
+            else transaction.Install(options.MachineTrustConsent);
+            ControllerSessionServiceRegistration.Install(platform.Storage);
+            ControllerUsbTransport.Approve(platform.Storage, useUsb);
+            WriteStatus(options, "installed", "Controller support is installed for this account. Start a session to verify the virtual device.", null, options.Profile);
             return 0;
         }
 
-        // Starting never creates a key, grants trust or installs packages.
-        WriteStatus(options, "starting", "Opening the prepared VaporLock-managed controller component.", null);
-        var record = platform.Read() ?? throw new IOException("Install or repair controller support in Movement before starting it.");
-        using var ownership = new ControllerRuntimeOwnership(platform, record);
-        VaporLockIntegration.Configure(ownership);
-        using var context = new HMContext();
-        LoadProfiles(context);
-        var profile = ResolveProfile(context, options.Profile);
-
-        var slotsBefore = CaptureXInputSlots();
-        WriteStatus(options, "creating", $"Creating {profile.Name}.", null, profile.Id);
-        var controller = context.CreateController(profile);
-        try
-        {
-        var virtualSlot = await FindNewXInputSlotAsync(slotsBefore, TimeSpan.FromSeconds(2));
-
-        // The host is elevated to create the Windows virtual HID device while
-        // the inference engine intentionally remains unelevated. Grant only
-        // the current user's SID access to this random per-session pipe so
-        // Windows' split admin token can submit controller state locally.
-        using var pipe = NamedPipeServerStreamAcl.Create(
-            options.PipeName!,
-            PipeDirection.In,
-            1,
-            PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous,
-            0,
-            0,
-            CreateSessionPipeSecurity(),
-            HandleInheritability.None,
-            (PipeAccessRights)0);
-
-        var slotMessage = virtualSlot is int slot
-            ? $"Xbox-compatible bridge ready in Controller {slot + 1}."
-            : "Xbox-compatible bridge ready through Windows HID/GameInput.";
-        WriteStatus(options, "ready", slotMessage, virtualSlot, profile.Id);
-
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ownership.ConflictToken);
+        // The original direct host entry point remains available for callers with
+        // an already elevated process. The desktop app uses the approved service.
+        using var stop = new CancellationTokenSource();
         var stopWatcher = WatchStopFileAsync(options.StopFile, stop);
         try
         {
-            await pipe.WaitForConnectionAsync(stop.Token);
-            await ConsumeFramesAsync(pipe, controller, profile, stop.Token, ownership.AssertInputsHeld);
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        {
-            ownership.AssertInputsHeld(); // a foreign conflict is a failure, not a successful Stop
+            await RunControllerAsync(platform, options.Profile, options.PipeName!, null,
+                (state, message, slot) => WriteStatus(options, state, message, slot, options.Profile), stop.Token);
         }
         finally
         {
             stop.Cancel();
             try { await stopWatcher; } catch (OperationCanceledException) { }
         }
+        WriteStatus(options, "stopped", "The virtual controller was removed.", null, options.Profile);
+        return 0;
+    }
+
+    private static async Task ServeSessionAsync(ControllerServiceRequest request, SecurityIdentifier user,
+        Action<string, string> report, CancellationToken stopping)
+    {
+        if (!ValidPipeName(request.Pipe) || request.Profile is null || !CompatibleProfiles.Contains(request.Profile))
+            throw new ArgumentException("The controller session request is invalid.");
+        stopping.ThrowIfCancellationRequested();
+        using var platform = new WindowsControllerComponentPlatform();
+        await RunControllerAsync(platform, request.Profile, request.Pipe, user,
+            (state, message, _) => report(state, message), stopping);
+    }
+
+    private static async Task<int> RunSessionClientAsync(Options options)
+    {
+        WriteStatus(options, "starting", "Starting the approved Windows controller service.", null, options.Profile);
+        var slotsBefore = ControllerXInputSlots.Capture();
+        var failed = false;
+        await ControllerSessionService.RunClientAsync(new(options.PipeName!, options.Profile), options.StopFile!, async update =>
+        {
+            var slot = update.State == "ready" ? await ControllerXInputSlots.WaitForAttachmentAsync(slotsBefore, TimeSpan.FromSeconds(8),
+                () => WriteStatus(options, "creating", "Move a stick on the physical controller to identify it.", null, options.Profile)) : null;
+            var message = slot is int index ? $"Xbox-compatible controller ready in Controller {index + 1}." : update.Message;
+            if (update.State == "failed") failed = true;
+            WriteStatus(options, update.State, message, slot, options.Profile);
+        });
+        return failed ? 1 : 0;
+    }
+
+    private static async Task RunControllerAsync(WindowsControllerComponentPlatform platform, string profileId,
+        string pipeName, SecurityIdentifier? serviceUser, Action<string, string, int?> report, CancellationToken stopping)
+    {
+        report("starting", "Opening the installed controller support.", null);
+        if (ControllerUsbTransport.Approved(platform.Storage))
+        {
+            await RunUsbControllerAsync(profileId, pipeName, serviceUser, report, stopping);
+            return;
+        }
+        var record = platform.Read() ?? throw new IOException("Install or repair controller support in Movement before starting it.");
+        using var ownership = new ControllerRuntimeOwnership(platform, record);
+        VaporLockIntegration.Configure(ownership);
+        using var context = new HMContext();
+        LoadProfiles(context);
+        var profile = ResolveProfile(context, profileId);
+        var slotsBefore = serviceUser is null ? ControllerXInputSlots.Capture() : null;
+        stopping.ThrowIfCancellationRequested();
+        using var pipe = OpenInputPipe(pipeName, serviceUser);
+        report("creating", $"Creating {profile.Name}.", null);
+        var controller = context.CreateController(profile);
+        try
+        {
+            var virtualSlot = slotsBefore is null ? null : await ControllerXInputSlots.WaitForAttachmentAsync(slotsBefore, TimeSpan.FromSeconds(2));
+            var message = virtualSlot is int slot ? $"Xbox-compatible controller ready in Controller {slot + 1}."
+                : "Xbox-compatible controller ready through Windows HID/GameInput.";
+            report("ready", message, virtualSlot);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ownership.ConflictToken, stopping);
+            try
+            {
+                await WaitForEngineAsync(pipe, stop.Token);
+                await ConsumeFramesAsync(pipe, controller, profile, stop.Token, ownership.AssertInputsHeld);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            { ownership.AssertInputsHeld(); }
         }
         finally
         {
             try { controller.Dispose(); }
             finally { ownership.AssertRemoved(); }
         }
-        WriteStatus(options, "stopped", "The controller stopped and its owned virtual device was removed.", null, profile.Id);
-        return 0;
     }
+
+    private static async Task RunUsbControllerAsync(string profileId, string pipeName, SecurityIdentifier? serviceUser,
+        Action<string, string, int?> report, CancellationToken stopping)
+    {
+        using var context = new Usb.HMContext(Usb.HMBackend.Usbip);
+        ControllerUsbTransport.AssertInstalled(context);
+        context.LoadDefaultProfiles();
+        var profile = ControllerUsbTransport.Resolve(context, profileId);
+        var slotsBefore = serviceUser is null ? ControllerXInputSlots.Capture() : null;
+        stopping.ThrowIfCancellationRequested();
+        using var pipe = OpenInputPipe(pipeName, serviceUser);
+        report("creating", $"Creating {profile.Name} through the signed Xbox One transport.", null);
+        using var controller = context.CreateController(profile, "VaporLock-" + profileId, Usb.HMBackend.Usbip);
+        var axes = Usb.HMGamepadStateHelpers.StandardAxes(profile);
+        var state = new Usb.HMGamepadState { Axes = axes };
+        void Submit(ControllerFrame frame)
+        {
+            ApplyUsbFrame(ref state, axes, frame);
+            controller.SubmitState(in state);
+        }
+        Submit(default);
+        var slot = slotsBefore is null ? null : await ControllerXInputSlots.WaitForAttachmentAsync(slotsBefore, TimeSpan.FromSeconds(2));
+        report("ready", $"Xbox-compatible controller ready through the signed Xbox One transport.", slot);
+        try
+        {
+            await WaitForEngineAsync(pipe, stopping);
+            await ControllerFrameReader.ConsumeAsync(pipe, Submit, () => Submit(default), stopping);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+    }
+
+    private static NamedPipeServerStream OpenInputPipe(string pipeName, SecurityIdentifier? user) => user is null
+        ? NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous, 0, 0, CreateSessionPipeSecurity(), HandleInheritability.None, (PipeAccessRights)0)
+        : ControllerSessionService.CreateLocalPipe(pipeName, user, engineFrames: true);
+
+    private static async Task WaitForEngineAsync(NamedPipeServerStream pipe, CancellationToken stopping)
+    {
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        connection.CancelAfter(TimeSpan.FromSeconds(15));
+        try { await pipe.WaitForConnectionAsync(connection.Token); }
+        catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+        { throw new IOException("The controller session was ready but the engine did not connect."); }
+    }
+
+    private static bool ValidPipeName(string? value)
+        => value is { Length: 52 } && System.Text.RegularExpressions.Regex.IsMatch(value, @"\AVaporLockController-[0-9a-f]{32}\z");
 
     private static HMProfile ResolveProfile(HMContext context, string profileId)
     {
@@ -256,6 +369,35 @@ internal static class Program
     }
 
     private static void ApplyFrame(ref HMGamepadState state, Dictionary<HMAxis, float> axes, ControllerFrame frame)
+    {
+        var output = TranslateFrame(frame);
+        axes[HMAxis.X] = output.LeftX;
+        axes[HMAxis.Y] = output.LeftY;
+        axes[HMAxis.Rx] = output.RightX;
+        axes[HMAxis.Ry] = output.RightY;
+        axes[HMAxis.Z] = output.LeftTrigger;
+        axes[HMAxis.Rz] = output.RightTrigger;
+        state.Buttons = output.Buttons;
+        state.Hat = output.Hat;
+    }
+
+    private static void ApplyUsbFrame(ref Usb.HMGamepadState state, Dictionary<Usb.HMAxis, float> axes, ControllerFrame frame)
+    {
+        var output = TranslateFrame(frame);
+        axes[Usb.HMAxis.X] = output.LeftX;
+        axes[Usb.HMAxis.Y] = output.LeftY;
+        axes[Usb.HMAxis.Rx] = output.RightX;
+        axes[Usb.HMAxis.Ry] = output.RightY;
+        axes[Usb.HMAxis.Z] = output.LeftTrigger;
+        axes[Usb.HMAxis.Rz] = output.RightTrigger;
+        state.Buttons = (Usb.HMButton)(uint)output.Buttons;
+        state.Hat = (Usb.HMHat)(byte)output.Hat;
+    }
+
+    private readonly record struct OutputReport(float LeftX, float LeftY, float RightX, float RightY,
+        float LeftTrigger, float RightTrigger, HMButton Buttons, HMHat Hat);
+
+    private static OutputReport TranslateFrame(ControllerFrame frame)
     {
         var proxy = (frame.Flags & ProxyMode) != 0 && (frame.Flags & PhysicalConnected) != 0;
         var leftX = proxy ? NormalizeStick(frame.LeftX) : 0.5f;
@@ -289,17 +431,8 @@ internal static class Program
             }
         }
 
-        // The standard Xbox profiles always expose the conventional first two
-        // sticks and triggers. Keeping the dictionary alive avoids any heap
-        // allocation on the controller's live input path.
-        axes[HMAxis.X] = leftX;
-        axes[HMAxis.Y] = leftY;
-        axes[HMAxis.Rx] = rightX;
-        axes[HMAxis.Ry] = rightY;
-        axes[HMAxis.Z] = leftTrigger;
-        axes[HMAxis.Rz] = rightTrigger;
-        state.Buttons = proxy ? MapButtons(frame.Buttons) : HMButton.None;
-        state.Hat = proxy ? MapHat(frame.Buttons) : HMHat.None;
+        return new(leftX, leftY, rightX, rightY, leftTrigger, rightTrigger,
+            proxy ? MapButtons(frame.Buttons) : HMButton.None, proxy ? MapHat(frame.Buttons) : HMHat.None);
     }
 
     private static HMButton MapButtons(ushort buttons)
@@ -367,6 +500,23 @@ internal static class Program
             throw new InvalidOperationException("Controller neutralization did not release every mapped input.");
     }
 
+    private static void VerifyUsbNeutralFrame(Usb.HMProfile profile)
+    {
+        var axes = Usb.HMGamepadStateHelpers.StandardAxes(profile);
+        var state = new Usb.HMGamepadState { Axes = axes };
+        ApplyUsbFrame(ref state, axes, new ControllerFrame(0x1101, 255, 255,
+            short.MinValue, short.MaxValue, short.MaxValue, short.MinValue, 0, 0,
+            PhysicalConnected | ProxyMode));
+        if (state.Buttons != (Usb.HMButton.A | Usb.HMButton.LeftBumper) || state.Hat != Usb.HMHat.North)
+            throw new InvalidOperationException("The signed transport did not map Xbox buttons and the D-pad.");
+        ApplyUsbFrame(ref state, axes, default);
+        if (state.Buttons != Usb.HMButton.None || state.Hat != Usb.HMHat.None
+            || axes[Usb.HMAxis.X] != 0.5f || axes[Usb.HMAxis.Y] != 0.5f
+            || axes[Usb.HMAxis.Rx] != 0.5f || axes[Usb.HMAxis.Ry] != 0.5f
+            || axes[Usb.HMAxis.Z] != 0.0f || axes[Usb.HMAxis.Rz] != 0.0f)
+            throw new InvalidOperationException("The signed transport did not neutralize the Xbox controller state.");
+    }
+
     private static async Task WatchStopFileAsync(string? stopFile, CancellationTokenSource stop)
     {
         if (string.IsNullOrWhiteSpace(stopFile))
@@ -380,29 +530,6 @@ internal static class Program
             }
             await Task.Delay(100, stop.Token);
         }
-    }
-
-    private static bool[] CaptureXInputSlots()
-    {
-        var result = new bool[4];
-        for (uint slot = 0; slot < result.Length; slot++)
-            result[slot] = XInputGetState(slot, out _) == 0;
-        return result;
-    }
-
-    private static async Task<int?> FindNewXInputSlotAsync(bool[] before, TimeSpan timeout)
-    {
-        var stopwatch = Stopwatch.StartNew();
-        while (stopwatch.Elapsed < timeout)
-        {
-            for (uint slot = 0; slot < before.Length; slot++)
-            {
-                if (!before[slot] && XInputGetState(slot, out _) == 0)
-                    return (int)slot;
-            }
-            await Task.Delay(20);
-        }
-        return null;
     }
 
     private static bool IsElevated()
@@ -460,30 +587,8 @@ internal static class Program
     {
         UnauthorizedAccessException => "Windows administrator approval is required for the Xbox One-compatible controller bridge.",
         ArgumentException => error.Message,
-        _ => "The Xbox One-compatible controller bridge could not start: " + error.Message,
+        _ => error.Message,
     };
-
-    [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
-    private static extern uint XInputGetState(uint userIndex, out XInputState state);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct XInputState
-    {
-        public uint PacketNumber;
-        public XInputGamepad Gamepad;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct XInputGamepad
-    {
-        public ushort Buttons;
-        public byte LeftTrigger;
-        public byte RightTrigger;
-        public short LeftX;
-        public short LeftY;
-        public short RightX;
-        public short RightY;
-    }
 
     private sealed class Options
     {
@@ -494,7 +599,9 @@ internal static class Program
         public bool InstallOnly { get; private init; }
         public bool MachineTrustConsent { get; private init; }
         public bool Uninstall { get; private init; }
+        public bool RepairLegacy { get; private init; }
         public bool SelfTest { get; private init; }
+        public bool ServiceSession { get; private init; }
 
         public static Options Parse(string[] args)
         {
@@ -505,7 +612,9 @@ internal static class Program
             var installOnly = false;
             var trustConsent = false;
             var uninstall = false;
+            var repairLegacy = false;
             var selfTest = false;
+            var serviceSession = false;
             for (var index = 0; index < args.Length; index++)
             {
                 var argument = args[index];
@@ -524,17 +633,21 @@ internal static class Program
                     case "--install-only": installOnly = true; break;
                     case "--machine-trust-consent": trustConsent = true; break;
                     case "--uninstall": uninstall = true; break;
+                    case "--repair-leftover": repairLegacy = true; break;
                     case "--self-test": selfTest = true; break;
+                    case "--service-session": serviceSession = true; break;
                     default: throw new ArgumentException($"Unknown option: {argument}");
                 }
             }
-            if (!selfTest && !installOnly && !uninstall && string.IsNullOrWhiteSpace(pipe))
+            var maintenance = installOnly || uninstall || repairLegacy;
+            if (!selfTest && !maintenance && (string.IsNullOrWhiteSpace(pipe) || string.IsNullOrWhiteSpace(stop)))
                 throw new ArgumentException("--pipe is required for a controller-host session.");
-            if ((installOnly ? 1 : 0) + (uninstall ? 1 : 0) + (selfTest ? 1 : 0) > 1 || trustConsent != installOnly)
-                throw new ArgumentException("Choose one operation; installation requires explicit --machine-trust-consent.");
+            if ((installOnly ? 1 : 0) + (uninstall ? 1 : 0) + (repairLegacy ? 1 : 0) + (selfTest ? 1 : 0) + (serviceSession ? 1 : 0) > 1
+                || (trustConsent && !installOnly))
+                throw new ArgumentException("Choose one operation. Certificate approval applies only to installation.");
             if (!CompatibleProfiles.TryGetValue(profile, out var compatibleProfile))
                 throw new ArgumentException("Unsupported controller profile.");
-            if (!selfTest && !installOnly && !uninstall && (!System.Text.RegularExpressions.Regex.IsMatch(pipe!, @"\AVaporLockController-[0-9a-f]{32}\z")
+            if (!selfTest && !maintenance && (!ValidPipeName(pipe) || string.IsNullOrWhiteSpace(status)
                 || Path.GetFileName(stop) != "session-" + pipe![20..] + ".stop"
                 || !Path.GetDirectoryName(Path.GetFullPath(stop!))!.Equals(Path.GetDirectoryName(Path.GetFullPath(status!)), StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Controller session identifiers do not match their generated operation.");
@@ -547,7 +660,9 @@ internal static class Program
                 InstallOnly = installOnly,
                 MachineTrustConsent = trustConsent,
                 Uninstall = uninstall,
+                RepairLegacy = repairLegacy,
                 SelfTest = selfTest,
+                ServiceSession = serviceSession,
             };
         }
     }

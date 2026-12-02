@@ -309,7 +309,7 @@
         <div class="category-header"><h2>目标锁定</h2><span class="category-label">参考点与锁定</span></div>
         <article class="topic" id="anchor">
           <h3>如何瞄准检测框的其他位置？</h3>
-          <p><span class="answer">目标锁定 → 策略 → 锚点</span>控制参考位置。选择框中心、顶部、底部或上四分之一，再用偏移量微调。</p>
+          <p><span class="answer">目标锁定 → 瞄准点 → 瞄准点预设</span>控制参考位置。选择框中心、顶部、底部或上四分之一，再用偏移量微调。</p>
           <ul>
             <li><code>anchor_x</code>：<code>0</code>表示框中心；<code>-0.5</code>和<code>+0.5</code>分别到达左右边缘。</li>
             <li><code>anchor_y</code>：在中心模式下，负值向上，正值向下。<code>-0.5</code>到达顶部边缘。</li>
@@ -442,7 +442,7 @@
           <h3>控制器按钮无法激活移动</h3>
           <p>在<strong>移动 → 控制 → 激活</strong>中，将<code>activation_source</code>设为<code>controller</code>或<code>either</code>。在<code>controller_binding</code>中选择按钮，并检查<code>controller_slot</code>。</p>
           <p>绑定负责授权移动；所选输出传输负责发送移动。如果控制器出现在其他槽位，请选择相应槽位。</p>
-        <p>激活扳机阈值：原始读数范围为 0–255。读数达到或超过按下阈值时激活，低于释放阈值时释放。两个阈值均须为 1–255，且释放阈值不得高于按下阈值。默认值 30/30 保持原有行为。较低的释放阈值可避免在按下阈值附近反复激活。选择“应用阈值”后，该组合会保存到配置文件，并在下次启动时生效。这仅影响激活扳机，不影响手动目标锁定或物理控制器透传。</p>
+        <p>扳机按下与释放点。原始读数范围为 0–255。读数达到或超过按下阈值时激活，低于释放阈值时释放。两个阈值均须为 1–255，且释放阈值不得高于按下阈值。默认值 30/30 保持原有行为。较低的释放阈值可避免在按下阈值附近反复激活。选择“应用阈值”后，该组合会保存到配置文件，并在下次启动时生效。这仅影响激活扳机，不影响手动目标锁定或物理控制器透传。</p>
 </article>
         <article class="topic" id="no-movement" data-accent="purple">
           <h3>检测到目标，但没有移动</h3>
@@ -596,22 +596,22 @@
         <div class="category-header"><h2>外部硬件</h2><span class="category-label">移动传输</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU 或串口 HID 桥接无法移动</h3>
-          <p>在<strong>移动 → 传输</strong>中选择与设备协议匹配的传输：MAKCU legacy、MAKCU binary，或适用于受支持 Arduino、RP2350 和 Teensy 的 VaporLock HID bridge。在同一选项卡的<strong>硬件移动适配器</strong>中填写 Windows <code>COM</code>端口和设备配置的波特率。</p>
+          <p>在<strong>移动 → 输出设备</strong>中选择与设备协议匹配的传输：MAKCU legacy、MAKCU binary，或适用于受支持 Arduino、RP2350 和 Teensy 的 VaporLock HID bridge。在同一选项卡的<strong>硬件移动适配器</strong>中填写 Windows <code>COM</code>端口和设备配置的波特率。</p>
           <p>关闭占用该串口的其他软件。启动捕获并检查<strong>状态与诊断</strong>：VaporLock 会在输出前验证适配器，并在设备写入失败时停止会话。</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>已选择 KMBox Net，但设备没有收到移动</h3>
-          <p>在<strong>移动 → 传输 → 硬件移动适配器</strong>中，对照实际 KMBox Net v3/v4 设置检查设备 IPv4 地址、UDP 端口和设备码。电脑和设备必须能通过预期网络路径通信。</p>
+          <p>在<strong>移动 → 输出设备 → 硬件移动适配器</strong>中，对照实际 KMBox Net v3/v4 设置检查设备 IPv4 地址、UDP 端口和设备码。电脑和设备必须能通过预期网络路径通信。</p>
           <p>设备码应保密。它是本地连接凭据，不是激活密钥。</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A 无法初始化</h3>
-          <p>在<strong>移动 → 传输 → 硬件移动适配器</strong>中选择<strong>官方 KMBox A DLL</strong>，并检查设备厂商与产品 ID。应用使用文档规定的初始化和移动调用；其他设备或不兼容版本的 DLL 无法提供所需适配器。</p>
+          <p>在<strong>移动 → 输出设备 → 硬件移动适配器</strong>中选择<strong>官方 KMBox A DLL</strong>，并检查设备厂商与产品 ID。应用使用文档规定的初始化和移动调用；其他设备或不兼容版本的 DLL 无法提供所需适配器。</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>控制器输出正常，但目标应用读取另一个控制器</h3>
-          <p>在<strong>移动 → 传输</strong>中检查<strong>控制器路径</strong>。<strong>主控制器桥接</strong>将物理输入映射到兼容 Xbox 的输出，供读取控制器 1 的软件使用；<strong>独立控制器</strong>则创建另一个设备。使用<strong>打开 Windows 控制器测试</strong>检查摇杆移动和槽位顺序。</p>
-          <p>控制器组件是可选的，必须明确安装并获得 Windows 管理员批准。仅选择传输不会安装该组件。</p>
+          <p>在<strong>移动 → 输出设备</strong>中检查<strong>控制器路径</strong>。<strong>镜像我的手柄</strong>将物理输入映射到兼容 Xbox 的输出，供读取控制器 1 的软件使用；<strong>新建虚拟手柄</strong>则创建另一个设备。使用<strong>打开 Windows 控制器测试</strong>检查摇杆移动和槽位顺序。</p>
+          <p>选择<strong>安装手柄支持</strong>并确认 Windows 安装提示。手柄会话需要时会启动已获批准的服务。如果旧设置阻止安装，请选择<strong>修复旧安装残留</strong>，然后重试安装。</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>虚拟鼠标输出不可用</h3>

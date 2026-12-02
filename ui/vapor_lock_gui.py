@@ -160,8 +160,8 @@ if _NATIVE_INJECTION is not None:
     INITIALIZATION_DIRECTORY = _NATIVE_INJECTION.paths.directory('preferences')
     INITIALIZATION_STATE_FILE = _NATIVE_INJECTION.paths.initialization_file
 CONTROLLER_OUTPUT_CONSENT = (
-    "Xbox-compatible controller output is off until you explicitly enable it. It creates a separate local controller, "
-    "and Windows requests administrator approval only when you choose to install or start that component."
+    "Enable Xbox-compatible controller output to create a local virtual controller. "
+    "Approve controller setup once for this Windows account."
 )
 
 
@@ -715,7 +715,7 @@ class Settings:
     output_transport: str = "mouse"
     virtual_mouse_opt_in: bool = False
     controller_output_opt_in: bool = False
-    virtual_controller_mode: str = "slot0-proxy"
+    virtual_controller_mode: str = "separate"
     virtual_controller_identity: str = "vapor-lock-xbox-one-windows"
     virtual_controller_stick: str = "right"
     virtual_controller_strength: float = 1.0
@@ -2295,7 +2295,7 @@ class ControllerBridgeManager(QObject):
         return False
 
     def install(self) -> None:
-        self.completed.emit(False, "Use the Xbox-compatible bridge setup in Movement > Transport.")
+        self.completed.emit(False, "Use the Xbox-compatible bridge setup in Movement > Output device.")
 
 
 @dataclass(frozen=True)
@@ -2310,11 +2310,10 @@ class ControllerHostSession:
 
 
 class XboxCompatibleBridgeManager(QObject):
-    """Start the opt-in, elevated Xbox One-compatible local bridge.
+    """Manage controller setup and start sessions through its approved service.
 
-    The native inference process remains unelevated. This manager only starts
-    the isolated host after an explicit UI action and reads its local status
-    file; the host owns the virtual HID device and a random per-session pipe.
+    Setup and removal request Windows administrator approval. The normal
+    launcher and inference process use the Windows account's standard rights.
     """
 
     status = Signal(str)
@@ -2328,6 +2327,7 @@ class XboxCompatibleBridgeManager(QObject):
         self._launcher.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._launcher.readyReadStandardOutput.connect(self._read_launcher_output)
         self._launcher.finished.connect(self._launcher_finished)
+        self._launcher.errorOccurred.connect(self._launcher_error)
         self._poller = QTimer(self)
         self._poller.setInterval(125)
         self._poller.timeout.connect(self._poll_status)
@@ -2338,11 +2338,8 @@ class XboxCompatibleBridgeManager(QObject):
         self._pending_session: ControllerHostSession | None = None
         self._session: ControllerHostSession | None = None
         self._last_status = ""
-        self._owned_session_process = None
-        self._retired_session_processes = []
-        self._session_exit_unknown = False
         self._launcher_output_buffer = b''
-        self._launcher_expected_executable = None
+        self._session_client = False
 
     @property
     def preparing(self) -> bool:
@@ -2364,12 +2361,25 @@ class XboxCompatibleBridgeManager(QObject):
         root.mkdir(parents=True, exist_ok=True)
         return root
 
+    @classmethod
+    def includes_signed_controller_packages(cls) -> bool:
+        executable = cls._host_executable()
+        if executable is None:
+            return False
+        try:
+            receipt = executable.with_name("CONTROLLER_BUILD.json")
+            with receipt.open("rb") as stream:
+                data = json.loads(stream.read(128 * 1024))
+            return isinstance(data, dict) and data.get("driver_signing") == "windows-signed"
+        except (OSError, ValueError):
+            return False
+
     @staticmethod
     def _quote_powershell(value: str) -> str:
         return "'" + value.replace("'", "''") + "'"
 
-    def _launch_elevated(self, arguments: list[str], operation: str, status_file: Path,
-                         pending_session: ControllerHostSession | None = None) -> None:
+    def _launch(self, arguments: list[str], operation: str, status_file: Path,
+                pending_session: ControllerHostSession | None = None) -> None:
         require_native_effect('controller-host')
         if (self.preparing or not self.safely_stopped()
                 or self._launcher.state() != QProcess.ProcessState.NotRunning):
@@ -2380,15 +2390,18 @@ class XboxCompatibleBridgeManager(QObject):
             self.completed.emit(False, "The Xbox-compatible controller component is missing from this Vapor Lock copy.")
             return
         self._operation = operation
-        if operation == 'session':
-            self._session_exit_unknown = True
         self._operation_started = time.monotonic()
         self._status_file = status_file
         self._pending_session = pending_session
         self._stop_file = pending_session.stop_file if pending_session is not None else None
         self._last_status = ""
         self._launcher_output_buffer = b''
-        self._launcher_expected_executable = executable
+        self._session_client = operation == "session"
+        if self._session_client:
+            self.status.emit("Opening the approved Windows controller service.")
+            self._poller.start()
+            self._launcher.start(str(executable), ["--service-session", *arguments])
+            return
         quoted_arguments = self._quote_powershell(subprocess.list2cmdline(arguments))
         script = (
             "$ErrorActionPreference = 'Stop'; "
@@ -2402,32 +2415,36 @@ class XboxCompatibleBridgeManager(QObject):
         self._poller.start()
 
     def _read_launcher_output(self) -> None:
-        self._launcher_output_buffer += bytes(self._launcher.readAllStandardOutput())
+        output = bytes(self._launcher.readAllStandardOutput())
+        if self._session_client:
+            return  # session status comes from the controller status file
+        self._launcher_output_buffer += output
         if len(self._launcher_output_buffer) > 4096:
             self._launcher_output_buffer = b''
-            self._session_exit_unknown = True
             return
         if b'\n' not in self._launcher_output_buffer:
             return
         record, self._launcher_output_buffer = self._launcher_output_buffer.split(b'\n', 1)
         output = record.decode("utf-8", errors="replace").strip()
-        if ((self._operation == 'session' or self._session_exit_unknown)
-                and self._owned_session_process is None
-                and output.isascii() and output.isdigit() and len(output) <= 10):
-            from vlui_owned_process import OwnedProcessExit
-            try:
-                self._owned_session_process = OwnedProcessExit(int(output), self._launcher_expected_executable)
-                self._session_exit_unknown = False
-                if self._operation != 'session':
-                    self._retired_session_processes.append(self._owned_session_process)
-                    self._owned_session_process = None
-            except (OSError, ValueError):
-                self._session_exit_unknown = True
         if output and not output.isdigit():
             self.status.emit(output[-300:])
 
+    def _launcher_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart and self._operation is not None:
+            self._session_client = False
+            self._finish(False, "Windows could not open the controller component. Restore the controller host for this build.")
+
     def _launcher_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
-        if self._operation is not None and exit_code != 0 and (self._status_file is None or not self._status_file.is_file()):
+        was_session = self._session_client
+        self._session_client = False
+        if self._operation is not None and self._status_file is not None and self._status_file.is_file():
+            self._poll_status()
+        if was_session and self._operation == "session":
+            self._finish(False, "The controller session closed before it was ready. Check controller setup under Output device.")
+        elif was_session and self._session is not None:
+            self.stop_session()
+            self.completed.emit(exit_code == 0, "The virtual controller session ended.")
+        elif self._operation is not None and exit_code != 0:
             self._finish(False, "Windows did not start the Xbox-compatible controller component. Approval may have been declined.")
 
     def _finish(self, successful: bool, message: str) -> None:
@@ -2448,7 +2465,7 @@ class XboxCompatibleBridgeManager(QObject):
         if self._operation is None:
             self._poller.stop()
             return
-        deadline = 360.0 if self._operation in {"install", "uninstall"} else 35.0
+        deadline = 360.0 if self._operation in {"install", "uninstall", "repair"} else 35.0
         if time.monotonic() - self._operation_started > deadline:
             self._finish(False, "The Xbox-compatible controller component did not report readiness in time.")
             return
@@ -2474,6 +2491,9 @@ class XboxCompatibleBridgeManager(QObject):
         if self._operation == "uninstall" and state == "uninstalled":
             self._finish(True, message)
             return
+        if self._operation == "repair" and state == "repaired":
+            self._finish(True, message)
+            return
         if self._operation == "session" and state == "ready" and self._pending_session is not None:
             protocol = data.get("protocol_version")
             if type(protocol) is not int or protocol != self.PROTOCOL_VERSION:
@@ -2491,16 +2511,16 @@ class XboxCompatibleBridgeManager(QObject):
             self._finish(True, message)
 
     def install(self, profile: str, *, machine_trust_consent: bool = False) -> None:
-        if machine_trust_consent is not True:
-            raise ValueError("Controller setup requires explicit machine-trust consent.")
         token = uuid.uuid4().hex
         status_file = self._session_directory() / f"install-{token}.json"
-        self._launch_elevated([
+        arguments = [
             "--profile", profile,
             "--status-file", str(status_file),
             "--install-only",
-            "--machine-trust-consent",
-        ], "install", status_file)
+        ]
+        if machine_trust_consent:
+            arguments.append("--machine-trust-consent")
+        self._launch(arguments, "install", status_file)
 
     def start_session(self, profile: str) -> None:
         token = uuid.uuid4().hex
@@ -2517,7 +2537,7 @@ class XboxCompatibleBridgeManager(QObject):
             session.status_file.unlink(missing_ok=True)
         except OSError:
             pass
-        self._launch_elevated([
+        self._launch([
             "--pipe", session.pipe_name,
             "--profile", session.profile,
             "--status-file", str(session.status_file),
@@ -2528,15 +2548,16 @@ class XboxCompatibleBridgeManager(QObject):
         self.stop_session()
         token = uuid.uuid4().hex
         status_file = self._session_directory() / f"uninstall-{token}.json"
-        self._launch_elevated([
+        self._launch([
             "--status-file", str(status_file),
             "--uninstall",
         ], "uninstall", status_file)
 
+    def repair_leftover(self) -> None:
+        status_file = self._session_directory() / f"repair-{uuid.uuid4().hex}.json"
+        self._launch(["--status-file", str(status_file), "--repair-leftover"], "repair", status_file)
+
     def stop_session(self) -> None:
-        if self._owned_session_process is not None:
-            self._retired_session_processes.append(self._owned_session_process)
-            self._owned_session_process = None
         if self._stop_file is not None:
             try:
                 self._stop_file.write_text("stop\n", encoding="ascii")
@@ -2547,7 +2568,7 @@ class XboxCompatibleBridgeManager(QObject):
                 self._session.stop_file.write_text("stop\n", encoding="ascii")
             except OSError:
                 pass
-        # A stop during the UAC/status-file preparation window must not leave
+        # A stop during the status-file preparation window must not leave
         # the control center waiting for a session that it has already asked
         # the local host to tear down.
         if self._operation == "session":
@@ -2559,13 +2580,8 @@ class XboxCompatibleBridgeManager(QObject):
         self._stop_file = None
 
     def safely_stopped(self) -> bool:
-        retained = []
-        for process in self._retired_session_processes:
-            if not process.stopped_and_released():
-                retained.append(process)
-        self._retired_session_processes = retained
         return (not self.preparing and self._session is None and self._pending_session is None
-                and self._owned_session_process is None and not retained and not self._session_exit_unknown)
+                and self._launcher.state() == QProcess.ProcessState.NotRunning)
 
 
 class EngineBridge(QObject):
@@ -4790,7 +4806,7 @@ class ControlCenter(QMainWindow):
         metrics_grid.setSpacing(8)
         self._monitoring_metrics = {}
         for index, (key, title) in enumerate((
-            ("capture", "Capture rate"), ("inference", "Inference time"),
+            ("capture", "Capture rate"), ("inference", "Detection time"),
             ("tracks", "Active tracks"), ("output", "Output state"),
         )):
             card, value = self.metric_card(title)
@@ -4955,7 +4971,7 @@ class ControlCenter(QMainWindow):
             ))
 
     def capture_page(self) -> QWidget:
-        page, layout = self.new_page("Capture", "Choose the display, capture region, frame rate, and preview.")
+        page, layout = self.new_page("Capture", "Choose what to watch, how often to capture it, and how to preview it.")
         tabs = self.settings_tabs(layout, "Source & rate", "Performance", "Preview", "Annotations", "Desktop overlay",
                                   minimum_height=500, owner_attribute="capture_tabs")
         self._build_capture_controls(tabs["Source & rate"])
@@ -4985,9 +5001,9 @@ class ControlCenter(QMainWindow):
         region = QLineEdit(f"{self.settings.region_x}, {self.settings.region_y}, {self.settings.region_width}, {self.settings.region_height}")
         region.setPlaceholderText("0, 0, 640, 640")
         region.editingFinished.connect(lambda: self.apply_region(region))
-        self.setting(source.crop_layout, "Centered capture region", "x offset, y offset, width, height. 0, 0, 640, 640 captures a centered 640 x 640 frame. Negative offsets move left/up; positive offsets move right/down.", region)
+        self.setting(source.crop_layout, "Screen area watched", "Enter the horizontal offset, vertical offset, width, and height in pixels. Zero offsets center the area.", region)
         from visual_geometry_ui import open_region_editor
-        picker = QPushButton("Pick capture region…")
+        picker = QPushButton("Choose screen area…")
         picker.setObjectName("openRegionEditor")
         picker.clicked.connect(lambda: open_region_editor(self))
         source.desktop_picker = self._tuning_lock.wrap(picker)
@@ -4995,7 +5011,7 @@ class ControlCenter(QMainWindow):
         source.sync()
         self.section(layout, "Rate")
         self.setting(layout, "Capture rate", "Slider values top out at 120 fps; type a higher value when your source and hardware support it.", self.range("capture_fps", 1, 120, 0, " fps"))
-        self.setting(layout, "Inference rate", "Slider values top out at 120 fps; type a higher value when your model can sustain it.", self.range("inference_fps", 1, 120, 0, " fps"))
+        self.setting(layout, "Detection rate", "The slider goes up to 120 fps. Type a higher value if your model can keep up.", self.range("inference_fps", 1, 120, 0, " fps"))
         self.setting(layout, "Frame skip", "Additional captured frames skipped before an inference pass.", self.range("frame_skip", 0, 60))
         layout.addStretch(1)
 
@@ -5105,7 +5121,7 @@ class ControlCenter(QMainWindow):
             if len(values) != 4 or values[2] <= 0 or values[3] <= 0:
                 raise ValueError
         except ValueError:
-            QMessageBox.warning(self, "Capture region", "Enter x offset, y offset, width, height. Width and height must be positive.")
+            QMessageBox.warning(self, "Screen area watched", "Enter x offset, y offset, width, height. Width and height must be positive.")
             editor.setText(f"{self.settings.region_x}, {self.settings.region_y}, {self.settings.region_width}, {self.settings.region_height}")
             return
         for field, value in zip(("region_x", "region_y", "region_width", "region_height"), values):
@@ -5319,6 +5335,10 @@ class ControlCenter(QMainWindow):
         page_layout.addWidget(columns)
         layout=filters_card.body
         self.setting(layout, "Confidence threshold", "Discard detections below this confidence.", self.range("confidence", 0.01, 0.99, 2))
+        from mission_layout import TaskDetails
+        filters_advanced = TaskDetails("Advanced")
+        layout.addWidget(filters_advanced)
+        layout = filters_advanced.body
         nms_enabled = QCheckBox("Enabled")
         nms_enabled.setChecked(self.settings.nms_enabled)
         nms_enabled.toggled.connect(lambda state: self.change("nms_enabled", state))
@@ -5336,13 +5356,14 @@ class ControlCenter(QMainWindow):
         classes.setPlaceholderText("All classes (or: 0, 2, 5)")
         classes.editingFinished.connect(lambda: self.change("class_filter", classes.text().strip()))
         self.class_filter_edit = classes
-        class_row = QWidget(); class_layout = QVBoxLayout(class_row); class_layout.setContentsMargins(0, 0, 0, 0)
         classes.setMinimumWidth(220)
-        class_layout.addWidget(classes, 1)
         edit_classes = QPushButton('Select classes and aliases'); edit_classes.setObjectName('editModelClasses')
         edit_classes.setProperty('missionIcon','tag')
-        edit_classes.clicked.connect(self.edit_model_classes); class_layout.addWidget(edit_classes)
-        self.setting(layout, "Allowed class IDs", "Leave empty for every class, or enter comma-separated numeric class IDs.", class_row)
+        edit_classes.clicked.connect(self.edit_model_classes)
+        layout.addWidget(edit_classes)
+        classes_advanced = TaskDetails("Advanced")
+        layout.addWidget(classes_advanced)
+        self.setting(classes_advanced.body, "Allowed class IDs", "Leave empty for every class, or enter comma-separated numeric class IDs.", classes)
         rules=QPushButton('Open class rules')
         rules.setProperty('missionIcon','tag')
         rules.clicked.connect(lambda:self._open_targeting_class_rules())
@@ -5397,8 +5418,8 @@ class ControlCenter(QMainWindow):
         self.setting(aim_point, "Aim point preset", "Choose where inside the detection box to aim. Class rules can specify a different point for individual classes.", anchor)
         horizontal = self.range("anchor_x", -1.0, 1.0, 2)
         vertical = self.range("anchor_y", -1.0, 1.0, 2)
-        self.setting(aim_point, "Horizontal aim point offset", "Move the point left or right as a fraction of the box width.", horizontal)
-        self.setting(aim_point, "Vertical aim point offset", "Move the point up or down relative to the chosen preset.", vertical)
+        self.setting(aim_point, "Aim point offset X", "Move the point left or right as a fraction of the box width.", horizontal)
+        self.setting(aim_point, "Aim point offset Y", "Move the point up or down relative to the chosen preset.", vertical)
 
         def pick_aim_point(x: float, y: float) -> None:
             from batch4_guard import editable
@@ -5446,11 +5467,11 @@ class ControlCenter(QMainWindow):
         self.setting(geometry, "Targeting FOV shape", "Circular uses true radial distance. Rectangular uses equal horizontal and vertical bounds.", fov_shape)
         self.setting(geometry, "Snap radius", "Immediate anchor-association zone. A visible target here is selected ahead of near and outer contenders, unless an explicit class priority or watchlist rule wins.", self.range("snap_radius", 0, 1000, 0, " px"))
         self.setting(geometry, "Near radius", "Contender holding zone. A new target here gets time to reach the minimum track age before an outer-FOV candidate can take the vacant anchor.", self.range("near_radius", 0, 5000, 0, " px"))
-        self.setting(geometry, "Acquisition radius", "Wide new-target scan boundary. For a predictable hierarchy, keep this value at or above the Near and Snap radii.", self.range("acquisition_radius", 1, 10000, 0, " px"))
-        self.setting(geometry, "Retention radius", "While a selected track is lost, reserve its last confirmed anchor through the lost-target hold interval. Nearby same-class recovery also respects the Occlusion recovery radius.", self.range("retention_radius", 1, 10000, 0, " px"))
+        self.setting(geometry, "Grab range", "New targets can be picked up within this range. Keep it at least as wide as the Near and Snap ranges.", self.range("acquisition_radius", 1, 10000, 0, " px"))
+        self.setting(geometry, "Drop range", "Keep following a selected target within this range. If it briefly disappears, its last known aim point can help find it again.", self.range("retention_radius", 1, 10000, 0, " px"))
         self.section(continuity, "Lock continuity")
-        self.setting(continuity, "Switch tolerance", "How much better a challenger must score before replacing the selected target.", self.range("switching", 0.0, 0.95, 2))
-        self.setting(continuity, "Minimum lock duration", "For this time after acquisition, the selected subject is retained even if another candidate briefly scores better.", self.range("lock_persistence_ms", 0, 30000, 0, " ms"))
+        self.setting(continuity, "Target stickiness", "Higher values make it harder for another target to replace the one you are following.", self.range("switching", 0.0, 0.95, 2))
+        self.setting(continuity, "Lock hold time", "For this time after acquisition, the selected subject is retained even if another candidate briefly scores better.", self.range("lock_persistence_ms", 0, 30000, 0, " ms"))
         self.setting(continuity, "Lost-target hold", "Reserve identity after the last real observation. Missing targets never authorize movement.", self.range("lost_target_timeout_ms", 0, 10000, 0, " ms"))
         self.setting(continuity, "Minimum track age", "Matched observations required for acquisition, unless the explicit snap bypass is enabled.", self.range("minimum_track_age", 1, 120, 0, " frames"))
         snap_bypass = QCheckBox("Allow immediate snap acquisition")
@@ -5543,26 +5564,29 @@ class ControlCenter(QMainWindow):
         """Keep track continuity beside policy controls instead of behind another page."""
         self.section(layout, "Identity continuity")
         self.setting(layout, "Match overlap", "Minimum overlap needed to preserve an existing identity.", self.range("match_iou", 0.01, 0.99, 2))
-        self.setting(layout, "Track memory", "Elapsed retention time, independent of inference rate.", self.range("track_retention_ms", 0, 10000, 0, " ms"))
+        self.setting(layout, "Remember target for", "How long to remember a target after the last detection.", self.range("track_retention_ms", 0, 10000, 0, " ms"))
         self.setting(layout, "Velocity smoothing", "Retained fraction at a 60 Hz reference, normalized by observation time. Higher values add delay.", self.range("smoothing", 0.0, 0.95, 2))
-        self.setting(layout, "Box position smoothing", "Stabilize displayed detection boxes. Anchor stabilization independently filters real observations so these filters do not stack their delays.", self.range("box_smoothing", 0.0, 0.95, 2))
-        self.setting(layout, "Anchor stabilization", "Calm small box-anchor shifts before target policy and movement use them. This leaves the detection outline responsive while the lock settles cleanly.", self.range("anchor_smoothing", 0.0, 0.98, 2))
+        self.setting(layout, "Box position smoothing", "Smooth the displayed detection boxes. Aim point smoothing controls the point inside each box separately.", self.range("box_smoothing", 0.0, 0.95, 2))
+        self.setting(layout, "Aim point smoothing", "Smooth small shifts in the aim point inside the box.", self.range("anchor_smoothing", 0.0, 0.98, 2))
         occlusion = QCheckBox("Enabled")
         occlusion.setChecked(self.settings.occlusion_handling)
         occlusion.toggled.connect(lambda state: self.change("occlusion_handling", state))
         self._discrete_registry.register('discrete.occlusion_handling.1', 'occlusion_handling', occlusion)
-        self.setting(layout, "Occlusion recovery", "Reconnect a briefly missing target to a nearby same-class detection before releasing the established lock.", occlusion)
-        self.setting(layout, "Occlusion grace", "Recovery window after the last observation. Ambiguous identities and manual pins are not substituted.", self.range("occlusion_grace_ms", 0, 10000, 0, " ms"))
-        self.setting(layout, "Reacquisition radius", "Maximum anchor distance for reconnecting a target after a detector gap.", self.range("occlusion_reacquire_radius", 0, 5000, 0, " px"))
-        self.section(layout, "Prediction")
+        self.setting(layout, "Keep tracking through gaps", "Reconnect a briefly missing target to a nearby same-class detection before releasing the established lock.", occlusion)
+        self.setting(layout, "Gap recovery time", "How long to look for the same target after it briefly disappears.", self.range("occlusion_grace_ms", 0, 10000, 0, " ms"))
+        self.setting(layout, "Re-grab range", "Maximum anchor distance for reconnecting a target after a detector gap.", self.range("occlusion_reacquire_radius", 0, 5000, 0, " px"))
+        from mission_layout import TaskDetails
+        advanced = TaskDetails("Advanced")
+        layout.addWidget(advanced)
+        self.section(advanced.body, "Prediction")
         predict_lost = QCheckBox("Predict track position between detections")
         predict_lost.setChecked(self.settings.predict_lost)
         predict_lost.toggled.connect(lambda state: self.change("predict_lost", state))
         self._discrete_registry.register('discrete.predict_lost.1', 'predict_lost', predict_lost)
-        self.setting(layout, "Motion prediction", "Confidence-weighted prediction for fresh observations. Missing targets retain identity only.", self.feature_control(predict_lost))
-        self.setting(layout, "Prediction lead", "Extra lead beyond measured observation age. Stops, reversals and uncertain identity reset the estimate.", self.feature_control(self.range("prediction_lead_ms", 0, 1000, 0, " ms")))
-        self.setting(layout, "Prediction horizon", "Maximum observation age plus extra lead. The separate observation-expiry limit still applies.", self.feature_control(self.range("prediction_limit_ms", 1, 5000, 0, " ms")))
-        self._build_prediction_bounds(layout)
+        self.setting(advanced.body, "Motion prediction", "Confidence-weighted prediction for fresh observations. Missing targets retain identity only.", self.feature_control(predict_lost))
+        self.setting(advanced.body, "Prediction lead", "Extra lead beyond measured observation age. Stops, reversals and uncertain identity reset the estimate.", self.feature_control(self.range("prediction_lead_ms", 0, 1000, 0, " ms")))
+        self.setting(advanced.body, "Prediction horizon", "Maximum observation age plus extra lead. The separate observation-expiry limit still applies.", self.feature_control(self.range("prediction_limit_ms", 1, 5000, 0, " ms")))
+        self._build_prediction_bounds(advanced.body)
         layout.addStretch(1)
 
     def _build_prediction_bounds(self, layout: QVBoxLayout) -> None:
@@ -5675,11 +5699,11 @@ class ControlCenter(QMainWindow):
         desktop.addStretch(1)
 
     def output_page(self) -> QWidget:
-        page, layout = self.new_page("Movement", "Configure activation and output paths.")
-        tabs = self.settings_tabs(layout, "Control", "Response", "Compensation", "Transport", "Events", "Diagnostics",
+        page, layout = self.new_page("Movement", "Choose an aim key and an output device.")
+        tabs = self.settings_tabs(layout, "Control", "Response", "Recoil control", "Output device", "Events", "Diagnostics",
                                   minimum_height=540, owner_attribute="movement_tabs")
         self._build_movement_response(tabs["Response"])
-        self._build_compensation_controls(tabs["Compensation"])
+        self._build_compensation_controls(tabs["Recoil control"])
         from mission_layout import TaskColumns,TaskCard
         control_columns=TaskColumns(proportions=(1,1))
         for panel in (control_columns.left,control_columns.right):panel.setObjectName('missionTaskColumn')
@@ -5706,8 +5730,8 @@ class ControlCenter(QMainWindow):
         transport_card=TaskCard('Output transport','movement')
         hardware_card=TaskCard('Hardware connection','connection')
         tabs['Events'].addWidget(event_card)
-        tabs['Transport'].addWidget(transport_card)
-        tabs['Transport'].addWidget(hardware_card)
+        tabs['Output device'].addWidget(transport_card)
+        tabs['Output device'].addWidget(hardware_card)
         event_action = event_card.body
         transport_settings = transport_card.body
         hardware_settings = hardware_card.body
@@ -5738,7 +5762,7 @@ class ControlCenter(QMainWindow):
         quick_release.setCurrentIndex(quick_release.findData(self.settings.quick_release_key))
         quick_release.currentIndexChanged.connect(
             lambda index: self.change("quick_release_key", str(quick_release.itemData(index))))
-        self.setting(activation, "Quick release", "Hold to pause aim assist, motion compensation, and snap actions. Release to resume the existing activation mode.", quick_release)
+        self.setting(activation, "Panic key", "Hold to pause aiming, recoil control, and actions on lock. Release to resume.", quick_release)
         activation=controller_card.body
         source = QComboBox()
         for title, value in (("Keyboard", "keyboard"), ("Xbox controller", "controller"), ("Keyboard or controller", "either")):
@@ -5813,7 +5837,7 @@ class ControlCenter(QMainWindow):
         apply_thresholds.clicked.connect(apply_pair)
         threshold_layout.addWidget(apply_thresholds)
         thresholds.setProperty('guideField', 'controller_trigger_press')
-        self.setting(activation, "Trigger thresholds", "Raw trigger readings: 0–255. Press at or above Press; release below Release. Thresholds use 1–255. Applies to activation triggers on next Start; manual target lock is unchanged.", thresholds)
+        self.setting(activation, "Trigger pull points", "Choose how far to pull a trigger to activate it and how far to let it out to release it. Changes apply the next time capture starts.", thresholds)
 
         self.controller_status = QLabel("Controller status appears during an active capture session.")
         self.controller_status.setObjectName("detail")
@@ -5825,17 +5849,17 @@ class ControlCenter(QMainWindow):
         state_card.body.addWidget(self.controller_binding_status)
         self.refresh_controller_binding_status()
         activation.addStretch(1)
-        self.section(event_action, "Snap-radius event action")
+        self.section(event_action, "Action on lock")
         event_enabled = QCheckBox("Enabled")
         event_enabled.setChecked(self.settings.event_action_enabled)
         event_enabled.toggled.connect(lambda state: self.change("event_action_enabled", state))
         self._discrete_registry.register('discrete.event_action_enabled.1', 'event_action_enabled', event_enabled)
         self.setting(event_action, "Mouse event", "Send the selected mouse action only while the current, confidence-qualified target is inside the Target Policy snap radius. Physical use of the same button always takes priority.", self.feature_control(event_enabled))
-        require_activation = QCheckBox("Require aim activation")
+        require_activation = QCheckBox("Require aim key")
         require_activation.setChecked(self.settings.event_action_requires_activation)
         require_activation.toggled.connect(lambda state: self.change("event_action_requires_activation", state))
         self._discrete_registry.register('discrete.event_action_requires_activation.1', 'event_action_requires_activation', require_activation)
-        self.setting(event_action, "Activation gate", "Enabled by default. The event action runs only while aim activation is authorized: held in Hold mode or armed in Toggle mode.", self.feature_control(require_activation))
+        self.setting(event_action, "Aim key required", "The action runs while you hold the aim key in Hold mode or while aiming is switched on in Toggle mode.", self.feature_control(require_activation))
         event_mode = QComboBox()
         event_mode.addItem("Click repeatedly while inside", "click")
         event_mode.addItem("Hold while inside", "hold")
@@ -5858,7 +5882,7 @@ class ControlCenter(QMainWindow):
         self.output_transport_combo = transport
         transport.addItem("Relative mouse movement", "mouse")
         transport.addItem("Virtual mouse - driver-level input", "virtual-mouse")
-        transport.addItem("Xbox One-compatible controller bridge", "virtual-xbox")
+        transport.addItem("Xbox-compatible virtual controller", "virtual-xbox")
         transport.addItem("MAKCU serial - legacy API", "makcu-v1")
         transport.addItem("MAKCU serial - binary API", "makcu-v2")
         transport.addItem("Vapor Lock HID bridge (Arduino / RP2350 / Teensy)", "serial-hid-bridge")
@@ -5870,11 +5894,11 @@ class ControlCenter(QMainWindow):
         transport_row_layout = QHBoxLayout(transport_row)
         transport_row_layout.setContentsMargins(0, 0, 0, 0)
         transport_row_layout.addWidget(transport, 1)
-        self.mouse_elevation_button = QPushButton("Elevate mouse output")
+        self.mouse_elevation_button = QPushButton("Admin mouse")
         self.mouse_elevation_button.setToolTip("Ask Windows for administrator approval for relative mouse output in the next Control session.")
         self.mouse_elevation_button.clicked.connect(self.toggle_relative_mouse_elevation)
         transport_row_layout.addWidget(self.mouse_elevation_button)
-        self.setting(transport_settings, "Movement transport", "Choose the local path used for relative movement output.", transport_row)
+        self.setting(transport_settings, "Output device", "Choose where VaporLock sends movement.", transport_row)
         self.output_transport_status = QLabel()
         self.output_transport_status.setObjectName("detail")
         self.output_transport_status.setWordWrap(True)
@@ -5898,13 +5922,13 @@ class ControlCenter(QMainWindow):
         controller_opt_in = QCheckBox("Enable Xbox-compatible controller output")
         controller_opt_in.setChecked(self.settings.controller_output_opt_in)
         controller_opt_in.toggled.connect(lambda state: self.change("controller_output_opt_in", state))
-        self.setting(transport_settings, "Controller output opt-in", "Disabled by default. Enabling it allows Vapor Lock to request administrator approval only when you explicitly install or start the local Xbox-compatible component.", controller_opt_in)
+        self.setting(transport_settings, "Controller output opt-in", "Enable virtual controller output after approving controller setup for this Windows account.", controller_opt_in)
         controller_mode = QComboBox()
-        controller_mode.addItem("Primary controller bridge", "slot0-proxy")
-        controller_mode.addItem("Separate controller", "separate")
+        controller_mode.addItem("Mirror my controller", "slot0-proxy")
+        controller_mode.addItem("New virtual controller", "separate")
         controller_mode.setCurrentIndex(max(0, controller_mode.findData(self.settings.virtual_controller_mode)))
         controller_mode.currentIndexChanged.connect(lambda index: self.change("virtual_controller_mode", str(controller_mode.itemData(index))))
-        self.setting(transport_settings, "Controller route", "Primary bridge mirrors the physical controller through the Xbox-compatible controller so software that reads Controller 1 receives both normal controller input and Vapor Lock movement. Separate creates an independent controller.", controller_mode)
+        self.setting(transport_settings, "Controller route", "Mirror my controller combines your physical input and VaporLock movement. New virtual controller sends movement to a separate device.", controller_mode)
         controller_stick = QComboBox()
         controller_stick.addItem("Right stick", "right")
         controller_stick.addItem("Left stick", "left")
@@ -5923,9 +5947,12 @@ class ControlCenter(QMainWindow):
         manual_priority.toggled.connect(lambda state: self.change("virtual_controller_manual_priority", state))
         self._discrete_registry.register('discrete.virtual_controller_manual_priority.1', 'virtual_controller_manual_priority', manual_priority)
         self.setting(transport_settings, "Manual stick priority", "When you deliberately move the selected physical stick, its input wins until you release it.", manual_priority)
-        self.controller_install_button = QPushButton("Install controller component")
+        self.controller_install_button = QPushButton("Install controller support")
         self.controller_install_button.clicked.connect(self.install_controller_bridge)
-        self.setting(transport_settings, "Controller component", "Install matching Windows SDK and Windows Driver Kit versions before setup. Setup adds a local signing certificate to Windows machine-wide Root and TrustedPublisher stores and asks for approval.", self.controller_install_button)
+        self.setting(transport_settings, "Controller setup", "Install or repair the driver needed for the virtual controller. Windows asks for administrator approval.", self.controller_install_button)
+        self.controller_repair_button = QPushButton("Repair leftover setup")
+        self.controller_repair_button.clicked.connect(self.repair_controller_leftover)
+        self.setting(transport_settings, "Old controller setup", "Back up an old setup marker that blocks installation. Windows asks for administrator approval.", self.controller_repair_button)
         self.controller_uninstall_button = QPushButton("Remove controller component")
         self.controller_uninstall_button.setObjectName("dangerButton")
         self.controller_uninstall_button.clicked.connect(self.uninstall_controller_bridge)
@@ -5976,12 +6003,12 @@ class ControlCenter(QMainWindow):
 
     def _build_movement_response(self, safeguards: QVBoxLayout) -> None:
         self.section(safeguards, "Motion safeguards")
-        self.setting(safeguards, "Assistance gain", "Fraction corrected at the 60 Hz reference rate. Actual elapsed time normalizes response at other rates.", self.range("gain", 0.0, 4.0, 2))
+        self.setting(safeguards, "Aim strength", "Fraction corrected at the 60 Hz reference rate. Actual elapsed time normalizes response at other rates.", self.range("gain", 0.0, 4.0, 2))
         for title, field in (("Horizontal target assistance", "assistance_x"), ("Vertical target assistance", "assistance_y")):
             self.setting(safeguards, title, "Multiplies assistance gain on this axis. 1 preserves the current response; 0 disables target assistance on this axis. Motion compensation and physical input are separate.", batch3_spin(self, field))
-        self.setting(safeguards, "Maximum step", "Hard cap for one movement update.", self.range("max_step", 1, 500, 0, " units"))
-        self.setting(safeguards, "Dead zone", "Capture-pixel tolerance around the aiming reference, independent of input-unit calibration.", self.range("deadzone", 0, 500, 0, " px"))
-        self.setting(safeguards, "Reference settle radius", "Hold the anchor at the aiming reference within this tolerance. Use zero for no extra settling tolerance.", self.range("anchor_settle_radius", 0.0, 50.0, 2, " px"))
+        self.setting(safeguards, "Max move per update", "Maximum movement sent in one update.", self.range("max_step", 1, 500, 0, " units"))
+        self.setting(safeguards, "Ignore movements under", "Ignore corrections smaller than this many pixels around the aiming reference.", self.range("deadzone", 0, 500, 0, " px"))
+        self.setting(safeguards, "Settle zone", "Holds the aim point steady when it is this close to the aiming reference.", self.range("anchor_settle_radius", 0.0, 50.0, 2, " px"))
         self.setting(safeguards, "Output smoothing", "Retained fraction at a 60 Hz reference, normalized by elapsed time. Higher values add delay.", self.range("movement_smoothing", 0.0, 0.95, 2))
         self.setting(safeguards, "Maximum output rate", "Hard cap for relative movement events sent each second. Enter a larger exact value for expert tuning.", self.range("output_rate", 1, 120, 0, " Hz"))
         self.setting(safeguards, "Maximum speed", "Radial input-unit limit per second, independent of output report rate. Maximum step remains a separate per-report cap.", self.range("max_speed", 0, 6000, 1, " units/s"))
@@ -6025,12 +6052,12 @@ class ControlCenter(QMainWindow):
         safeguards.addStretch(1)
 
     def _build_compensation_controls(self, compensation_settings: QVBoxLayout) -> None:
-        self.section(compensation_settings, "Motion compensation")
+        self.section(compensation_settings, "Recoil control")
         compensation_enabled = QCheckBox("Enabled")
         compensation_enabled.setChecked(self.settings.motion_compensation_enabled)
         compensation_enabled.toggled.connect(lambda state: self.change("motion_compensation_enabled", state))
         self._discrete_registry.register('discrete.motion_compensation_enabled.1', 'motion_compensation_enabled', compensation_enabled)
-        self.setting(compensation_settings, "Compensation", "Enable inverse drift correction from the selected saved profile or automatic estimate. Compensation has its own activation and does not require target movement output to be enabled.", self.feature_control(compensation_enabled))
+        self.setting(compensation_settings, "Recoil control", "Apply a saved correction pattern or estimate movement from the image. Recoil control has its own key and can run independently of aiming.", self.feature_control(compensation_enabled))
         compensation_activation = QComboBox()
         compensation_activation.addItem("Hold key", "hold")
         compensation_activation.addItem("Click once", "click")
@@ -6057,14 +6084,14 @@ class ControlCenter(QMainWindow):
         self.setting(compensation_settings, "Correction source", "Saved preset applies a named measured drift pattern. Automatic estimates shared drift from mature detections. Combined uses both.", self.feature_control(compensation_mode))
         calibrate = QPushButton("Calibrate from live estimate")
         calibrate.clicked.connect(self.start_motion_compensation_calibration)
-        self.setting(compensation_settings, "Compensation calibration wizard", "Collects several valid automatic drift estimates from the active native session, calculates a robust measured preset, and restores your current compensation mode afterward.", self.feature_control(calibrate))
+        self.setting(compensation_settings, "Recoil calibration", "Collects several valid automatic drift estimates from the active native session, calculates a robust measured preset, and restores your current compensation mode afterward.", self.feature_control(calibrate))
         self._build_motion_compensation_library(compensation_settings)
         self.section(compensation_settings, "Automatic estimate")
         self.setting(compensation_settings, "Minimum agreeing tracks", "Automatic compensation waits for this many visible, mature tracks before estimating shared image drift.", self.feature_control(self.range("motion_compensation_auto_min_tracks", 2, 12, 0)))
         self.setting(compensation_settings, "Agreement tolerance", "Maximum velocity disagreement allowed between detections considered part of the same shared movement.", self.feature_control(self.range("motion_compensation_auto_consensus", 1.0, 120.0, 2, " px/s")))
         self.setting(compensation_settings, "Automatic smoothing", "Stabilizes automatic drift estimates between updates. Higher values respond more slowly.", self.feature_control(self.range("motion_compensation_auto_smoothing", 0.0, 0.95, 2)))
         self.setting(compensation_settings, "Maximum automatic rate", "Caps automatic correction before it reaches the selected movement transport.", self.feature_control(self.range("motion_compensation_auto_max_rate", 1.0, 480.0, 2, " px/s")))
-        self.setting(compensation_settings, "Compensation strength", "Scales the selected preset, automatic estimate, or their combined correction. Type a precise or higher expert value when needed.", self.feature_control(self.range("motion_compensation_strength", 0.0, 2.0, 3, " x")))
+        self.setting(compensation_settings, "Recoil control strength", "Scales the selected preset, automatic estimate, or their combined correction. Type a precise or higher expert value when needed.", self.feature_control(self.range("motion_compensation_strength", 0.0, 2.0, 3, " x")))
         compensation_settings.addStretch(1)
 
     @tuning_guard
@@ -6411,7 +6438,7 @@ class ControlCenter(QMainWindow):
             replacement.append(preset)
             save_motion_compensation(self.motion_compensation_path(), replacement)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Motion compensation", str(error))
+            QMessageBox.warning(self, "Recoil control", str(error))
             return
         self.change("motion_compensation_preset", identifier)
         self.change("motion_compensation_vertical", preset.vertical)
@@ -6428,7 +6455,7 @@ class ControlCenter(QMainWindow):
                 raise ValueError("Fix library errors before removing a preset.")
             save_motion_compensation(self.motion_compensation_path(), [item for item in current if item.identifier.casefold() != identifier.casefold()])
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Motion compensation", str(error))
+            QMessageBox.warning(self, "Recoil control", str(error))
             return
         if self.settings.motion_compensation_preset.casefold() == identifier.casefold():
             self.change("motion_compensation_preset", "")
@@ -7117,7 +7144,7 @@ class ControlCenter(QMainWindow):
         from mission_layout import MetricGrid,TaskColumns,TaskCard,ActionFlow
         state, self.diag_state = self.metric_card("Session state",'power')
         fps, self.diag_fps = self.metric_card("Processing rate",'pulse')
-        latency, self.diag_latency = self.metric_card("Inference time",'clock')
+        latency, self.diag_latency = self.metric_card("Detection time",'clock')
         tracks, self.diag_tracks = self.metric_card("Active tracks",'target')
         preprocess, self.diag_preprocess = self.metric_card("Preprocess time",'image')
         model, self.diag_model = self.metric_card("Model execution",'chip')
@@ -8224,8 +8251,8 @@ class ControlCenter(QMainWindow):
             self.xbox_compatible_bridge.stop_session()
             slot = "no XInput slot" if session.virtual_slot is None else f"Controller {session.virtual_slot + 1}"
             message = (
-                f"The Xbox One-compatible bridge received {slot}, so it cannot replace the camera application's primary controller. "
-                "Turn off or unplug the physical controller, start capture again so Vapor Lock receives Controller 1, then reconnect the physical controller after the bridge is ready."
+                f"The Xbox One bridge received {slot}. Mirror my controller requires Controller 1. "
+                "Choose New virtual controller or free Controller 1 and start the bridge before reconnecting the physical controller."
             )
             self.log("WARN", message)
             if hasattr(self, "output_transport_status"):
@@ -8254,6 +8281,8 @@ class ControlCenter(QMainWindow):
             self.set_start_enabled(True)
             self.stop_button.setEnabled(False)
         self.refresh_controller_bridge_controls()
+        if hasattr(self, "output_transport_status"):
+            self.output_transport_status.setText(message)
 
     def refresh_acceleration_controls(self) -> None:
         self.refresh_cuda_preprocess_controls()
@@ -8420,8 +8449,11 @@ class ControlCenter(QMainWindow):
             self.mouse_elevation_button.setVisible(relative and sys.platform == "win32")
             self.mouse_elevation_button.setEnabled(not self.engine.active and not self._policy_start_pending and not self._native_closing)
             text = ("Cancel elevation" if elevation.preparing else
-                    "Use standard mouse" if elevation.session is not None else "Elevate mouse output")
+                    "Use standard mouse" if elevation.session is not None else "Admin mouse")
             self.mouse_elevation_button.setText(self.t(text))
+        if hasattr(self, "controller_repair_button"):
+            self.controller_repair_button.setEnabled(
+                not self.engine.active and self.xbox_compatible_bridge.safely_stopped())
         if hasattr(self, 'controller_deadzone_control'):
             self.controller_deadzone_control.setEnabled(self.settings.output_transport == 'virtual-xbox')
         if hasattr(self, 'controller_deadzone_status'):
@@ -8453,9 +8485,9 @@ class ControlCenter(QMainWindow):
         if not self.settings.controller_output_opt_in:
             self.output_transport_status.setText(CONTROLLER_OUTPUT_CONSENT)
         elif self.xbox_compatible_bridge.preparing:
-            self.output_transport_status.setText("The Xbox-compatible controller component is preparing. Windows may be waiting for approval.")
+            self.output_transport_status.setText("Controller support is preparing. Check its status below.")
         elif self.settings.virtual_controller_mode == "slot0-proxy":
-            self.output_transport_status.setText("Primary controller bridge is enabled. Start capture before the physical controller is connected when Controller 1 must be reserved for the bridge.")
+            self.output_transport_status.setText("Mirror my controller is enabled. Start capture before connecting your physical controller if the virtual controller needs Controller 1.")
         else:
             self.output_transport_status.setText("Separate Xbox-compatible controller output is enabled. Select the created controller in the destination application.")
         if hasattr(self, "controller_install_button"):
@@ -8570,25 +8602,31 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('device-install')
     def install_controller_bridge(self) -> None:
-        if not self._confirm_controller_component(remove=False):
+        locally_signed = not self.xbox_compatible_bridge.includes_signed_controller_packages()
+        if not self._confirm_controller_component(remove=False, local_signing=locally_signed):
             self.log("INFO", "Controller component installation was cancelled.")
             return
-        self.xbox_compatible_bridge.install(self.settings.virtual_controller_identity, machine_trust_consent=True)
+        self.xbox_compatible_bridge.install(self.settings.virtual_controller_identity, machine_trust_consent=locally_signed)
 
-    def _confirm_controller_component(self, *, remove: bool) -> bool:
+    def _confirm_controller_component(self, *, remove: bool, local_signing: bool = False) -> bool:
         dialog = QMessageBox(self)
         dialog.setIcon(QMessageBox.Icon.Warning)
         if remove:
             title = "Remove VaporLock-managed controller support?"
-            body = "Removes only positively identified VaporLock-managed devices, driver packages and certificate trust added by setup. Preexisting, foreign and uncertain components are preserved. Windows will ask for administrator approval. A restart may be required."
+            body = "Removes the VaporLock controller service and any older controller components that VaporLock owns. The signed USB transport can be shared by other apps and stays installed. Windows asks for administrator approval."
             action = "Remove managed support"
+        elif local_signing:
+            title = "Install or repair controller support?"
+            body = "This development build uses the Windows SDK and Driver Kit to sign the driver locally. It adds a signing certificate to the Windows Root and Trusted Publisher stores for the whole computer. Setup also authorizes a Windows service for controller sessions on this account."
+            action = "Install / repair"
         else:
             title = "Install or repair controller support?"
-            body = "Installs or repairs VaporLock-managed controller components. Setup also adds a local controller signing certificate to the Windows machine-wide Root and TrustedPublisher certificate stores. This trust is not limited to these controller packages. Windows will ask for administrator approval."
+            body = "Installs or repairs the Windows-signed Xbox One transport and authorizes the controller service for this account. Windows asks for administrator approval during setup. Controller sessions then start from your normal account."
             action = "Install / repair"
         dialog.setWindowTitle(self.t(title))
         dialog.setText(self.t(body))
-        dialog.setDetailedText(self.t("Root means Trusted Root Certification Authorities; TrustedPublisher means Trusted Publishers. Setup preserves Windows signing policies and blocks unknown or conflicting controller components. Removal uses recorded ownership and does not sweep other applications' devices. Incomplete operations remain pending and may require a restart."))
+        if local_signing:
+            dialog.setDetailedText(self.t("The locally trusted certificate applies to the whole computer. Remove controller support to remove trust added by VaporLock."))
         cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
         proceed = dialog.addButton(self.t(action), QMessageBox.ButtonRole.AcceptRole)
         dialog.setDefaultButton(cancel)
@@ -8608,6 +8646,14 @@ class ControlCenter(QMainWindow):
             self.log("INFO", "Controller component removal was cancelled.")
             return
         self.xbox_compatible_bridge.uninstall()
+
+    @disposable_deny('device-install')
+    def repair_controller_leftover(self) -> None:
+        if self.engine.active or self._policy_start_pending or self._pending_controller_start is not None:
+            self.log("WARN", "Stop capture before repairing controller setup.")
+            return
+        self.xbox_compatible_bridge.repair_leftover()
+        self.refresh_controller_bridge_controls()
 
     def choose_kmbox_a_library(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose official KMBox A DLL", str(ROOT), "Dynamic libraries (*.dll)")
@@ -10847,8 +10893,8 @@ class ControlCenter(QMainWindow):
                     ('Session mode',self.t('Observe only' if self.session_mode=='observe' else 'Control')),
                     ('Confidence threshold',f'{self.settings.confidence:.2f}'),
                     ('NMS overlap threshold',f'{self.settings.nms_iou:.2f}' if self.settings.nms_enabled else self.t('Off')),
-                    ('Acquisition radius',f'{self.settings.acquisition_radius} px'),
-                    ('Retention radius',f'{self.settings.retention_radius} px'))
+                    ('Grab range',f'{self.settings.acquisition_radius} px'),
+                    ('Drop range',f'{self.settings.retention_radius} px'))
             readouts = [f"{self.t(label)}: {value}" for label, value in values]
             self.overview_configuration.setText("\n".join(
                 "  |  ".join(readouts[index:index + 2]) for index in range(0, len(readouts), 2)
@@ -11346,7 +11392,7 @@ class ControlCenter(QMainWindow):
         self.hud_inference.setText(inference)
         self.hud_tracks.setText(tracks)
         if data.get("output_reason") == "quick-release-held":
-            output_label = "Quick release"
+            output_label = "Panic key"
         elif data.get("movement_error"):
             output_label = "Mouse rejected"
         else:

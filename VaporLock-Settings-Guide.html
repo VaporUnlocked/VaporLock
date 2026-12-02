@@ -277,7 +277,7 @@
         <a href="#capture-model">Capture &amp; model</a>
         <a href="#preview-profiles">Preview &amp; profiles</a>
         <a href="#inputs">Inputs &amp; output</a>
-        <a href="#actions">Actions &amp; compensation</a>
+        <a href="#actions">Actions on lock &amp; recoil control</a>
         <a href="#last-checks">Last checks</a>
       </div>
       <div class="section-links" id="links-uncommon" hidden>
@@ -305,11 +305,11 @@
         <div class="category-header"><h2>Targeting</h2><span class="category-label">REFERENCE &amp; LOCK</span></div>
         <article class="topic" id="anchor">
           <h3>How do I aim at a different part of the box?</h3>
-          <p><span class="answer">Targeting → Policy → Anchor</span> controls the reference point. Choose the box center, top, bottom or upper quarter, then fine-tune with the offsets.</p>
+          <p><span class="answer">Targeting → Aim point → Aim point preset</span> controls the reference point. Choose the box center, top, bottom or upper quarter, then fine-tune with the offsets.</p>
           <ul>
-            <li><code>anchor_x</code>: <code>0</code> is the box center; <code>-0.5</code> and <code>+0.5</code> reach its left and right edges.</li>
-            <li><code>anchor_y</code>: with center mode, negative moves up and positive moves down. <code>-0.5</code> reaches the top edge.</li>
-            <li>Try a small change such as <code>-0.05</code> and check the anchor marker before changing it again.</li>
+            <li>Aim point offset X (<code>anchor_x</code>): <code>0</code> is the box center; <code>-0.5</code> and <code>+0.5</code> reach its left and right edges.</li>
+            <li>Aim point offset Y (<code>anchor_y</code>): with center mode, negative moves up and positive moves down. <code>-0.5</code> reaches the top edge.</li>
+            <li>Try a small change such as <code>-0.05</code> and check the aim point marker before changing it again.</li>
           </ul>
           <p>Offsets are relative to the detected box size. In top or bottom mode, a large offset can move the point outside the box.</p>
         </article>
@@ -318,7 +318,7 @@
           <ol>
             <li>Raise <strong>Switching tolerance</strong> (<code>switching</code>) gradually to favor the current track.</li>
             <li>Increase <strong>Minimum lock duration</strong> (<code>lock_persistence_ms</code>) if the lock changes too quickly.</li>
-            <li>Reduce <strong>Acquisition radius</strong> to consider fewer distant candidates.</li>
+            <li>Reduce <strong>Grab range</strong> to consider fewer distant candidates.</li>
           </ol>
           <p>Check the annotated preview first: if boxes themselves flicker, adjust detection before making the lock stickier.</p>
         </article>
@@ -327,7 +327,7 @@
           <ol>
             <li>Increase <strong>Lost-track frames</strong> (<code>max_missed</code>) slightly to keep the track through short missing detections.</li>
             <li>Check <strong>Occlusion handling</strong> and its grace settings.</li>
-            <li>Check <strong>Retention radius</strong> around the last known position.</li>
+            <li>Check <strong>Drop range</strong> around the last known position.</li>
           </ol>
           <p><strong>Motion prediction</strong> (<code>predict_lost</code>) is a Premium control. It does not replace a usable detection after a long gap.</p>
         </article>
@@ -340,17 +340,17 @@
           <ol>
             <li>For virtual Xbox output, check <strong>Virtual stick strength</strong> (<code>virtual_controller_strength</code>) and your controller setup.</li>
             <li>Raise <strong>Movement gain</strong> (<code>gain</code>) in small steps.</li>
-            <li>If every correction is capped, raise <strong>Maximum step</strong> (<code>max_step</code>).</li>
+            <li>If every correction is capped, raise <strong>Max move per update</strong> (<code>max_step</code>).</li>
             <li>Lower <strong>Output smoothing</strong> (<code>movement_smoothing</code>) if response feels delayed.</li>
-            <li>Check <strong>Dead zone</strong> (<code>deadzone</code>) and the selected <strong>Output rate</strong> (<code>output_rate</code>).</li>
+            <li>Check <strong>Ignore movements under</strong> (<code>deadzone</code>) and the selected <strong>Output rate</strong> (<code>output_rate</code>).</li>
           </ol>
-          <p>If it never begins moving toward a target, widen <strong>Acquisition radius</strong> in Targeting. That setting affects target selection, not movement speed.</p>
+          <p>If it never begins moving toward a target, widen <strong>Grab range</strong> in Targeting. That setting affects target selection, not movement speed.</p>
         </article>
         <article class="topic" id="overshoot" data-accent="purple">
           <h3>It swings past the target</h3>
           <ol>
             <li>Lower <strong>Movement gain</strong> first.</li>
-            <li>Lower <strong>Maximum step</strong> if individual corrections are too large.</li>
+            <li>Lower <strong>Max move per update</strong> if individual corrections are too large.</li>
             <li>Raise <strong>Output smoothing</strong> slightly if movement is abrupt; too much adds lag.</li>
             <li>Try a softer <strong>Response curve</strong> in Premium if the small corrections feel too strong.</li>
           </ol>
@@ -358,12 +358,12 @@
         <article class="topic" id="buzzing" data-accent="pink">
           <h3>It shakes or buzzes near the center</h3>
           <ol>
-            <li>Confirm that the selected box and anchor marker are stable in the preview.</li>
-            <li>Raise <strong>Anchor stabilization</strong> (<code>anchor_smoothing</code>) a little if the box position jitters.</li>
-            <li>Try a small <strong>Reference settle radius</strong> (<code>anchor_settle_radius</code>), such as <code>2–4 px</code>.</li>
-            <li>Raise <strong>Dead zone</strong> (<code>deadzone</code>) by <code>1 px</code> only if tiny output corrections remain.</li>
+            <li>Confirm that the selected box and aim point marker are stable in the preview.</li>
+            <li>Raise <strong>Aim point smoothing</strong> (<code>anchor_smoothing</code>) a little if the box position jitters.</li>
+            <li>Try a small <strong>Settle zone</strong> (<code>anchor_settle_radius</code>), such as <code>2–4 px</code>.</li>
+            <li>Raise <strong>Ignore movements under</strong> (<code>deadzone</code>) by <code>1 px</code> only if tiny output corrections remain.</li>
           </ol>
-          <p>Reference settle radius holds the anchor at the aiming reference when it is already within that distance. Dead zone is the movement tolerance around that reference.</p>
+          <p>The settle zone holds aim steady when the aim point is close enough to the aiming reference. Ignore movements under sets the minimum movement size.</p>
         </article>
       </section>
 
@@ -384,9 +384,9 @@
           <ol>
             <li>Raise <strong>Confidence</strong> slowly and check what disappears from the preview.</li>
             <li>Limit <strong>Allowed class IDs</strong> to the classes you intend to use.</li>
-            <li>Shrink <strong>Acquisition radius</strong> if unwanted detections are far from the aiming reference.</li>
+            <li>Shrink <strong>Grab range</strong> if unwanted detections are far from the aiming reference.</li>
           </ol>
-          <p>Confidence filters detections; acquisition radius determines which surviving tracks can be selected.</p>
+          <p>Confidence filters detections; the grab range determines which surviving tracks can be selected.</p>
         </article>
       </section>
 
@@ -443,7 +443,7 @@
           <h3>It detects a target but nothing moves</h3>
           <ol>
             <li>Confirm <strong>Movement output</strong> is enabled and the activation input is active.</li>
-            <li>Check <strong>Movement transport</strong> (<code>output_transport</code>) in Movement.</li>
+            <li>Check <strong>Output device</strong> (<code>output_transport</code>) in Movement.</li>
             <li>For <code>mouse</code>, test relative mouse output. For <code>virtual-xbox</code>, complete its optional setup and select the intended controller route.</li>
             <li>For MAKCU or KMBox, check the selected hardware and its configured port or network details.</li>
           </ol>
@@ -452,7 +452,7 @@
       </section>
 
       <section class="category" id="actions">
-        <div class="category-header"><h2>Actions &amp; compensation</h2><span class="category-label">PREMIUM</span></div>
+        <div class="category-header"><h2>Actions on lock &amp; recoil control</h2><span class="category-label">PREMIUM</span></div>
         <article class="topic" id="snap-action" data-accent="pink">
           <span class="tag">PREMIUM CONTROL</span>
           <h3>Clicking happens when I do not expect it</h3>
@@ -467,7 +467,7 @@
         <article class="topic" id="compensation" data-accent="purple">
           <span class="tag">PREMIUM CONTROL</span>
           <h3>Movement drifts while another input is active</h3>
-          <p>Open <strong>Targeting → Compensation</strong> to choose a saved motion-compensation preset or an automatic estimate. Enable <code>motion_compensation_enabled</code> and check the preset, activation mode and strength.</p>
+          <p>Open <strong>Movement → Recoil control</strong> to choose a saved recoil-control preset or an automatic estimate. Enable <code>motion_compensation_enabled</code> and check the preset, activation mode and strength.</p>
           <p><code>motion_compensation_strength</code> scales the correction; <code>1.0</code> applies the selected value as entered. Start with a measured preset rather than increasing the strength blindly.</p>
         </article>
       </section>
@@ -587,25 +587,25 @@
       </section>
 
       <section class="category" id="hardware-output">
-        <div class="category-header"><h2>External hardware</h2><span class="category-label">MOVEMENT TRANSPORT</span></div>
+        <div class="category-header"><h2>External hardware</h2><span class="category-label">OUTPUT DEVICE</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU or a serial HID bridge will not move</h3>
-          <p>In <strong>Movement → Transport</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
+          <p>In <strong>Movement → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
           <p>Close other software holding that serial port. Start capture and check <strong>Status &amp; Diagnostics</strong>: VaporLock validates the adapter before output and stops the session on a device write failure.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net is selected but no movement reaches it</h3>
-          <p>Use <strong>Movement → Transport → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
+          <p>Use <strong>Movement → Output device → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
           <p>Keep the device code private. It is a local connection credential, not an activation key.</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A cannot initialize</h3>
-          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Movement → Transport → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
+          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Movement → Output device → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>Controller output works, but the destination reads another controller</h3>
-          <p>In <strong>Movement → Transport</strong>, check <strong>Controller route</strong>. <strong>Primary controller bridge</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>Separate controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
-          <p>The controller component is optional and requires an explicit installation with Windows administrator approval. Selecting the transport alone does not install it.</p>
+          <p>In <strong>Movement → Output device</strong>, check <strong>Controller route</strong>. <strong>Mirror my controller</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>New virtual controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
+          <p>Choose <strong>Install controller support</strong> and approve the Windows setup prompt. The approved service starts when controller sessions need it. If an old setup blocks installation, choose <strong>Repair leftover setup</strong>, then retry installation.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>Virtual mouse output is unavailable</h3>

@@ -1,5 +1,26 @@
 # VaporLock Community release notes
 
+## 2.0.3
+
+- **Xbox One output** uses a bundled Microsoft-signed USB transport. Setup
+  requires no Windows SDK, Driver Kit, or signing certificate from the user.
+- **Movement > Output device > Install controller support** requests one
+  Windows administrator approval. After setup, a service creates and removes
+  the controller on demand for the approved account.
+- **Movement > Output device > Repair leftover setup** backs up a lone
+  HIDMaestro setup marker that can block upgrades.
+- The controller starts in its own slot by default on new profiles. **Mirror
+  my controller** still requires the virtual pad to occupy Controller 1.
+  VaporLock checks XInput state when Windows reports two matching devices
+  and asks for physical stick movement when the slot is ambiguous.
+- Removed the dormant Xbox 360 installer and native fallback.
+- The interface uses labels such as **Aim point**, **Grab range**, **Drop
+  range**, **Panic key**, and **Recoil control**. Duplicate suppression, raw
+  class IDs, and prediction settings are in **Advanced**. The bundled guides
+  use the updated names and controller setup steps.
+- **Remove controller component** revokes the VaporLock service approval.
+  Windows keeps the signed USB transport available to other apps.
+
 ## 2.0.2
 
 - **Capture > Source & rate > Window** captures a selected app at its native

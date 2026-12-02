@@ -85,7 +85,8 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "hardware_output_tests.cpp", "frame_rendering_tests.cpp", "async_telemetry_tests.cpp",
     "dataset_writer_tests.cpp", "cpu_placement_tests.cpp", "inference_metadata_tests.cpp",
     "tensorrt_rtx_smoke.cpp", "aim_output_tests.h", "compensation_output_tests.h",
-    "controller_pipe_tests.h", "feature_batch3_tests.h", "feature_batch5_tests.h",
+    "controller_pipe_tests.h", "ControllerComponent.Tests.csproj", "controller_component_tests.cs",
+    "feature_batch3_tests.h", "feature_batch5_tests.h",
     "crosshair_reference_tests.h", "capture_recovery_tests.h",
     "test_public_source_export.py", "test_public_client_access.py", "test_public_build_tools.py",
     "test_community_bundle.py", "test_community_package.py", "test_cloud_studio.py"))

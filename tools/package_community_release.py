@@ -43,20 +43,23 @@ CONTROLLER_BUILD = 'CONTROLLER_BUILD.json'
 CONTROLLER_REQUIRED = {
     'VaporLockControllerHost.exe', 'VaporLockControllerHost.dll',
     'VaporLockControllerHost.deps.json', 'VaporLockControllerHost.runtimeconfig.json',
-    'HIDMaestro.VaporLock.Integration.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
+    'HIDMaestro.VaporLock.Integration.dll', 'HIDMaestro.Core.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
     'HIDMAESTRO-LICENSE.txt', 'HIDMAESTRO-THIRD-PARTY-NOTICES.txt',
+    'HIDMAESTRO-USB-LICENSE.txt', 'HIDMAESTRO-USB-THIRD-PARTY-NOTICES.txt',
     'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt',
     'profiles/vapor-lock-xbox-one-windows.json',
 }
 
 
-def controller_files(root, version):
+def controller_files(root, version, *, release=False):
     receipt = plain(root / CONTROLLER_BUILD)
     if not receipt.is_file():
         raise ValueError('Build the controller host with tools/build_controller_host.ps1 first.')
     metadata = json.loads(receipt.read_text(encoding='utf-8'))
     if metadata['schema_version'] != 1 or (version is not None and metadata['version'] != version):
         raise ValueError('Controller host build version does not match the release.')
+    if release and metadata.get('driver_signing') != 'windows-signed':
+        raise ValueError('Customer ZIPs require Windows-signed controller packages. Rebuild the controller host with tools/build_controller_host.ps1.')
     expected = {}
     for row in metadata['files']:
         name = row['path']
@@ -84,10 +87,10 @@ def controller_files(root, version):
     return sorted(actual)
 
 
-def inventory(root, *, version=None):
+def inventory(root, *, version=None, release=False):
     controller = root / 'app/controller-host'
     if controller.exists():
-        controller_files(controller, version)
+        controller_files(controller, version, release=release)
     rows = []
     for folder, dirs, files in os.walk(root, followlinks=False):
         plain(Path(folder))
@@ -161,7 +164,7 @@ def main():
     parser.add_argument('--native',type=Path,required=True)
     parser.add_argument('--suite',type=Path,required=True)
     parser.add_argument('--controller-host', type=Path,
-                        help='Verified output of build_controller_host.ps1 (default: build/controller-host if present)')
+                        help='Windows-signed output of build_controller_host.ps1 (default: build/controller-host if present)')
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--assemble-only',action='store_true')
     parser.add_argument('--archive-only',action='store_true')
@@ -177,7 +180,7 @@ def main():
             host = root/'build/controller-host'
         if host is not None:
             host = plain(host)
-            for name in controller_files(host, version):
+            for name in controller_files(host, version, release=True):
                 copied(host/name, package/'app/controller-host'/name)
         copied(args.native/'VaporLockLauncher.exe',package/'VaporLock.exe')
         for directory, names in (
@@ -218,7 +221,7 @@ def main():
             'See information/docs/RELEASE_NOTES.md for setup, migration and GPU requirements.\n'
             'See information/LICENSE and information/THIRD_PARTY_NOTICES.md for terms.\n',
             encoding='utf-8')
-    rows=inventory(package, version=version)
+    rows=inventory(package, version=version, release=True)
     metadata={'schema_version':1,'version':version,'edition':'community','unsigned':True,
               'purpose':'local file integrity and optional reproducible dependency reuse; no activation or update gate','files':rows}
     information=package/'information';information.mkdir(exist_ok=True)

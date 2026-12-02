@@ -123,7 +123,7 @@ DEFAULT_PROFILE_JSON = br"""{
   "output_transport": "mouse",
   "virtual_mouse_opt_in": true,
   "controller_output_opt_in": false,
-  "virtual_controller_mode": "slot0-proxy",
+  "virtual_controller_mode": "separate",
   "virtual_controller_identity": "vapor-lock-xbox-one-windows",
   "virtual_controller_stick": "right",
   "virtual_controller_strength": 1.0,

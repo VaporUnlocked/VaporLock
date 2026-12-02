@@ -8,6 +8,7 @@ internal sealed class ControllerComponentRecord
     public Guid Component { get; set; }
     public string KeyName { get; set; } = "";
     public string ResourceAssemblySHA256 { get; set; } = "";
+    public bool WindowsSigned { get; set; }
     public string Phase { get; set; } = "identity-intent";
     public byte[] CertificateDer { get; set; } = Array.Empty<byte>();
     public string CertificateSHA256 { get; set; } = "";
@@ -44,6 +45,7 @@ internal interface IControllerComponentPlatform : IDisposable
     void RefuseForeignState(ControllerComponentRecord? owned);
     void ReconcileOwnedRuntime(ControllerComponentRecord owned, bool retireConfiguration);
     void PreparePayloadTools();
+    bool HasWindowsSignedPayload => false;
     ControllerSignerProof PrepareSigner(ControllerComponentRecord record);
     ControllerPayloadProof BuildAndVerifyPayload(ControllerComponentRecord record);
     bool TrustPresent(string store, ControllerComponentRecord record);
@@ -66,9 +68,11 @@ internal sealed class ControllerComponentTransaction
 
     internal ControllerComponentRecord Install(bool machineTrustConsent)
     {
-        if (!machineTrustConsent) throw new InvalidOperationException("Controller setup needs explicit machine-trust consent.");
         var record = platform.Read();
         if (record is not null) Validate(record);
+        var windowsSigned = record is { Phase: not "removed" } ? record.WindowsSigned : platform.HasWindowsSignedPayload;
+        if (!windowsSigned && !machineTrustConsent && record?.Phase != "installed")
+            throw new InvalidOperationException("A Windows-signed controller package is required for this setup. A local development install needs separate certificate approval.");
         if (record is not null) platform.ReconcileOwnedRuntime(record, retireConfiguration: record.Phase == "removed");
         // No provenance record permits adopting a foreign same-subject signer,
         // matching shared namespace or package. Conflict detection precedes keys.
@@ -77,27 +81,24 @@ internal sealed class ControllerComponentTransaction
         {
             if (record.Packages.Count != 2) throw new IOException("Owned controller package record is incomplete.");
             foreach (var package in record.Packages) platform.VerifyPackage(package, record);
-            if (platform.TrustPresent("Root", record) && platform.TrustPresent("TrustedPublisher", record)) return record;
+            if (HasRequiredTrust(platform, record)) return record;
+            if (!machineTrustConsent)
+                throw new InvalidOperationException("Repairing the locally signed driver needs separate certificate approval.");
             record.Phase = "repair"; platform.Save(record);
         }
         if (record?.Phase == "removed") record = null; // old identity is archived by the protected platform before replacement
-        if (record?.PayloadHashes.Count != 6) platform.PreparePayloadTools();
+        if (!windowsSigned && record?.PayloadHashes.Count != 6) platform.PreparePayloadTools();
         if (record is null)
         {
             var id = Guid.NewGuid();
-            record = new ControllerComponentRecord { Component = id,
-                KeyName = "VaporLock.Controller." + id.ToString("N"), ResourceAssemblySHA256 = ResourceSourceSHA256 };
+            record = new ControllerComponentRecord
+            {
+                Component = id, WindowsSigned = windowsSigned, ResourceAssemblySHA256 = ResourceSourceSHA256,
+                KeyName = windowsSigned ? "" : "VaporLock.Controller." + id.ToString("N"),
+            };
             platform.Save(record); // durable identity intent BEFORE key creation
         }
-        var signerOperation = Intent(record, "prepare-signer", record.KeyName);
-        var signer = platform.PrepareSigner(record);
-        if (Convert.ToHexStringLower(SHA256.HashData(signer.Der)) != signer.DerSHA256
-            || !Digest(signer.DerSHA256) || !Digest(signer.SpkiSHA256))
-            throw new CryptographicException("Controller signer proof is inconsistent.");
-        if (record.CertificateDer.Length != 0 && (record.CertificateSHA256 != signer.DerSHA256 || record.SpkiSHA256 != signer.SpkiSHA256))
-            throw new CryptographicException("An existing controller identity cannot be silently rotated.");
-        record.CertificateDer = signer.Der; record.CertificateSHA256 = signer.DerSHA256; record.SpkiSHA256 = signer.SpkiSHA256;
-        Complete(record, signerOperation, "prepare-signer", record.KeyName, "signer-recorded");
+        if (!windowsSigned) PrepareLocalSigner(record);
         var payloadOperation = Intent(record, "prepare-payload", "both driver packages");
         var payload = platform.BuildAndVerifyPayload(record);
         if (payload.Files.Count != 6 || payload.Files.Any(entry => !Digest(entry.Value))
@@ -107,6 +108,44 @@ internal sealed class ControllerComponentTransaction
         record.PayloadDirectory = payload.Directory; record.PayloadHashes = payload.Files;
         Complete(record, payloadOperation, "prepare-payload", "both driver packages", "signatures-verified");
         // Every signature/member binding was verified before either trust add.
+        if (!windowsSigned) EstablishLocalTrust(record);
+        foreach (var originalInf in InfNames)
+        {
+            var package = record.Packages.SingleOrDefault(value => value.OriginalInf == originalInf);
+            if (package is null)
+            {
+                var operation = Intent(record, "import-package", originalInf);
+                package = platform.ImportPackage(originalInf, record);
+                if (package.OriginalInf != originalInf || package.PriorPresent || !package.ImportConfirmed
+                    || record.Packages.Any(value => value.PublishedInf.Equals(package.PublishedInf, StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException("Windows package identity is ambiguous or pre-existing.");
+                record.Packages.Add(package);
+                Complete(record, operation, "import-package", originalInf, "package-imported");
+            }
+            platform.VerifyPackage(package, record);
+        }
+        record.Phase = "installed"; platform.Save(record);
+        return record;
+    }
+
+    internal static bool HasRequiredTrust(IControllerComponentPlatform platform, ControllerComponentRecord record)
+        => record.WindowsSigned || (platform.TrustPresent("Root", record) && platform.TrustPresent("TrustedPublisher", record));
+
+    private void PrepareLocalSigner(ControllerComponentRecord record)
+    {
+        var operation = Intent(record, "prepare-signer", record.KeyName);
+        var signer = platform.PrepareSigner(record);
+        if (Convert.ToHexStringLower(SHA256.HashData(signer.Der)) != signer.DerSHA256
+            || !Digest(signer.DerSHA256) || !Digest(signer.SpkiSHA256))
+            throw new CryptographicException("Controller signer proof is inconsistent.");
+        if (record.CertificateDer.Length != 0 && (record.CertificateSHA256 != signer.DerSHA256 || record.SpkiSHA256 != signer.SpkiSHA256))
+            throw new CryptographicException("An existing controller identity cannot be silently rotated.");
+        record.CertificateDer = signer.Der; record.CertificateSHA256 = signer.DerSHA256; record.SpkiSHA256 = signer.SpkiSHA256;
+        Complete(record, operation, "prepare-signer", record.KeyName, "signer-recorded");
+    }
+
+    private void EstablishLocalTrust(ControllerComponentRecord record)
+    {
         foreach (var store in new[] { "Root", "TrustedPublisher" })
         {
             var entry = record.Trust.SingleOrDefault(value => value.Store == store);
@@ -124,28 +163,11 @@ internal sealed class ControllerComponentTransaction
                 Complete(record, operation, "add-trust", store, "trust-added");
             }
         }
-        foreach (var originalInf in InfNames)
-        {
-            var package = record.Packages.SingleOrDefault(value => value.OriginalInf == originalInf);
-            if (package is null)
-            {
-                var operation = Intent(record, "import-package", originalInf);
-                package = platform.ImportPackage(originalInf, record);
-                if (package.OriginalInf != originalInf || package.PriorPresent || !package.ImportConfirmed
-                    || record.Packages.Any(value => value.PublishedInf.Equals(package.PublishedInf, StringComparison.OrdinalIgnoreCase)))
-                    throw new IOException("Windows package identity is ambiguous or pre-existing.");
-                record.Packages.Add(package);
-                Complete(record, operation, "import-package", originalInf, "package-imported");
-            }
-            platform.VerifyPackage(package, record);
-        }
-        record.Phase = "installed"; platform.Save(record);
-        return record; // package registration, NOT an operational device claim
     }
 
     internal void Remove()
     {
-        var record = platform.Read() ?? throw new IOException("No managed controller provenance exists; unknown components were preserved.");
+        var record = platform.Read() ?? throw new IOException("No VaporLock controller installation was found. Use Repair leftover setup if an older setup marker is blocking installation.");
         Validate(record);
         if (record.Phase == "removed") return;
         platform.ReconcileOwnedRuntime(record, retireConfiguration: true);
@@ -174,9 +196,17 @@ internal sealed class ControllerComponentTransaction
             record.Trust.Remove(entry);
             Complete(record, operation, "remove-trust", entry.Store, "removing");
         }
-        var keyOperation = Intent(record, "remove-signer", record.KeyName);
-        platform.RemoveOwnedKeyAndPersonalCertificate(record);
-        Complete(record, keyOperation, "remove-signer", record.KeyName, "removed");
+        if (!record.WindowsSigned)
+        {
+            var keyOperation = Intent(record, "remove-signer", record.KeyName);
+            platform.RemoveOwnedKeyAndPersonalCertificate(record);
+            Complete(record, keyOperation, "remove-signer", record.KeyName, "removed");
+        }
+        else
+        {
+            record.Phase = "removed";
+            platform.Save(record);
+        }
     }
 
     private Guid Intent(ControllerComponentRecord record, string kind, string subject)
@@ -190,7 +220,10 @@ internal sealed class ControllerComponentTransaction
     }
     internal static void Validate(ControllerComponentRecord record)
     {
-        if (record.Schema != 1 || record.Component == Guid.Empty || record.KeyName != "VaporLock.Controller." + record.Component.ToString("N")
+        if (record.Schema != 1 || record.Component == Guid.Empty
+            || record.KeyName != (record.WindowsSigned ? "" : "VaporLock.Controller." + record.Component.ToString("N"))
+            || (record.WindowsSigned && (record.CertificateDer.Length != 0 || record.Trust.Count != 0
+                || record.CertificateSHA256.Length != 0 || record.SpkiSHA256.Length != 0))
             || record.ResourceAssemblySHA256 != ResourceSourceSHA256 || record.Events.Count > 1024
             || record.Trust.Any(value => value.Store is not ("Root" or "TrustedPublisher"))
             || record.Trust.Select(value => value.Store).Distinct().Count() != record.Trust.Count

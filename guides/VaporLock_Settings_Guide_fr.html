@@ -309,7 +309,7 @@
         <div class="category-header"><h2>Ciblage</h2><span class="category-label">RÉFÉRENCE ET VERROUILLAGE</span></div>
         <article class="topic" id="anchor">
           <h3>Comment viser une autre partie du cadre ?</h3>
-          <p><span class="answer">Ciblage → Politique → Ancrage</span> détermine le point de référence. Choisissez le centre, le haut, le bas ou le quart supérieur du cadre, puis affinez avec les décalages.</p>
+          <p><span class="answer">Ciblage → Point visé → Position du point visé</span> détermine le point de référence. Choisissez le centre, le haut, le bas ou le quart supérieur du cadre, puis affinez avec les décalages.</p>
           <ul>
             <li><code>anchor_x</code> : <code>0</code> correspond au centre ; <code>-0.5</code> et <code>+0.5</code> atteignent les bords gauche et droit.</li>
             <li><code>anchor_y</code> : en mode centré, une valeur négative monte et une valeur positive descend. <code>-0.5</code> atteint le bord supérieur.</li>
@@ -442,7 +442,7 @@
           <h3>Le bouton de la manette n’active pas le mouvement</h3>
           <p>Dans <strong>Mouvement → Contrôle → Activation</strong>, définissez <code>activation_source</code> sur <code>controller</code> ou <code>either</code>. Choisissez le bouton dans <code>controller_binding</code> et vérifiez <code>controller_slot</code>.</p>
           <p>La commande autorise le mouvement ; le transport choisi l’envoie. Si votre manette occupe un autre emplacement, sélectionnez cet emplacement.</p>
-        <p>Seuils de gâchette d’activation : les valeurs brutes vont de 0 à 255. L’activation commence au seuil d’appui ou au-dessus ; le relâchement se produit sous le seuil de relâchement. Les deux seuils doivent être compris entre 1 et 255, et le relâchement ne doit pas dépasser l’appui. La valeur par défaut 30/30 conserve le comportement existant. Un seuil de relâchement inférieur évite les activations répétées près du seuil d’appui. Choisissez « Appliquer les seuils » : la paire est enregistrée dans le profil et prend effet au prochain démarrage. Cela concerne uniquement les gâchettes d’activation, sans modifier le verrouillage manuel de cible ni la transmission des entrées physiques du contrôleur.</p>
+        <p>Points d'activation des gâchettes. les valeurs brutes vont de 0 à 255. L’activation commence au seuil d’appui ou au-dessus ; le relâchement se produit sous le seuil de relâchement. Les deux seuils doivent être compris entre 1 et 255, et le relâchement ne doit pas dépasser l’appui. La valeur par défaut 30/30 conserve le comportement existant. Un seuil de relâchement inférieur évite les activations répétées près du seuil d’appui. Choisissez « Appliquer les seuils » : la paire est enregistrée dans le profil et prend effet au prochain démarrage. Cela concerne uniquement les gâchettes d’activation, sans modifier le verrouillage manuel de cible ni la transmission des entrées physiques du contrôleur.</p>
 </article>
         <article class="topic" id="no-movement" data-accent="purple">
           <h3>Une cible est détectée, mais rien ne bouge</h3>
@@ -596,22 +596,22 @@
         <div class="category-header"><h2>Matériel externe</h2><span class="category-label">TRANSPORT DU MOUVEMENT</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU ou un pont HID série ne produit aucun mouvement</h3>
-          <p>Dans <strong>Mouvement → Transport</strong>, choisissez le protocole correspondant : MAKCU legacy, MAKCU binary ou VaporLock HID bridge pour les configurations Arduino, RP2350 et Teensy prises en charge. Dans <strong>Adaptateurs matériels de mouvement</strong> du même onglet, entrez le port Windows <code>COM</code> et le débit configuré de l’appareil.</p>
+          <p>Dans <strong>Mouvement → Périphérique de sortie</strong>, choisissez le protocole correspondant : MAKCU legacy, MAKCU binary ou VaporLock HID bridge pour les configurations Arduino, RP2350 et Teensy prises en charge. Dans <strong>Adaptateurs matériels de mouvement</strong> du même onglet, entrez le port Windows <code>COM</code> et le débit configuré de l’appareil.</p>
           <p>Fermez les autres logiciels utilisant ce port série. Démarrez la capture et consultez <strong>État et diagnostics</strong> : VaporLock valide l’adaptateur avant la sortie et arrête la session en cas d’échec d’écriture.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net est sélectionné, mais ne reçoit aucun mouvement</h3>
-          <p>Dans <strong>Mouvement → Transport → Adaptateurs matériels de mouvement</strong>, comparez l’adresse IPv4, le port UDP et le code de l’appareil aux réglages réels de KMBox Net v3/v4. Le PC et l’appareil doivent communiquer par le chemin réseau prévu.</p>
+          <p>Dans <strong>Mouvement → Périphérique de sortie → Adaptateurs matériels de mouvement</strong>, comparez l’adresse IPv4, le port UDP et le code de l’appareil aux réglages réels de KMBox Net v3/v4. Le PC et l’appareil doivent communiquer par le chemin réseau prévu.</p>
           <p>Gardez le code de l’appareil privé. C’est un identifiant de connexion local, pas une clé d’activation.</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A ne s’initialise pas</h3>
-          <p>Sélectionnez la <strong>DLL officielle KMBox A</strong> dans <strong>Mouvement → Transport → Adaptateurs matériels de mouvement</strong>, puis vérifiez les IDs fabricant et produit. L’application utilise les appels documentés ; une DLL d’un autre appareil ou d’une version incompatible ne convient pas.</p>
+          <p>Sélectionnez la <strong>DLL officielle KMBox A</strong> dans <strong>Mouvement → Périphérique de sortie → Adaptateurs matériels de mouvement</strong>, puis vérifiez les IDs fabricant et produit. L’application utilise les appels documentés ; une DLL d’un autre appareil ou d’une version incompatible ne convient pas.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>La sortie fonctionne, mais l’application cible lit une autre manette</h3>
-          <p>Dans <strong>Mouvement → Transport</strong>, vérifiez <strong>Chemin de manette</strong>. <strong>Pont de manette principale</strong> reproduit les entrées physiques vers la sortie Xbox pour les logiciels lisant la manette 1 ; <strong>Manette séparée</strong> crée un autre appareil. Utilisez <strong>Ouvrir le test de manette Windows</strong> pour vérifier les sticks et l’ordre des emplacements.</p>
-          <p>Le composant de manette est facultatif et nécessite une installation explicite avec approbation administrateur Windows. Choisir le transport ne l’installe pas.</p>
+          <p>Dans <strong>Mouvement → Périphérique de sortie</strong>, vérifiez <strong>Chemin de manette</strong>. <strong>Reproduire ma manette</strong> reproduit les entrées physiques vers la sortie Xbox pour les logiciels lisant la manette 1 ; <strong>Nouvelle manette virtuelle</strong> crée un autre appareil. Utilisez <strong>Ouvrir le test de manette Windows</strong> pour vérifier les sticks et l’ordre des emplacements.</p>
+          <p>Choisissez <strong>Installer la prise en charge des manettes</strong> et acceptez la demande de Windows. Le service autorisé démarre lorsque la manette en a besoin. Si une ancienne installation bloque la configuration, choisissez <strong>Réparer les restes de l'installation</strong>, puis réessayez.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>La sortie de souris virtuelle est indisponible</h3>
