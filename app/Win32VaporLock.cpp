@@ -429,6 +429,7 @@ struct AppConfig {
     bool previewLossless = false;
     bool datasetEnabled = false;
     bool datasetCaptureConfidenceEnabled = false;
+    bool requiresDatasetQualification() const { return datasetEnabled && datasetCaptureConfidenceEnabled; }
     std::wstring datasetDirectory;
     double datasetMinConfidence = 0.50;
     int datasetIntervalMs = 1000;
@@ -1643,6 +1644,21 @@ std::vector<unsigned char> visualizedFrame(int width, int height, std::vector<un
 #include "app/DatasetWriter.h"
 #include "app/CloudPipeDetector.h"
 
+void validateNativeFrameSize(const AppConfig& config, std::pair<int, int> frameSize, std::pair<int, int> modelSize) {
+    const auto [width, height] = frameSize;
+    const auto [inputWidth, inputHeight] = modelSize;
+    if (inputWidth <= 0 || inputHeight <= 0)
+        throw std::runtime_error("Require 1:1 model input is available for ONNX models.");
+    const bool usesConfiguredCrop = !config.hasVideoSource() || !config.videoFullFrame;
+    if (usesConfiguredCrop && (width != config.captureRegion.width || height != config.captureRegion.height))
+        throw std::runtime_error("Require 1:1 model input: the capture source could not provide the requested crop. "
+            "The captured frame is " + std::to_string(width) + " x " + std::to_string(height) + ".");
+    if (frameSize != modelSize)
+        throw std::runtime_error("Require 1:1 model input: capture is " + std::to_string(width) + " x "
+            + std::to_string(height) + ", but the model takes " + std::to_string(inputWidth) + " x "
+            + std::to_string(inputHeight) + ". Match the capture size to the model input.");
+}
+
 class OnnxDetector {
 public:
     ~OnnxDetector() { clearModel(); }
@@ -2028,7 +2044,7 @@ public:
         m_feedObserved = false;
         m_cloudIdentity = identity;
         batch.targeting = detect(width, height, bgra, config, nullptr);
-        if (config.datasetCaptureConfidenceEnabled) {
+        if (config.requiresDatasetQualification()) {
             if(m_cloud && m_feedObserved) {
                 batch.capture.observed=true;
                 const auto score=m_cloud->last.maximum;
@@ -2044,12 +2060,15 @@ public:
 
     std::vector<Detection> detect(int width, int height, const std::vector<unsigned char>& bgra, const AppConfig& config,
                                   CaptureQualification* captureQualification = nullptr) {
-        if (captureQualification) captureQualification->observed = captureQualification->qualifies = false;
+        if (captureQualification) {
+            captureQualification->observed = captureQualification->qualifies = false;
+            if (!config.requiresDatasetQualification()) captureQualification = nullptr;
+        }
         validateNativeInput(width, height, config);
         if(m_cloud) {
             auto result=m_cloud->detect(width,height,bgra,config,m_cloudIdentity);
             m_preprocessMs=m_cloud->last.preprocess;m_modelMs=m_cloud->last.model;m_postprocessMs=m_cloud->last.postprocess;
-            m_feedObserved=true;return result;
+            m_feedObserved=config.requiresDatasetQualification();return result;
         }
 #if VAPORLOCK_HAS_ONNXRUNTIME
         if (m_runtime && !bgra.empty()) {
@@ -2102,16 +2121,7 @@ public:
     }
     void validateNativeInput(int width, int height, const AppConfig& config) const {
         if (!config.requireNativePixels || m_modelPath.empty()) return;
-        const auto [inputWidth, inputHeight] = onnxInputSize();
-        if (inputWidth <= 0 || inputHeight <= 0)
-            throw std::runtime_error("Require 1:1 model input is available for ONNX models.");
-        if (width != config.captureRegion.width || height != config.captureRegion.height)
-            throw std::runtime_error("Require 1:1 model input: the capture region exceeds the display. "
-                "The captured frame is " + std::to_string(width) + " x " + std::to_string(height) + ".");
-        if (width != inputWidth || height != inputHeight)
-            throw std::runtime_error("Require 1:1 model input: capture is " + std::to_string(width) + " x "
-                + std::to_string(height) + ", but the model takes " + std::to_string(inputWidth) + " x "
-                + std::to_string(inputHeight) + ". Set the capture region to the model input size.");
+        validateNativeFrameSize(config, {width, height}, onnxInputSize());
     }
     bool cudaGraphActive() const noexcept {
 #if VAPORLOCK_HAS_ONNXRUNTIME && VAPORLOCK_HAS_CUDA
@@ -2227,7 +2237,7 @@ private:
         const int columns = static_cast<int>(transposed ? first : second);
         if (rows < 0 || columns < 5) return finish({});
         const float* values = detectionOutput.GetTensorData<float>();
-        const bool feedObserved = config.datasetCaptureConfidenceEnabled
+        const bool feedObserved = config.requiresDatasetQualification()
             && captureTensorElements(outputShape, information.GetElementCount(), outputShape.size() == 3)
             && std::all_of(values, values + information.GetElementCount(), [](float value) { return std::isfinite(value); });
         auto at = [&](int row, int column) { return modelOutputValue(values, rows, columns, transposed, row, column); };
@@ -2244,7 +2254,8 @@ private:
         const bool objectness = layout.objectness;
         if (endToEnd && columns < 6) return finish({});
         if (rows == 0) {
-            m_feedObserved = information.GetElementCount() == 0 && columns <= 8197
+            m_feedObserved = config.requiresDatasetQualification()
+                && information.GetElementCount() == 0 && columns <= 8197
                 && (outputShape.size() == 2 || outputShape[0] == 1);
             return finish({});
         }
@@ -2392,7 +2403,7 @@ private:
                 && captureBgraBytes(sourceWidth, sourceHeight, static_cast<std::size_t>(sourceWidth) * sourceHeight * 4U, sourceBytes));
         }
         const float* logits = output.GetTensorData<float>();
-        m_feedObserved = config.datasetCaptureConfidenceEnabled && classes <= 4096
+        m_feedObserved = config.requiresDatasetQualification() && classes <= 4096
             && shape[2] <= 16384 && shape[3] <= 16384 && plane <= 16777216
             && captureTensorElements(shape, info.GetElementCount())
             && std::all_of(logits, logits + info.GetElementCount(), [](float value) { return std::isfinite(value); });

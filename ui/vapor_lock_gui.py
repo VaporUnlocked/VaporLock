@@ -64,8 +64,8 @@ def dataset_edit(method):
             return None
     return edit
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QProcess, QProcessEnvironment, QRect, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPointF, QProcess, QProcessEnvironment, QRect, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -630,7 +630,7 @@ class Settings:
     desktop_overlay_labels: bool = True
     desktop_overlay_status: bool = True
     desktop_overlay_motion: bool = False
-    desktop_overlay_visible: bool = True
+    desktop_overlay_visible: bool = True  # Legacy profile and API mirror.
     desktop_overlay_layout: str = "standard"
     desktop_overlay_scale: float = 1.0
     desktop_overlay_capture_bounds: bool = False
@@ -1231,6 +1231,7 @@ class FittedPreview(QWidget):
         self.canvas.setObjectName("policyPreviewSurface")
         self.canvas.setParent(self)
         self.canvas.frame_size_changed.connect(self.fit_frame)
+        self.height_limit = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.fit_frame()
 
@@ -1242,12 +1243,12 @@ class FittedPreview(QWidget):
         width = max(1, self.contentsRect().width())
         frame = self.canvas._frame.size()
         if frame.isEmpty():
-            size = QSize(width, max(140, min(310, int(width * 0.65))))
+            size = QSize(width, max(120, min(self.height_limit or 310, int(width * 0.65))))
         else:
-            max_height = max(132, self.screen().availableGeometry().height() * 3 // 5)
+            max_height = self.height_limit or max(132, self.screen().availableGeometry().height() * 3 // 5)
             size = frame.scaled(QSize(width, max_height), Qt.AspectRatioMode.KeepAspectRatio)
             size = QSize(max(1, size.width()), max(1, size.height()))
-        if self.height() != size.height():
+        if self.minimumHeight() != size.height():
             self.setFixedHeight(size.height())
         self.canvas.setGeometry((width - size.width()) // 2, 0, size.width(), size.height())
 
@@ -1624,6 +1625,7 @@ class DesktopOverlay(QWidget):
         self._scale = 1.0
         self._capture_bounds = False
         self._show_fov = True
+        self._fixed_reference = True
         self._fov_shape = "circle"
         self._fov_radii = (48, 180, 420)
         self._palette = "vapor"
@@ -1694,10 +1696,10 @@ class DesktopOverlay(QWidget):
         self._window_api.SetWindowPos(int(self.effectiveWinId()), -1, 0, 0, 0, 0, flags)
 
     def apply_settings(self, settings: Settings, session_active: bool) -> None:
-        if not session_active:
+        self._session_active = session_active and settings.desktop_overlay_enabled
+        if not self._session_active:
             self._payload = {}
             self._native_capture_geometry = None
-        self._session_active = session_active
         self._observation_expiry_ms = max(1, min(2000, settings.output_max_observation_age_ms))
         self._labels = settings.desktop_overlay_labels
         self._status = settings.desktop_overlay_status
@@ -1707,6 +1709,7 @@ class DesktopOverlay(QWidget):
         self._scale = max(0.25, min(8.0, float(settings.desktop_overlay_scale)))
         self._capture_bounds = settings.desktop_overlay_capture_bounds
         self._show_fov = settings.overlay_fov
+        self._fixed_reference = not settings.crosshair_enabled
         self._fov_shape = settings.fov_shape
         self._fov_radii = (settings.snap_radius, settings.near_radius, settings.acquisition_radius)
         self._palette = settings.desktop_overlay_palette if settings.desktop_overlay_palette in {"vapor", "contrast"} else "vapor"
@@ -1718,14 +1721,9 @@ class DesktopOverlay(QWidget):
         self._fov_color = configured_color(settings.desktop_overlay_fov_color, "#a481f1")
         self._text_color = configured_color(settings.desktop_overlay_text_color, "#dfe9f2")
         self.setWindowOpacity(max(0.15, min(1.0, settings.desktop_overlay_opacity / 100.0)))
-        self._position_for_capture(settings)
-        should_show = (
-            not False
-            and settings.desktop_overlay_enabled
-            and settings.desktop_overlay_visible
-            and self._session_active
-        )
-        self.setVisible(should_show)
+        if self._session_active:
+            self._position_for_capture(settings)
+        self.setVisible(self._session_active)
         self._refresh_observation_expiry()
 
     def set_payload(self, payload: dict) -> None:
@@ -1844,27 +1842,35 @@ class DesktopOverlay(QWidget):
             pass
 
     def paintEvent(self, _event) -> None:
+        if not self._session_active:
+            return
         source_width = float(self._payload.get("width", 0) or 0)
         source_height = float(self._payload.get("height", 0) or 0)
-        if source_width <= 0 or source_height <= 0:
-            return
+        has_frame = source_width > 0 and source_height > 0
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         font = painter.font()
         font.setPointSizeF(max(6.0, font.pointSizeF() * self._scale))
         painter.setFont(font)
-        scale_x = self.width() / source_width
-        scale_y = self.height() / source_height
+        scale_x = self.width() / source_width if has_frame else 1.0
+        scale_y = self.height() / source_height if has_frame else 1.0
         tracks = self._payload.get("tracks", [])
         from crosshair_reference import remaining_ms
-        fresh = remaining_ms(self._payload,native_tick_ms()) > 0 and native_observation_age_ms(self._payload, native_tick_ms()) < self._observation_expiry_ms
+        now = native_tick_ms()
+        valid_reference = (has_frame and not self._payload.get("source_boundary", False)
+                           and remaining_ms(self._payload, now) > 0)
+        fresh = valid_reference and native_observation_age_ms(self._payload, now) < self._observation_expiry_ms
+        # A fixed guide uses the last confirmed native geometry. An expired
+        # detection or measured crosshair still cannot authorize live markers.
+        fixed_guide = (self._fixed_reference and self._payload.get("reference_inside") is True
+                       and self._payload.get("crosshair_detected") is False)
         if not fresh or not isinstance(tracks, list):
             tracks = []
         else:
             tracks = [track for track in tracks if isinstance(track, dict)
                       and ('observation_age_ms' not in track or native_observation_age_ms(
                           dict(emitted_tick_ms=self._payload.get('emitted_tick_ms'),
-                               observation_age_ms=track['observation_age_ms']), native_tick_ms()) < self._observation_expiry_ms)]
+                               observation_age_ms=track['observation_age_ms']), now) < self._observation_expiry_ms)]
 
         palette = {
             "vapor": {
@@ -1899,7 +1905,7 @@ class DesktopOverlay(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
 
-        if self._show_fov and fresh:
+        if self._show_fov and valid_reference and (fresh or fixed_guide):
             center_x = float(self._payload.get("reference_x", source_width / 2)) * scale_x
             center_y = float(self._payload.get("reference_y", source_height / 2)) * scale_y
             radius_scale = min(scale_x, scale_y)
@@ -1968,7 +1974,9 @@ class DesktopOverlay(QWidget):
                 if isinstance(track, dict) and int(track.get("id", 0) or 0) == selected_track:
                     selected_missed = int(track.get("missed", 0) or 0)
                     break
-            if not fresh:
+            if not has_frame:
+                lock_state = "WAITING FOR FRAME"
+            elif not fresh:
                 lock_state = "STALE FRAME"
             elif selected_track and selected_missed:
                 lock_state = f"RECOVERING #{selected_track}"
@@ -2511,7 +2519,7 @@ class EngineBridge(QObject):
     LIVE_LOCAL_SETTINGS = frozenset({
         "controller_output_opt_in",
         "desktop_overlay_opacity", "desktop_overlay_labels", "desktop_overlay_status", "desktop_overlay_motion",
-        "desktop_overlay_visible", "desktop_overlay_layout", "desktop_overlay_scale", "desktop_overlay_capture_bounds",
+        "desktop_overlay_layout", "desktop_overlay_scale", "desktop_overlay_capture_bounds",
         "desktop_overlay_palette", "desktop_overlay_track_color", "desktop_overlay_selected_color",
         "desktop_overlay_fov_color", "desktop_overlay_text_color", "hotkey_start_stop", "hotkey_toggle_overlay", "hotkey_emergency_stop",
         "hotkey_next_profile", "hotkey_toggle_target_lock", "hotkey_save_screenshot", "hotkey_calibration",
@@ -2589,8 +2597,8 @@ class EngineBridge(QObject):
 
     @property
     def overlay_metadata_active(self) -> bool:
-        return bool(self.active and self._settings and self._settings.capture_source == "desktop"
-                    and self._settings.desktop_overlay_enabled)
+        return bool(self.active and not self.intentional_stop and self._settings
+                    and self._settings.capture_source == "desktop" and self._settings.desktop_overlay_enabled)
 
     @staticmethod
     def provider_label(provider: str) -> str:
@@ -2721,6 +2729,8 @@ class EngineBridge(QObject):
 
     def apply_live_setting(self, field: str, value: object) -> bool:
         """Mirror a safe setting into the running native session, if any."""
+        if field == "desktop_overlay_visible":
+            field = "desktop_overlay_enabled"
         if field in FRAME_RATE_FIELDS and not valid_frame_rate(value, allow_source_rate=field == 'capture_fps'):
             return False
         if (self.active and field == 'capture_fps' and value == SOURCE_CAPTURE_RATE
@@ -2740,6 +2750,8 @@ class EngineBridge(QObject):
             return self.active
         if self._settings is not None and field in Settings.__dataclass_fields__:
             setattr(self._settings, field, value)
+            if field == "desktop_overlay_enabled":
+                self._settings.desktop_overlay_visible = value
         if not self.active:
             return False
         if field == "preview_lossless" and not self._preview_lossless_supported:
@@ -2760,7 +2772,9 @@ class EngineBridge(QObject):
         ):
             return False
         native_field = self.LIVE_FIELD_ALIASES.get(field, field)
-        if field == 'desktop_overlay_enabled':value=bool(value or getattr(self,'_api_observations',False))
+        if field == "desktop_overlay_enabled":
+            desktop_requested = self._settings is not None and self._settings.capture_source == "desktop" and value
+            value = bool(desktop_requested or getattr(self, "_api_observations", False))
         if field == "class_policies":
             wire_value = policies_wire(value)
         elif field == "dataset_directory":
@@ -3023,7 +3037,7 @@ class EngineBridge(QObject):
         args.append("--event-action" if settings.event_action_enabled and not False else "--no-event-action")
         args.append("--motion-compensation" if settings.motion_compensation_enabled and not False else "--no-motion-compensation")
         args.append("--event-action-requires-activation" if settings.event_action_requires_activation else "--event-action-independent")
-        if (settings.desktop_overlay_enabled or api_observations) and not False:
+        if api_observations or (settings.capture_source == "desktop" and settings.desktop_overlay_enabled):
             args.append("--overlay-metadata")
         args.append("--dataset" if settings.dataset_enabled else "--no-dataset")
         args.append("--dataset-capture-confidence" if settings.dataset_capture_confidence_enabled else "--no-dataset-capture-confidence")
@@ -3553,8 +3567,6 @@ class ControlCenter(QMainWindow):
 
     def __init__(self, *, live_resources=None) -> None:
         super().__init__()
-        from control_fit import install_control_fit
-        install_control_fit()
         if _NATIVE_INJECTION is not None:
             from vlui_denied_services import DeniedNativeServices
             if type(_NATIVE_INJECTION.services) is not DeniedNativeServices:
@@ -3564,7 +3576,7 @@ class ControlCenter(QMainWindow):
         self._live_close = None
         self._native_closing = False
         self._profile_transition_pending = False
-        self.settings = self.prepare_default_profile()
+        self.settings, self._active_profile_path, profile_warning = self.load_startup_profile()
         self._tuning_lock = TuningLock(self)
         self._policy_start_pending = False
         self.ui_appearance = load_ui_appearance()
@@ -3604,7 +3616,6 @@ class ControlCenter(QMainWindow):
         self._validation_active = False
         self._validation_process: QProcess | None = None
         self._validation_timer: QTimer | None = None
-        self._active_profile_path: Path | None = None
         self._last_selected_track = 0
         self._last_manual_lock = False
         self._motion_compensation_presets: list[MotionCompensationPreset] = []
@@ -3638,11 +3649,10 @@ class ControlCenter(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
         work_area=self.screen().availableGeometry()
         self.resize(max(640,work_area.width()-16),max(480,work_area.height()-48))
-        self.setMinimumSize(min(980,work_area.width()-16),min(660,work_area.height()-48))
+        self.setMinimumSize(min(620, work_area.width()-16), min(460, work_area.height()-48))
         # Responsive child layouts must not leave QMainWindow with the former
         # landscape minimum after the chrome reflows for portrait/DPI changes.
         self.layout().setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
-        self.setStyleSheet(ui_stylesheet(self.ui_appearance, True))
         services = _NATIVE_INJECTION.services if _NATIVE_INJECTION is not None else None
         self.engine = services.engine(self) if services is not None else EngineBridge(self)
         self.engine_capabilities = services.capabilities(self) if services is not None else EngineCapabilities(self)
@@ -3684,12 +3694,19 @@ class ControlCenter(QMainWindow):
         self.xbox_compatible_bridge.status.connect(self.apply_xbox_compatible_bridge_status)
         self.xbox_compatible_bridge.completed.connect(self.xbox_compatible_bridge_completed)
         self.xbox_compatible_bridge.session_ready.connect(self.xbox_compatible_bridge_ready)
+        from vlui_native_owner import NativeLiveOwner
+        from vlui_native_shell import NativeLiveCoordinator
+        from vlui_native_close import NativeCloseOwner
+        self._live_owner = NativeLiveOwner(self)
         self.build_shell()
-        self.apply_ui_appearance()
         self.build_pages()
         self.capture_interface_copy(reset=True)
         self.apply_interface_language()
-        self.load_startup_profile()
+        if self._active_profile_path is not None:
+            self.sync_background_controls()
+            self.update_desktop_overlay()
+        if profile_warning:
+            self.log("WARN", self.t(profile_warning))
         from crosshair_ui import install_window_guard
         install_window_guard(self)
         self.sync_local_api()
@@ -3705,12 +3722,10 @@ class ControlCenter(QMainWindow):
             self._initialization_timer.setSingleShot(True)
             self._initialization_timer.timeout.connect(self.offer_initialization)
             self._initialization_timer.start(250)
-        from vlui_native_owner import NativeLiveOwner
-        from vlui_native_shell import NativeLiveCoordinator
-        from vlui_native_close import NativeCloseOwner
-        self._live_owner = NativeLiveOwner(self)
         self._live_coordinator = NativeLiveCoordinator(self, self._live_owner, live_resources)
         self._live_close = NativeCloseOwner(self)
+        from control_fit import install_control_fit
+        install_control_fit()
 
     def build_shell(self) -> None:
         self.workspace_root = WorkspaceBackdrop()
@@ -3723,9 +3738,10 @@ class ControlCenter(QMainWindow):
         top = QFrame()
         top.setObjectName("commandBar")
         self.command_bar = top
-        top_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, top)
-        top_layout.setContentsMargins(20, 12, 20, 12)
-        top_layout.setSpacing(9)
+        top.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        top_layout = QGridLayout(top)
+        top_layout.setContentsMargins(18, 8, 18, 8)
+        top_layout.setSpacing(8)
 
         self.desk_brand = QWidget(top)
         brand_row = QHBoxLayout(self.desk_brand)
@@ -3745,11 +3761,8 @@ class ControlCenter(QMainWindow):
         self.desk_brand_subtitle.setObjectName("deskBrandSubtitle")
         wordmark.addWidget(self.desk_brand_subtitle)
         brand_row.addLayout(wordmark)
-        top_layout.addWidget(self.desk_brand)
-        top_layout.addStretch(1)
-
         self.desk_selectors = QWidget(top)
-        selectors = QHBoxLayout(self.desk_selectors)
+        selectors = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.desk_selectors)
         selectors.setContentsMargins(0, 0, 0, 0)
         selectors.setSpacing(9)
 
@@ -3762,8 +3775,9 @@ class ControlCenter(QMainWindow):
             label = QLabel(title)
             label.setObjectName("deskTopLabel")
             row.addWidget(label)
-            row.addWidget(combo)
-            selectors.addWidget(field)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            row.addWidget(combo, 1)
+            selectors.addWidget(field, 1)
             return field
 
         self.profile_quick_switch = QComboBox()
@@ -3777,20 +3791,21 @@ class ControlCenter(QMainWindow):
         self.model_quick_switch.setAccessibleName("Detection model")
         self.model_quick_switch.setProperty("_vaporlock_i18n_skip", True)
         self.model_quick_switch.currentIndexChanged.connect(self._select_header_model)
-        top_field("MODEL", self.model_quick_switch)
-        top_layout.addWidget(self.desk_selectors)
-        top_layout.addStretch(1)
-
+        self.desk_model_field = top_field("MODEL", self.model_quick_switch)
         self.desk_session_actions = QWidget(top)
         actions = QHBoxLayout(self.desk_session_actions)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
+        self.desk_session_status = QWidget(top)
+        badges = QHBoxLayout(self.desk_session_status)
+        badges.setContentsMargins(0, 0, 0, 0)
+        badges.setSpacing(6)
         self.desk_status_pills = []
         for value in ("Aim key · released", "Output · stopped", "Target · none"):
             pill = QLabel(value)
             pill.setObjectName("deskPill")
             self.desk_status_pills.append(pill)
-            actions.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+            badges.addWidget(pill)
         self.start_button = QPushButton("Start session")
         self.start_button.setObjectName("primaryButton")
         self.start_button.setToolTip("Start capture")
@@ -3801,7 +3816,6 @@ class ControlCenter(QMainWindow):
         self.stop_button.clicked.connect(self.stop_capture)
         self.stop_button.setEnabled(False)
         actions.addWidget(self.stop_button)
-        top_layout.addWidget(self.desk_session_actions)
         layout.addWidget(top)
 
         # The command menu and Overview reuse the same native session controls.
@@ -3831,6 +3845,14 @@ class ControlCenter(QMainWindow):
         self.save_button.clicked.connect(self.save_profile)
         self.save_button.hide()
 
+        self.workspace_switch = QStackedWidget()
+        self.native_workspace = QWidget()
+        self.native_workspace.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.workspace_switch.addWidget(self.native_workspace)
+        layout.addWidget(self.workspace_switch, 1)
+        workspace = QVBoxLayout(self.native_workspace)
+        workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.setSpacing(0)
         shell = QFrame()
         shell.setObjectName("workspaceShell")
         self._workspace_shell_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, shell)
@@ -3840,84 +3862,90 @@ class ControlCenter(QMainWindow):
         self._workspace_shell_layout.addWidget(self.navigation_deck)
         self.stack = QStackedWidget()
         self._workspace_shell_layout.addWidget(self.stack, 1)
-        layout.addWidget(shell, 1)
-        layout.addWidget(self.make_telemetry_strip())
+        workspace.addWidget(shell, 1)
+        workspace.addWidget(self.make_telemetry_strip())
         self.refresh_profile_quick_switch()
-        self.update_header_density()
-        self.update_navigation_density()
+        self.update_workspace_density()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "command_bar"):
-            self.update_header_density()
         if hasattr(self, "navigation_deck"):
-            self.update_navigation_density()
-        self.update_telemetry_layout()
+            self.update_workspace_density()
+            self.fit_overview_preview()
 
-    def queue_telemetry_layout(self) -> None:
-        """Fit once after a state transition has updated its wrapped labels."""
-        if getattr(self, '_telemetry_fit_pending', False):
-            return
-        self._telemetry_fit_pending = True
-        QTimer.singleShot(0, self.fit_telemetry_after_state)
+    def update_workspace_density(self) -> None:
+        portrait = self.height() > self.width()
+        compact_overview = portrait and self.height() < 1560
+        changed = self.property("deskPortrait") != portrait
+        overview_changed = self.property("deskCompactOverview") != compact_overview
+        if changed:
+            self.setProperty("deskPortrait", portrait)
+        if overview_changed:
+            self.setProperty("deskCompactOverview", compact_overview)
+        self.update_header_density()
+        self.update_navigation_density()
+        page = self.stack.currentWidget()
+        if page is not None:
+            if self.current_page == "overview" and overview_changed:
+                self._desk_overview.reflow()
+            if changed or overview_changed:
+                self.reflow_page_columns(page)
 
-    def fit_telemetry_after_state(self) -> None:
-        self._telemetry_fit_pending = False
-        if not self._native_closing:
-            self.update_telemetry_layout()
-
-    def update_telemetry_layout(self) -> None:
-        if not hasattr(self, 'telemetry_scroll'):
-            return
-        scale = float(getattr(self._live_owner, '_scale', '1'))
-        available = max(1,self.telemetry_scroll.viewport().width())
-        self.telemetry_strip.ensurePolished()
-        # Wrapped captions may use their readable minimum. Preferred widths
-        # otherwise force translated metrics into a needlessly tall single column.
-        widths=[max(widget.minimumWidth(),widget.minimumSizeHint().width()) for widget in self.telemetry_widgets]
-        gap=self.telemetry_strip.layout().spacing()
-        margins=self.telemetry_strip.layout().contentsMargins()
-        columns=1
-        for candidate in range(5,1,-1):
-            needed=sum(max(widths[column::candidate],default=0) for column in range(candidate))
-            if needed+gap*(candidate-1)+margins.left()+margins.right()+4<=available:
-                columns=candidate
-                break
-        grid = self.telemetry_strip.layout()
-        if getattr(self, '_telemetry_columns', None) != columns:
-            for widget in self.telemetry_widgets:
-                grid.removeWidget(widget)
-            for index, widget in enumerate(self.telemetry_widgets):
-                grid.addWidget(widget, index // columns, index % columns)
-            for column in range(6):
-                grid.setColumnStretch(column, 1 if column < columns else 0)
-            self._telemetry_columns = columns
-        self.telemetry_strip.ensurePolished()
-        self.telemetry_strip.setMinimumHeight(0)
-        self.telemetry_strip.setMinimumWidth(0)
-        grid.invalidate()
-        grid.activate()
-        height = max(30, self.telemetry_strip.minimumSizeHint().height() + 6,
-                     grid.heightForWidth(max(100, available - 2)) + 6)
-        self.telemetry_strip.setMinimumHeight(height)
-        overflow = self.telemetry_strip.minimumSizeHint().width() > available
-        self.telemetry_scroll.setFixedHeight(height + (self.telemetry_scroll.horizontalScrollBar().sizeHint().height() if overflow else 0))
+    @staticmethod
+    def reflow_page_columns(page: QWidget) -> None:
+        from mission_layout import MetricGrid, TaskColumns, TaskRegions
+        for columns in (*page.findChildren(TaskColumns), *page.findChildren(TaskRegions)):
+            columns.arrange()
+        for metrics in page.findChildren(MetricGrid):
+            metrics.arrange()
 
     def update_header_density(self) -> None:
-        width = self.width()
-        scale = float(getattr(self._live_owner, "_scale", "1"))
-        compact = width < 800 * scale
-        self.desk_profile_field.setVisible(width >= 585 * scale)
-        self.desk_brand_subtitle.setVisible(not compact)
-        for pill in self.desk_status_pills:
-            pill.setVisible(width >= 1080 * scale)
+        from control_fit import header_combo_size
+
+        for combo, fixed_captions in (
+            (self.profile_quick_switch, ("Select a profile", "No saved profiles")),
+            (self.model_quick_switch, ("Select a local model",)),
+        ):
+            size = header_combo_size(combo, tuple(self.t(title) for title in fixed_captions),
+                                     bounded_name=True)
+            if combo.minimumWidth() != size.width():
+                combo.setMinimumWidth(size.width())
+                combo.updateGeometry()
+            combo.view().setMinimumWidth(size.width())
+
         header = self.command_bar.layout()
-        header.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
-        header.setContentsMargins(*(12, 9, 12, 9) if compact else (20, 12, 20, 12))
-        header.setStretch(1, int(not compact))
-        header.setStretch(3, int(not compact))
-        height = max(round(154 * scale), header.minimumSize().height()) if compact else round(72 * scale)
-        self.command_bar.setFixedHeight(height)
+        selectors = self.desk_selectors.layout()
+        selector_width = (self.desk_model_field.minimumSizeHint().width()
+                          + self.desk_profile_field.minimumSizeHint().width() + selectors.spacing())
+        stacked = selector_width + header.contentsMargins().left() + header.contentsMargins().right() + 4 > self.width()
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        if selectors.direction() != direction:
+            selectors.setDirection(direction)
+        brand_width = self.desk_brand.sizeHint().width()
+        if self.desk_brand_subtitle.isHidden():
+            brand_width = max(brand_width, self.desk_brand_subtitle.sizeHint().width() + 48)
+        widgets = (self.desk_brand, self.desk_selectors, self.desk_session_status, self.desk_session_actions)
+        needed = (brand_width + sum(widget.sizeHint().width() for widget in widgets[1:])
+                  + 3 * header.spacing() + header.contentsMargins().left() + header.contentsMargins().right())
+        compact = stacked or bool(self.property("deskPortrait")) or self.width() < needed + 12
+        if getattr(self, "_desk_header_compact", None) == compact:
+            return
+        self._desk_header_compact = compact
+        for widget in widgets:
+            header.removeWidget(widget)
+        self.desk_brand_subtitle.setVisible(not compact)
+        self.desk_session_status.setVisible(not compact)
+        if compact:
+            header.addWidget(self.desk_brand, 0, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+            header.addWidget(self.desk_session_actions, 0, 2, 1, 2, Qt.AlignmentFlag.AlignRight)
+            header.addWidget(self.desk_selectors, 1, 0, 1, 4)
+        else:
+            header.addWidget(self.desk_brand, 0, 0, Qt.AlignmentFlag.AlignLeft)
+            header.addWidget(self.desk_selectors, 0, 1)
+            header.addWidget(self.desk_session_status, 0, 2, Qt.AlignmentFlag.AlignRight)
+            header.addWidget(self.desk_session_actions, 0, 3, Qt.AlignmentFlag.AlignRight)
+        header.setColumnStretch(1, 1)
+        header.setColumnStretch(2, int(not compact))
 
     def make_navigation_deck(self) -> QWidget:
         from mission_layout import ActionFlow, ActionRow
@@ -3944,7 +3972,8 @@ class ControlCenter(QMainWindow):
             flow.addWidget(button)
         self.desk_nav_tabs = tabs
         deck_layout.addWidget(tabs)
-        deck_layout.addStretch(1)
+        self.more_tabs_button = self.make_tools_menu()
+        flow.addWidget(self.more_tabs_button)
 
         self.desk_advanced_toggle = QToolButton()
         self.desk_advanced_toggle.setObjectName("deskAdvanced")
@@ -3979,6 +4008,7 @@ class ControlCenter(QMainWindow):
         self.desk_advanced_scroll.viewport().setAutoFillBackground(False)
         self.desk_advanced_scroll.hide()
         deck_layout.addWidget(self.desk_advanced_scroll)
+        deck_layout.addStretch(1)
 
         self.desk_sidebar_status = QFrame()
         self.desk_sidebar_status.setObjectName("deskSidebarStatus")
@@ -3997,7 +4027,6 @@ class ControlCenter(QMainWindow):
             status.addWidget(value, i, 1)
             self.desk_sidebar_values[key] = value
         deck_layout.addWidget(self.desk_sidebar_status)
-        deck_layout.addWidget(self.make_tools_menu())
         return deck
 
     def _desk_toggle_advanced(self, checked: bool) -> None:
@@ -4020,22 +4049,24 @@ class ControlCenter(QMainWindow):
         return button
 
     def update_navigation_density(self) -> None:
-        self.desk_advanced_scroll.setFixedHeight(min(392, max(100, self.height() - 405)))
-        rail = self.width() >= 800 and self._workspace_shell_layout.indexOf(self.navigation_deck) >= 0
+        rail = (not self.property("deskPortrait") and self.width() >= 1120
+                and self._workspace_shell_layout.indexOf(self.navigation_deck) >= 0)
+        if rail:
+            self.desk_advanced_scroll.setFixedHeight(min(405, max(94, self.height() - 400)))
         if self.navigation_deck.property("navigationRail") == rail:
             return
         self.navigation_deck.setProperty("navigationRail", rail)
         self._workspace_shell_layout.setDirection(
             QBoxLayout.Direction.LeftToRight if rail else QBoxLayout.Direction.TopToBottom)
         deck = self.navigation_deck.layout()
-        deck.setDirection(QBoxLayout.Direction.TopToBottom if rail else QBoxLayout.Direction.LeftToRight)
-        deck.setContentsMargins(*(12, 17, 12, 14) if rail else (8, 8, 8, 8))
-        deck.setStretch(deck.indexOf(self.desk_nav_tabs), int(not rail))
-        deck.setStretch(2, int(rail))
-        self.navigation_deck.setMinimumWidth(218 if rail else 0)
-        self.navigation_deck.setMaximumWidth(218 if rail else 16777215)
+        deck.setContentsMargins(*(12, 14, 12, 14) if rail else (12, 5, 12, 5))
+        deck.setStretch(4, int(rail))
+        self.navigation_deck.setSizePolicy(QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Expanding if rail else QSizePolicy.Policy.Fixed)
+        self.navigation_deck.setMinimumWidth(222 if rail else 0)
+        self.navigation_deck.setMaximumWidth(222 if rail else 16777215)
         for key in PRIMARY_PAGES:
-            self.nav[key].setMinimumWidth(190 if rail else 0)
+            self.nav[key].setMinimumWidth(196 if rail else 0)
         for widget in (self.desk_nav_label, self.desk_advanced_toggle, self.desk_sidebar_status):
             widget.setVisible(rail)
         self.more_tabs_button.setVisible(not rail)
@@ -4076,7 +4107,6 @@ class ControlCenter(QMainWindow):
         self.hud_tracks = QLabel(footer)
         for label in (self.hud_state, self.hud_output, self.hud_rate, self.hud_inference, self.hud_tracks):
             label.hide()
-        footer.setFixedHeight(32)
         return footer
 
     def navigation_icon(self, page: str):
@@ -4085,14 +4115,15 @@ class ControlCenter(QMainWindow):
         return icon(NAVIGATION.get(page, 'display'), palette['ice'], palette['baby'], palette['steel'])
 
     def new_page(self, title: str, subtitle: str, include_heading: bool = True) -> tuple[QScrollArea, QVBoxLayout]:
-        scroll = QScrollArea()
+        scroll = QScrollArea(self.stack)
         scroll.setObjectName("pageScroll")
         scroll.setWidgetResizable(True)
         content = QWidget()
         content.setObjectName("pageContent")
         content.setMinimumWidth(0)
         outer = QVBoxLayout(content)
-        outer.setContentsMargins(24, 23, 24, 20)
+        outer.setContentsMargins(24, 18, 24, 20)
+        scroll.setWidget(content)
         outer.setSpacing(0)
         from mission_layout import FitColumn
         column = FitColumn()
@@ -4122,7 +4153,6 @@ class ControlCenter(QMainWindow):
         scroll.setAccessibleName(self.t(title))
         scroll.setAccessibleDescription(self.t(subtitle))
         content.setAccessibleName(self.t(title))
-        scroll.setWidget(content)
         return scroll, layout
 
     def section(self, layout: QVBoxLayout, title: str) -> None:
@@ -4169,9 +4199,8 @@ class ControlCenter(QMainWindow):
         heading.setWordWrap(True)
         heading.setToolTip(detail)
         heading_row = QHBoxLayout()
-        heading_row.addWidget(heading)
+        heading_row.addWidget(heading, 1)
         add_guide_button(self, heading_row, title, control)
-        heading_row.addStretch(1)
         text.addLayout(heading_row)
         row.addLayout(text, 1)
         if not control.toolTip():
@@ -4183,9 +4212,9 @@ class ControlCenter(QMainWindow):
                 control.setProperty('_vaporlock_i18n_skip',True)
                 control.setText(self.t('On' if control.isChecked() else 'Off'))
                 control.toggled.connect(lambda checked,widget=control:widget.setText(self.t('On' if checked else 'Off')))
-        control.setMinimumWidth(250)
+        control.setMinimumWidth(max(control.minimumWidth(), 150))
         card.setMinimumHeight(max(56, control.minimumHeight() + 16))
-        row.addWidget(self._tuning_lock.wrap(control), 2)
+        row.addWidget(self._tuning_lock.wrap(control), 1)
         layout.addWidget(card)
 
     def settings_tabs(
@@ -4353,10 +4382,6 @@ class ControlCenter(QMainWindow):
         if hasattr(self, "community_link"):
             self._tuning_lock.refresh()
             self.community_link.setText(f'<a style="color:{palette["baby"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>')
-        margins = (25, 23, 25, 28) if self.width() >= 800 else (16, 16, 16, 20)
-        for content in self.findChildren(QWidget, "pageContent"):
-            if content.layout() is not None:
-                content.layout().setContentsMargins(*margins)
         for tabs in self.findChildren(SecondarySettingsTabs):
             tabs.refresh_geometry()
         coordinator = getattr(self, '_live_coordinator', None)
@@ -4364,7 +4389,6 @@ class ControlCenter(QMainWindow):
             coordinator.refresh_theme()
             coordinator._size_command_row()
 
-        self.update_telemetry_layout()
         self.update_header_density()
 
     def capture_interface_copy(self, *, reset: bool = False) -> None:
@@ -4454,7 +4478,6 @@ class ControlCenter(QMainWindow):
         if cloud_suite is not None:
             cloud_suite.refresh_mode();cloud_suite.render();cloud_suite.workspace.render()
         self.update_header_density()
-        self.update_telemetry_layout()
         coordinator = getattr(self, '_live_coordinator', None)
         if coordinator is not None:
             coordinator._size_command_row()
@@ -4570,8 +4593,7 @@ class ControlCenter(QMainWindow):
         from control_desk_ui import Overview, label
         from mission_layout import TaskCard
 
-        page, overview_layout = self.new_page("Overview",
-            "Your session at a glance. Check the pipeline, inspect the preview and start when everything is ready.")
+        page, overview_layout = self.new_page("Overview", "Check your setup and start a session.")
         heading = overview_layout.itemAt(0).widget()
         tag = label("LOCAL SESSION", "deskTag")
         tag.setProperty("tone", "mint")
@@ -4677,7 +4699,7 @@ class ControlCenter(QMainWindow):
         overlay_area.left_layout.addWidget(desktop)
         help_card = card("Preview & overlay")
         overlay_area.right_layout.addWidget(help_card)
-        help_card.body.addWidget(label("The desktop overlay shows tracking information over the captured area. "
+        help_card.body.addWidget(label("The on-screen overlay uses Desktop display capture. "
                                        "Use Capture & Preview to change the annotated preview inside VaporLock.",
                                        "deskCardSubtitle", wrap=True))
         help_card.body.addWidget(link("Open diagnostics →", lambda: self.show_page("diagnostics")))
@@ -4768,7 +4790,7 @@ class ControlCenter(QMainWindow):
         screen.setObjectName("deskPreviewScreen")
         screen_layout = QVBoxLayout(screen)
         screen_layout.setContentsMargins(1, 1, 1, 1)
-        fitted_preview = FittedPreview()
+        fitted_preview = self._fitted_preview = FittedPreview()
         self.policy_preview_view = fitted_preview.canvas
         screen_layout.addWidget(fitted_preview)
         preview_layout.addWidget(screen)
@@ -5044,7 +5066,7 @@ class ControlCenter(QMainWindow):
         control.setToolTip(detail)
         control.slider.setAccessibleName(self.t(title))
         control.spin.setAccessibleName(self.t(title))
-        control.spin.setMaximumWidth(135)
+        control.spin.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         layout = control.layout()
         layout.setDirection(QBoxLayout.Direction.TopToBottom)
         layout.setSpacing(5)
@@ -5308,17 +5330,31 @@ class ControlCenter(QMainWindow):
         layout.addStretch(1)
         return page
 
+    def fit_overview_preview(self) -> None:
+        fitted = getattr(self, "_fitted_preview", None)
+        if fitted is not None:
+            limit = None
+            if self.current_page == "overview":
+                if self.property("deskCompactOverview"):
+                    limit = max(120, min(165, self.height() // 9))
+                else:
+                    limit = max(134, min(260, self.height() // 4))
+            if fitted.height_limit != limit:
+                fitted.height_limit = limit
+                fitted.fit_frame()
+
     def update_live_preview_placement(self) -> None:
         shell = self._shared_preview_shell
         if self.current_page == "overview":
             if self._overview_preview_slot.indexOf(shell) < 0:
-                self._overview_preview_slot.insertWidget(2, shell)
+                self._overview_preview_slot.addWidget(shell)
         elif self.current_page == "capture":
             if self._capture_preview_layout.indexOf(shell) < 0:
                 self._capture_preview_layout.insertWidget(1, shell)
         else:
             shell.hide()
             return
+        self.fit_overview_preview()
         shell.show()
 
     def reset_target_policy(self) -> None:
@@ -5420,16 +5456,14 @@ class ControlCenter(QMainWindow):
         annotations.addStretch(1)
 
         self.section(desktop, "On-screen overlay")
-        desktop_enabled = QCheckBox("Enabled")
+        desktop_enabled = self.desktop_overlay_switch = QCheckBox("Enabled")
+        desktop_enabled.setObjectName("desktopOverlaySwitch")
         desktop_enabled.setChecked(self.settings.desktop_overlay_enabled)
         desktop_enabled.toggled.connect(lambda state: self.change("desktop_overlay_enabled", state))
+        # Older interface clients can use either binding on this same switch.
+        self._discrete_registry.register('discrete.desktop_overlay_visible.1', 'desktop_overlay_visible', desktop_enabled)
         self._discrete_registry.register('discrete.desktop_overlay_enabled.1', 'desktop_overlay_enabled', desktop_enabled)
-        self.setting(desktop, "Click-through desktop overlay", "Draw live native track metadata directly over the captured region without opening Control Center. The overlay contains no captured pixels and is excluded from capture when Windows supports it.", self.feature_control(desktop_enabled))
-        desktop_visible = QCheckBox("Visible")
-        desktop_visible.setChecked(self.settings.desktop_overlay_visible)
-        desktop_visible.toggled.connect(lambda state: self.change("desktop_overlay_visible", state))
-        self._discrete_registry.register('discrete.desktop_overlay_visible.1', 'desktop_overlay_visible', desktop_visible)
-        self.setting(desktop, "Desktop overlay visibility", "Show or hide the active overlay without stopping capture. A global shortcut can toggle this during a session.", self.feature_control(desktop_visible))
+        self.setting(desktop, "Desktop overlay", "Show the click-through overlay during Desktop display capture. The global overlay shortcut controls this same switch.", self.feature_control(desktop_enabled))
         desktop_layout = QComboBox()
         for title, value in (("Minimal selected target", "minimal"), ("Standard", "standard"), ("Diagnostics", "diagnostics")):
             desktop_layout.addItem(title, value)
@@ -6621,7 +6655,6 @@ class ControlCenter(QMainWindow):
         self.dataset_review_records: list[Path] = []
         self.dataset_review_decisions: dict[str, str] = {}
         self.populate_dataset_review_classes()
-        self.install_dataset_review_shortcuts()
 
         training_outer=training
         training_columns=TaskColumns(proportions=(1,1))
@@ -6866,7 +6899,7 @@ class ControlCenter(QMainWindow):
         )
         layout=global_controls.body
         self.setting(layout, "Start or stop capture", "Starts a ready capture session or stops the currently running native engine.", self.feature_control(self.shortcut_editor("hotkey_start_stop")))
-        self.setting(layout, "Show or hide desktop overlay", "Toggles a configured on-screen overlay while capture is active. Enabling it during an existing session starts the lightweight native overlay stream without restarting capture.", self.feature_control(self.shortcut_editor("hotkey_toggle_overlay")))
+        self.setting(layout, "Show or hide desktop overlay", "Toggles the Desktop overlay switch. On-screen guides and annotations appear during Desktop display capture.", self.feature_control(self.shortcut_editor("hotkey_toggle_overlay")))
         self.setting(layout, "Emergency stop", "Immediately stops the native capture engine and disables all output for the current session.", self.feature_control(self.shortcut_editor("hotkey_emergency_stop")))
         self.setting(layout, "Switch to next profile", "Stops an active capture session before loading the next local profile, so the control center and native engine never disagree about active settings.", self.feature_control(self.shortcut_editor("hotkey_next_profile")))
         self.setting(layout, "Pin or release current target", "Sends an immediate request to the native engine. Manual target lock must be enabled and an active target must exist.", self.feature_control(self.shortcut_editor("hotkey_toggle_target_lock")))
@@ -6926,6 +6959,7 @@ class ControlCenter(QMainWindow):
         token_row.setContentsMargins(0, 0, 0, 0)
         self.local_api_token = QLineEdit(self.local_api.token)
         self.local_api_token.setReadOnly(True)
+        self.local_api_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.local_api_token.setMinimumWidth(0)
         copy = QPushButton("Copy")
         copy.setProperty('missionIcon','copy')
@@ -7156,6 +7190,10 @@ class ControlCenter(QMainWindow):
 
     @tuning_guard
     def change(self, field: str, value: object) -> None:
+        if field == "desktop_overlay_visible":
+            field = "desktop_overlay_enabled"
+        if field == "desktop_overlay_enabled" and type(value) is not bool:
+            raise ValueError("Desktop overlay requires a boolean value.")
         if field in FRAME_RATE_FIELDS and not valid_frame_rate(value, allow_source_rate=field == 'capture_fps'):
             raise ValueError("Capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
         if field.startswith('cloud_'):
@@ -7261,6 +7299,8 @@ class ControlCenter(QMainWindow):
                 self._last_edit = (field, now)
                 self.undo_button.setEnabled(True)
             setattr(self.settings, field, value)
+            if field == "desktop_overlay_enabled":
+                self.settings.desktop_overlay_visible = value
             if field == "capture_privacy_masks" or (field == "preview_enabled" and not value):
                 self.clear_preview()
             if field in VIDEO_FIELDS and hasattr(self, "capture_input"):
@@ -7582,6 +7622,10 @@ class ControlCenter(QMainWindow):
             if rejected:
                 self.log("WARN", f"Local API rejected settings: {', '.join(rejected[:8])}")
                 return {"state": "rejected", "fields": rejected, "error": "settings were not applied"}
+            # A legacy request can include both switches. Preserve its effective state.
+            if "desktop_overlay_enabled" in prepared and "desktop_overlay_visible" in prepared:
+                enabled = prepared["desktop_overlay_enabled"] and prepared["desktop_overlay_visible"]
+                prepared["desktop_overlay_enabled"] = prepared["desktop_overlay_visible"] = enabled
             threshold_fields = {"controller_trigger_press", "controller_trigger_release"}
             if threshold_fields.intersection(prepared):
                 press = prepared.get("controller_trigger_press", self.settings.controller_trigger_press)
@@ -7614,8 +7658,8 @@ class ControlCenter(QMainWindow):
             action = str(payload.get("action", "")).strip().lower()
             actions = {
                 "toggle-overlay": self.hotkey_toggle_overlay,
-                "show-overlay": lambda: (self.change("desktop_overlay_enabled", True), self.change("desktop_overlay_visible", True)),
-                "hide-overlay": lambda: self.change("desktop_overlay_visible", False),
+                "show-overlay": lambda: self.change("desktop_overlay_enabled", True),
+                "hide-overlay": lambda: self.change("desktop_overlay_enabled", False),
                 "emergency-stop": self.hotkey_emergency_stop,
                 "save-snapshot": self.save_annotated_snapshot,
                 "toggle-target-lock": self.hotkey_toggle_target_lock,
@@ -8566,7 +8610,12 @@ class ControlCenter(QMainWindow):
         panel_name = {"games": "game_cards", "profiles": "profile_cards"}.get(key)
         if panel_name and hasattr(self, panel_name):
             getattr(self, panel_name).refresh()
-        self.stack.setCurrentWidget(self.pages[key])
+        page = self.pages[key]
+        self.stack.setCurrentWidget(page)
+        if key == "overview":
+            self._desk_overview.reflow()
+        self.reflow_page_columns(page)
+        self.set_dataset_review_shortcuts_active(key == "dataset")
         self.update_live_preview_placement()
         self._select_navigation(key)
 
@@ -8789,13 +8838,10 @@ class ControlCenter(QMainWindow):
             self.start_capture()
 
     def hotkey_toggle_overlay(self) -> None:
-        if not self.settings.desktop_overlay_enabled:
-            self.change("desktop_overlay_enabled", True)
-            self.change("desktop_overlay_visible", True)
-            self.log("INFO", "Desktop overlay enabled. Its native metadata stream is active for this session.")
-            return
-        self.change("desktop_overlay_visible", not self.settings.desktop_overlay_visible)
-        self.log("INFO", f"Desktop overlay {'shown' if self.settings.desktop_overlay_visible else 'hidden'} by global shortcut.")
+        previous = self.settings.desktop_overlay_enabled
+        self.change("desktop_overlay_enabled", not previous)
+        if self.settings.desktop_overlay_enabled != previous:
+            self.log("INFO", f"Desktop overlay {'enabled' if not previous else 'disabled'} by global shortcut.")
 
     def hotkey_emergency_stop(self) -> None:
         if self.engine.active or self.xbox_compatible_bridge.preparing:
@@ -8840,31 +8886,36 @@ class ControlCenter(QMainWindow):
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def load_startup_profile(self) -> bool:
+    def load_startup_profile(self) -> tuple[Settings, Path | None, str]:
         selection_present = False
+        selection_valid = False
         try:
             path = self.profile_selection_file()
             selection_present = path.exists()
             if path.stat().st_size > 65536:
-                raise ValueError('PROFILE_SELECTION_TOO_LARGE')
-            payload = json.loads(path.read_text(encoding='utf-8'))
-            selected = payload.get('profile_path')
-            if (payload.get('schema_version') == 1 and payload.get('product_root') == str(ROOT.resolve())
-                    and selected is None):
-                return self.load_preset_profile()
-            if (payload.get('schema_version') == 1 and payload.get('product_root') == str(ROOT.resolve())
-                    and type(selected) is str and len(selected) <= 32700):
-                candidate = writable_native_path(Path(selected))
-                if candidate.is_absolute() and candidate.suffix.lower() == '.json' and candidate.is_file():
-                    if self.load_profile_path(candidate):
-                        return True
-        except (OSError, ValueError, TypeError, AttributeError):
+                raise ValueError("PROFILE_SELECTION_TOO_LARGE")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            selected = payload.get("profile_path")
+            if payload.get("schema_version") == 1 and payload.get("product_root") == str(ROOT.resolve()):
+                if selected is None:
+                    selection_valid = True
+                elif isinstance(selected, str) and len(selected) <= 32700:
+                    candidate = writable_native_path(Path(selected))
+                    if candidate.is_absolute() and candidate.suffix.lower() == ".json" and candidate.is_file():
+                        return self.prepare_profile_path(candidate), candidate.resolve(), ""
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
             pass
-        restored = self.load_preset_profile()
-        if selection_present:
-            self.log('WARN', self.t('The previous profile could not be restored. The default profile is active.'
-                if restored else 'The previous profile could not be restored. Default settings are active.'))
-        return restored
+
+        missing_selection = selection_present and not selection_valid
+        preset = PROFILE_DIRECTORY / "default.json"
+        try:
+            if preset.is_file():
+                note = "The previous profile could not be restored. The default profile is active." if missing_selection else ""
+                return self.prepare_profile_path(preset), preset.resolve(), note
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+            return self.prepare_default_profile(), None, "The default profile could not be loaded. Default settings are active."
+        note = "The previous profile could not be restored. Default settings are active." if missing_selection else ""
+        return self.prepare_default_profile(), None, note
 
     @tuning_guard
     def hotkey_next_profile(self) -> None:
@@ -9824,17 +9875,17 @@ class ControlCenter(QMainWindow):
         if hasattr(self, "dataset_review_preview"):
             self.dataset_review_preview.delete_selected()
 
-    def install_dataset_review_shortcuts(self) -> None:
-        if getattr(self, "_dataset_review_event_filter_installed", False):
+    def set_dataset_review_shortcuts_active(self, active: bool) -> None:
+        if getattr(self, "_dataset_review_event_filter_installed", False) == active:
             return
         application = QApplication.instance()
-        if application is not None:
+        if active:
             application.installEventFilter(self)
-            self._dataset_review_event_filter_installed = True
+        else:
+            application.removeEventFilter(self)
+        self._dataset_review_event_filter_installed = active
 
     def eventFilter(self, watched, event):
-        if hasattr(self, 'telemetry_scroll') and watched is self.telemetry_scroll.viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
-            self.queue_telemetry_layout()
         if event.type() == QEvent.Type.KeyPress and self.dataset_review_active() and self.dataset_review_shortcut_focus():
             key = event.key()
             canvas=self.dataset_review_preview
@@ -10988,6 +11039,8 @@ class ControlCenter(QMainWindow):
                 if name in SETTING_ENUMS and value not in SETTING_ENUMS[name]:
                     raise ValueError(f"Invalid profile choice for {name}.")
             replacement = Settings(**allowed)
+            enabled = replacement.desktop_overlay_enabled and replacement.desktop_overlay_visible
+            replacement.desktop_overlay_enabled = replacement.desktop_overlay_visible = enabled
             from training_security import load_extra_arguments
             load_extra_arguments(replacement.training_extra_arguments)
             if any(not .01 <= getattr(replacement,name) <= .99 for name in ('dataset_annotation_nms_iou','ultralytics_annotation_nms_iou')):
@@ -11150,7 +11203,6 @@ class ControlCenter(QMainWindow):
         self.update_desktop_overlay()
         self.refresh_local_api_snapshot()
         self.log("INFO", state)
-        self.queue_telemetry_layout()
 
     def apply_telemetry(self, data: dict) -> None:
         if hasattr(self, "targeting_sample"):
@@ -11269,10 +11321,14 @@ class ControlCenter(QMainWindow):
                     )
         self.refresh_local_api_snapshot()
 
-    def update_desktop_overlay(self, session_active: bool | None = None) -> None:
-        if session_active is None:
-            session_active = self.engine.overlay_metadata_active
-        self.desktop_overlay.apply_settings(self.settings, session_active and self.settings.capture_source == "desktop")
+    def update_desktop_overlay(self) -> None:
+        switch = getattr(self, "desktop_overlay_switch", None)
+        if switch is not None:
+            enabled = self.settings.desktop_overlay_enabled
+            with QSignalBlocker(switch):
+                switch.setChecked(enabled)
+            switch.setText(self.t("On" if enabled else "Off"))
+        self.desktop_overlay.apply_settings(self.settings, self.engine.overlay_metadata_active)
 
     def apply_live_setting_result(self, accepted: bool) -> None:
         self._profile_change_suffix = 'live changes applied' if accepted else 'live change not applied'
@@ -11283,11 +11339,11 @@ class ControlCenter(QMainWindow):
 
     def apply_desktop_overlay(self, payload: dict) -> None:
         if not payload and hasattr(self,'observation_sharing'):self.observation_sharing.cache.clear()
-        if not self.settings.desktop_overlay_enabled or self.settings.capture_source != "desktop":
-            return
-        if self.desktop_overlay._session_active != self.engine.overlay_metadata_active:
+        active = self.engine.overlay_metadata_active
+        if getattr(self.desktop_overlay, "_session_active", False) != active:
             self.update_desktop_overlay()
-        self.desktop_overlay.set_payload(payload)
+        if active:
+            self.desktop_overlay.set_payload(payload)
 
     def refresh_preview_status(self) -> None:
         if not hasattr(self, 'policy_preview_status'):
@@ -11560,30 +11616,25 @@ class ControlCenter(QMainWindow):
 
 
 def main() -> None:
-    live_resources, interface_unavailable = None, False
     dependency_check = len(sys.argv) == 3 and sys.argv[1] == "--verify-qt-startup"
-    try:
+    if dependency_check:
+        # Qt needs scheme registration before QApplication. Normal launches
+        # use the native workspace and can skip starting the HTML stack.
         from vlui_resource_root import native_manifest_identity
         from vlui_fixed_resources import load_fixed_resources
         from vlui_qt_host import register_fixed_scheme
-        live_resources = load_fixed_resources(reviewed_manifest_sha256=native_manifest_identity())
+        load_fixed_resources(reviewed_manifest_sha256=native_manifest_identity())
         register_fixed_scheme()
-    except (OSError, ValueError, ImportError):
-        live_resources, interface_unavailable = None, True
-    if dependency_check and interface_unavailable:
-        raise RuntimeError("The bundled HTML interface failed resource admission.")
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
     app = QApplication(sys.argv)
-    from control_fit import install_control_fit
-    install_control_fit()
+    app.setFont(QFont("Segoe UI", 11))
     apply_qt_language(app, load_preferred_language())
-    app._vaporlock_dialog_localizer = DialogLocalizer(app)
     app.setApplicationName("Vapor Lock")
     icon_path = product_icon_path()
     if icon_path.is_file():
         app.setWindowIcon(QIcon(str(icon_path)))
-    app.setStyleSheet(APP_STYLESHEET)
-    if len(sys.argv) == 3 and sys.argv[1] == "--verify-qt-startup":
+    if dependency_check:
+        app.setStyleSheet(APP_STYLESHEET)
         from startup_verification import verify_qt_startup
         verify_qt_startup(app, Path(sys.argv[2]), EDITION, PRODUCT_VERSION)
         return
@@ -11601,10 +11652,9 @@ def main() -> None:
     focus_timer.timeout.connect(lambda: focus_existing(app, getattr(app, '_vaporlock_main_window', None)) if instance.take_focus_request() else None)
     focus_timer.start()
     app.aboutToQuit.connect(instance.close)
-    window = ControlCenter(live_resources=live_resources)
+    window = ControlCenter()
     app._vaporlock_main_window = window
-    if interface_unavailable:
-        window.log("INFO", window.t("The native dashboard is available. Optional interface resources were not loaded."))
+    app._vaporlock_dialog_localizer = DialogLocalizer(app)
     window.showMaximized()
     sys.exit(app.exec())
 

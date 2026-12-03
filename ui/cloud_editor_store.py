@@ -7,7 +7,7 @@ returns a busy outcome rather than losing its protected snapshot.
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
-from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import ctypes
 import hashlib
@@ -19,8 +19,8 @@ import time
 
 from cloud_contract import (CloudInputError, MAX_IMAGE_BYTES, MAX_IMAGES,
                             MAX_JSON, MAX_PROJECT_JSON, json_value)
-from cloud_editor_contract import (MAX_DATABASE, MAX_IMAGE_TOTAL, TOKEN,
-                                  digest, encoded, image_record, manifest)
+from cloud_editor_contract import (MAX_DATABASE, MAX_IMAGE_TOTAL, TOKEN, ManifestUsage,
+                                  digest, encoded, image_record, manifest, manifest_usage)
 from cloud_project import ProjectLease, protected_directory
 from dataset_paths import reject_reparse, display_path
 from cloud_sqlite_paths import editor_uri
@@ -31,6 +31,39 @@ STALE = 'The project changed in another editor. Reopen it before saving.'
 
 class CommitUncertain(OSError):
     """The caller must reconcile operation identity before retry/advancement."""
+
+
+def _stored_record(identity, raw):
+    record = json_value(raw)
+    if type(record) is not dict or record.get('id') != identity:
+        raise CloudInputError('Stored image identity disagrees with its record.')
+    return record
+
+
+@dataclass
+class _StoredProject:
+    revision: int
+    metadata: dict
+    raw_metadata: str
+    rows: list
+    image_bytes: int
+
+    def document(self):
+        return dict(self.metadata, images=[_stored_record(*row) for row in self.rows])
+
+
+def _contents_digest(metadata, rows):
+    """Compare exact storage contents independently of the editor revision."""
+    checksum = hashlib.sha256()
+    for row in ((metadata,), *rows):
+        for value in row:
+            if type(value) is not str:
+                # Older databases may contain JSON stored as a blob.
+                return None
+            raw = value.encode('utf-8')
+            checksum.update(len(raw).to_bytes(8, 'little'))
+            checksum.update(raw)
+    return checksum.digest()
 
 
 def _identity(path):
@@ -124,6 +157,7 @@ class EditorStore:
     def __init__(self, selected):
         self.guard = ProjectLease(selected); self.closed = False
         self.database = None
+        self._validated_save: tuple[bytes, ManifestUsage] | None = None
         try:
             root = reject_reparse(selected)
             if root.is_file():
@@ -227,7 +261,7 @@ class EditorStore:
                     except BaseException as exc:
                         raise CommitUncertain('Connection cleanup did not acknowledge completion; reconcile the save before continuing.') from exc
 
-    def _snapshot(self, db):
+    def _read_snapshot(self, db):
         if (db.execute('PRAGMA application_id').fetchone()[0] != 1129071696
                 or db.execute('PRAGMA user_version').fetchone()[0] != 1):
             raise CloudInputError('Unsupported project database.')
@@ -240,20 +274,23 @@ class EditorStore:
         if (row is None or row[0] != self.project_id or type(row[1]) is not int
                 or not 0 <= row[1] < 2**53):
             raise CloudInputError('Project database identity or revision is invalid.')
-        value = json_value(row[2]); records = []
+        value = json_value(row[2])
         if type(value) is not dict or 'images' in value:
             raise CloudInputError('Invalid project metadata.')
         size = len(encoded(value))
         count, total, largest = db.execute('SELECT count(*),coalesce(sum(length(CAST(record AS BLOB))),0),coalesce(max(length(CAST(record AS BLOB))),0) FROM images').fetchone()
         if count > MAX_IMAGES or size + total > MAX_PROJECT_JSON or largest > MAX_JSON:
             raise CloudInputError('Project metadata exceeds the supported envelope.')
-        for identity, raw in db.execute('SELECT id,record FROM images ORDER BY ordinal'):
-            record = json_value(raw)
-            if type(record) is not dict or record.get('id') != identity:
-                raise CloudInputError('Stored image identity disagrees with its record.')
-            records.append(record)
-        value['images'] = records
-        return manifest(value), row[1]
+        rows = db.execute('SELECT id,record FROM images ORDER BY ordinal').fetchall()
+        return _StoredProject(row[1], value, row[2], rows, total)
+
+    def _snapshot(self, db):
+        snapshot = self._read_snapshot(db)
+        value = snapshot.document()
+        usage = manifest_usage(value)
+        signature = _contents_digest(snapshot.raw_metadata, snapshot.rows)
+        self._validated_save = (signature, usage) if signature is not None else None
+        return value, snapshot.revision
 
     def load(self):
         with self.connection() as db:
@@ -288,42 +325,75 @@ class EditorStore:
 
     def commit(self, record, *, revision, previous_digest, operation):
         """One atomic image/review commit. The operation token makes lost ACKs safe."""
-        image_record(record)
+        new_work = image_record(record)
         if type(operation) is not str or not TOKEN.fullmatch(operation):
             raise CloudInputError('Invalid save operation identity.')
-        raw = encoded(record).decode('utf-8')
+        new_bytes = encoded(record)
+        raw = new_bytes.decode('utf-8')
         with self.connection() as db:
             try:
                 db.execute('BEGIN IMMEDIATE')
-                value, actual = self._snapshot(db)
+                snapshot = self._read_snapshot(db)
+                actual = snapshot.revision
                 if actual != revision:
                     raise CloudInputError(STALE)
                 if actual >= 2**53 - 1:
                     raise CloudInputError('The project revision limit has been reached; no edit was written.')
-                index = next((i for i, r in enumerate(value['images']) if r['id'] == record['id']), None)
-                if index is None or digest(value['images'][index]) != previous_digest:
+                signature = _contents_digest(snapshot.raw_metadata, snapshot.rows)
+                cached = self._validated_save
+                if cached is not None and signature == cached[0]:
+                    usage = cached[1]
+                else:
+                    usage = manifest_usage(snapshot.document())
+                index = next((i for i, row in enumerate(snapshot.rows) if row[0] == record['id']), None)
+                if index is None:
                     raise CloudInputError(STALE)
-                old = value['images'][index]
+                old = _stored_record(*snapshot.rows[index])
+                old_bytes = encoded(old)
+                if hashlib.sha256(old_bytes).hexdigest() != previous_digest:
+                    raise CloudInputError(STALE)
                 for key in ('file', 'width', 'height', 'pixel_sha256'):
                     if old.get(key) != record.get(key):
                         raise CloudInputError('Image identity cannot change during annotation save.')
-                value['images'][index] = deepcopy(record); manifest(value)
-                metadata = {k: v for k, v in value.items() if k != 'images'}
+                metadata = snapshot.metadata
                 metadata['updated_at'] = datetime.now(timezone.utc).isoformat()
-                metadata['_vaporlock_last_commit'] = dict(operation=operation, image=record['id'], digest=digest(record))
+                metadata['_vaporlock_last_commit'] = dict(
+                    operation=operation, image=record['id'], digest=hashlib.sha256(new_bytes).hexdigest())
+                metadata_bytes = encoded(metadata)
+                if any(old[key] != record[key] for key in ('group_id', 'split')):
+                    value = snapshot.document()
+                    value['images'][index] = record
+                    usage = manifest_usage(value)
+                else:
+                    usage = ManifestUsage(
+                        usage.image_bytes - len(old_bytes) + len(new_bytes),
+                        usage.annotations - len(old['annotations']) + len(record['annotations']),
+                        usage.mask_work - image_record(old) + new_work,
+                    )
+                    usage.check(len(metadata_bytes))
+                prior_size, new_size = db.execute(
+                    'SELECT length(CAST(record AS BLOB)), length(CAST(? AS BLOB)) FROM images WHERE id=?',
+                    (raw, record['id']),
+                ).fetchone()
+                if len(metadata_bytes) + snapshot.image_bytes - prior_size + new_size > MAX_PROJECT_JSON:
+                    raise CloudInputError('Project metadata exceeds the supported envelope.')
+                raw_metadata = metadata_bytes.decode('utf-8')
+                snapshot.rows[index] = (record['id'], raw)
+                signature = _contents_digest(raw_metadata, snapshot.rows)
                 db.execute('UPDATE images SET record=? WHERE id=?', (raw, record['id']))
                 db.execute('UPDATE state SET revision=?,metadata=? WHERE singleton=1',
-                           (actual + 1, encoded(metadata).decode('utf-8')))
+                           (actual + 1, raw_metadata))
                 try:
                     db.commit()
                 except BaseException as exc:
                     # A failed COMMIT acknowledgment is not evidence of rollback.
                     raise CommitUncertain('Save outcome needs reconciliation. Your draft has been retained.') from exc
-                return actual + 1
             except BaseException as primary:
                 try: db.rollback()
                 except BaseException as cleanup: primary.add_note('Rollback cleanup also failed: ' + type(cleanup).__name__)
                 raise
+        self._validated_save = (signature, usage) if signature is not None else None
+        return actual + 1
 
     def reconcile(self, operation, record, previous_revision, previous_digest):
         value, revision = self.load()

@@ -3,7 +3,7 @@ from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMenu,
                              QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-                             QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget)
+                             QStyle, QToolButton, QVBoxLayout, QWidget)
 import weakref
 from vlui_live_ui_state import LiveUIHistory
 
@@ -118,11 +118,9 @@ class NativeLiveCoordinator:
         self._layout = root.layout()
         self.deck = center.command_bar
         self.navigation = center.navigation_deck
-        workspace_index = 1
         if self._html_workspace_enabled:
             self._layout.insertWidget(0, self.navigation)
             center.update_navigation_density()
-            workspace_index = 2
         self.deck.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.start = center.start_button  # original callback and Start gates
         old_stop = center.stop_button
@@ -136,22 +134,8 @@ class NativeLiveCoordinator:
         old_stop.deleteLater()
         self.stop.clicked.connect(center.stop_capture)  # exactly one connection
 
-        # Keep the original backdrop and command bar. Only the
-        # workspace bodies switch; rejection cannot disable the shared controls.
-        self._legacy = QWidget(root)
-        self._legacy.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        legacy_layout = QVBoxLayout(self._legacy)
-        legacy_layout.setContentsMargins(0, 0, 0, 0)
-        legacy_layout.setSpacing(0)
-        while self._layout.count() > workspace_index:
-            item = self._layout.takeAt(workspace_index)
-            widget = item.widget()
-            if widget is None:
-                raise RuntimeError('NATIVE_WORKSPACE_LAYOUT_REQUIRED')
-            legacy_layout.addWidget(widget, 1 if widget.objectName() == 'workspaceShell' else 0)
-        self._stack = QStackedWidget(root)
-        self._stack.addWidget(self._legacy)
-        self._layout.insertWidget(workspace_index, self._stack, 1)
+        self._legacy = center.native_workspace
+        self._stack = center.workspace_switch
 
         self.menu_button = QToolButton(self.deck)
         self.menu_button.setText("⋯")
@@ -182,7 +166,7 @@ class NativeLiveCoordinator:
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setContentsMargins(16, 6, 16, 6)
-        self._layout.insertWidget(workspace_index + 1, self.notice)
+        self._layout.insertWidget(self._layout.indexOf(self._stack), self.notice)
         self.notice.hide()
         self._details = QDialog(center)
         self._details.setObjectName('nativeSessionDetails')
@@ -192,8 +176,9 @@ class NativeLiveCoordinator:
         details_body_layout = QVBoxLayout(details_body)
         self.capture_state = QLabel(details_body)
         self.status = QLabel(details_body)
+        self.session_signals = QLabel(details_body)
         self.profile = QLabel(details_body)
-        for label in (self.capture_state, self.status, self.profile):
+        for label in (self.capture_state, self.status, self.profile, self.session_signals):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -222,7 +207,7 @@ class NativeLiveCoordinator:
         self._refresh_timer.start()
         owner.bind_display_notifier(self.publish)
         QApplication.instance().focusChanged.connect(self._native_focus_changed)
-        self.apply_scale(owner._scale)
+        self.apply_scale(owner._scale, initial=True)
         self.refresh_theme()
         self._stack.setCurrentWidget(self._legacy)
         self.refresh_native()
@@ -306,10 +291,7 @@ class NativeLiveCoordinator:
         if self._closing:
             return
         center = self._center
-        scale = float(self._owner._scale)
-        for combo, width in ((center.profile_quick_switch, 142), (center.model_quick_switch, 150)):
-            combo.setFixedWidth(round(width * scale))
-            combo.view().setMinimumWidth(round(width * scale))
+        center.update_header_density()
         self.search_settings.setText(center.t("Search settings"))
         self.search_settings.setEnabled(center.settings_search_button.isEnabled())
         self.undo_tuning.setText(center.t("Undo last tuning change"))
@@ -318,6 +300,7 @@ class NativeLiveCoordinator:
 
     def show_details(self):
         self.refresh_native()
+        self.session_signals.setText("\n".join(pill.text() for pill in self._center.desk_status_pills))
         self._details.show()
         self._details.raise_()
         self._details.activateWindow()
@@ -457,17 +440,16 @@ class NativeLiveCoordinator:
         else:
             self.stop.setFocus()
 
-    def apply_scale(self, scale):
-        factor = {'1': 1.0, '1.5': 1.5, '2': 2.0}[scale]
-        # The original theme owns the original bar's appearance and height.
-        self._center.apply_ui_appearance()
+    def apply_scale(self, scale, *, initial=False):
+        factor = float(scale)
+        if not initial:
+            self._center.apply_ui_appearance()
         font = QFont(self._center.font())
-        font.setPointSizeF(10 * factor)
-        self._legacy.setFont(font)
+        font.setPointSizeF(11 * factor)
         self._details.setFont(font)
         self.menu.setFont(font)
-        self.menu_button.setFixedWidth(round(32 * factor))
-        self._details.resize(round(520 * factor), round(260 * factor))
+        self.menu_button.setMinimumWidth(round(36 * factor))
+        self._details.resize(round(520 * factor), round(300 * factor))
 
     def user_stop(self):
         if self._session is not None:

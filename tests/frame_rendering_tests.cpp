@@ -46,6 +46,50 @@ static void verifyVideoCrop() {
             "Full-frame video applied the saved desktop crop");
 }
 
+static void verifyNativeFrameSize() {
+    const auto rejects = [](const AppConfig& config, std::pair<int, int> frame,
+                            std::pair<int, int> model, std::string_view diagnostic) {
+        try {
+            validateNativeFrameSize(config, frame, model);
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()).find(diagnostic) != std::string_view::npos;
+        }
+        return false;
+    };
+    std::array<AppConfig, 3> sources{};
+    sources[0].videoFile = L"fixture.mp4";
+    sources[1].videoDevice = L"fixture camera";
+    sources[2].captureWindow = reinterpret_cast<HWND>(1);
+    for (auto& config : sources) {
+        config.captureRegion = {0, 0, 640, 640};
+        validateNativeFrameSize(config, {1920, 1080}, {1920, 1080});
+        require(rejects(config, {1280, 720}, {1920, 1080}, "model takes"),
+                "A full-frame source accepted a frame whose size no longer matches the model");
+        config.videoFullFrame = false;
+        validateNativeFrameSize(config, {640, 640}, {640, 640});
+        require(rejects(config, {320, 320}, {320, 320}, "requested crop"),
+                "An explicit video crop accepted clipped dimensions");
+    }
+    AppConfig desktop;
+    desktop.captureRegion = {0, 0, 640, 640};
+    require(rejects(desktop, {320, 320}, {320, 320}, "requested crop"),
+            "Desktop capture accepted clipped dimensions");
+    require(rejects(desktop, {640, 640}, {0, 0}, "ONNX models"),
+            "Strict input accepted a model without usable input dimensions");
+}
+
+static void verifyDatasetQualificationGate() {
+    AppConfig config;
+    for (const auto collecting : {false, true}) {
+        for (const auto confidenceGate : {false, true}) {
+            config.datasetEnabled = collecting;
+            config.datasetCaptureConfidenceEnabled = confidenceGate;
+            require(config.requiresDatasetQualification() == (collecting && confidenceGate),
+                    "Inference qualified a frame without an enabled confidence-gated collection");
+        }
+    }
+}
+
 static void verifyLines() {
     int cases = 0;
     for (int x0 : {-50, -17, -1, 0, 1, 5, 12, 23, 24, 25, 40})
@@ -451,6 +495,8 @@ int main(int argc, char** argv) {
     }
     verifyLines();
     verifyVideoCrop();
+    verifyNativeFrameSize();
+    verifyDatasetQualificationGate();
     verifyCaptureLookahead();
     verifyPreviewQueue(false);
     verifyPreviewQueue(true);

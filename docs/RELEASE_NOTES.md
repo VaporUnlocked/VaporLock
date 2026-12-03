@@ -1,5 +1,21 @@
 # VaporLock Community release notes
 
+## 2.0.5
+
+- **1:1 full-frame capture** compares the actual window, video file, or capture
+  device frame with the ONNX model input size. Saved crop dimensions apply only
+  when cropping is enabled.
+- **Dataset collection** skips confidence qualification while collection is off.
+  Turning collection back on restores the configured confidence check.
+- **.cloud Studio** saves drafts and approvals without validating every unchanged
+  annotation again. The image queue updates the affected entries in place.
+- **Control Desk** reflows on portrait and narrow displays, uses larger text,
+  and shows the workspace sooner at startup. Overview and Capture & Preview
+  adapt their layout to the available space.
+- **Desktop overlay** uses one visibility switch shared with the overlay shortcut.
+  Capture rings stay visible while active capture is waiting for a new frame.
+- **VaporLock Proving Grounds** remains available as a separate Windows download.
+
 ## 2.0.4
 
 - **Glass Control Desk** brings the navy and mint design to Overview, Targeting,

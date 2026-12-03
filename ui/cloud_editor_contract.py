@@ -130,24 +130,43 @@ def image_record(value):
     return work
 
 
-def manifest(value):
+@dataclass(frozen=True)
+class ManifestUsage:
+    image_bytes: int
+    annotations: int
+    mask_work: int
+
+    def check(self, metadata_bytes):
+        if (metadata_bytes + self.image_bytes > MAX_PROJECT_JSON
+                or self.annotations > MAX_ANNOTATIONS or self.mask_work > MAX_MASK_WORK):
+            raise CloudInputError('Project metadata or annotation budget exceeded.')
+
+
+def manifest_usage(value):
     if (type(value) is not dict or type(value.get('schema_version')) is not int
             or value['schema_version'] not in (1, 2) or value.get('classes') != ['player']
             or type(value.get('images')) is not list or len(value['images']) > MAX_IMAGES):
         raise CloudInputError('Unsupported .cloud project.')
-    size = len(encoded({k: v for k, v in value.items() if k != 'images'}))
+    metadata_bytes = len(encoded({k: v for k, v in value.items() if k != 'images'}))
+    image_bytes = 0
     ids = set(); paths = set(); groups = {}; count = 0; work = 0
     for record in value['images']:
-        work += image_record(record); size += len(encoded(record))
+        work += image_record(record)
+        image_bytes += len(encoded(record))
         if record['id'] in ids or record['file'].casefold() in paths:
             raise CloudInputError('Duplicate project image identity or path.')
         ids.add(record['id']); paths.add(record['file'].casefold())
         count += len(record['annotations'])
         groups.setdefault(record['group_id'], set()).add(record['split'])
-        if size > MAX_PROJECT_JSON or count > MAX_ANNOTATIONS or work > MAX_MASK_WORK:
+        if metadata_bytes + image_bytes > MAX_PROJECT_JSON or count > MAX_ANNOTATIONS or work > MAX_MASK_WORK:
             raise CloudInputError('Project metadata or annotation budget exceeded.')
     if any(len(v) > 1 for v in groups.values()):
         raise CloudInputError('A capture group cannot cross dataset splits.')
+    return ManifestUsage(image_bytes, count, work)
+
+
+def manifest(value):
+    manifest_usage(value)
     return value
 
 

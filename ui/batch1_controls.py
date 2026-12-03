@@ -137,14 +137,17 @@ class TuningLock(QObject):
         return button
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.KeyPress and (
+        if not self.center._tuning_locked:
+            return False
+        kind = event.type()
+        if kind == QEvent.Type.KeyPress and (
                 event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Escape)
                 or event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
             return False
         # Covers editable controls outside standard setting rows (profile names,
         # quick profile switch, session mode). Navigation tabs and guide buttons
         # are not editing controls. Core mutation handlers enforce the same lock.
-        if self.center._tuning_locked and event.type() in {
+        if kind in {
             QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
             QEvent.Type.MouseButtonDblClick, QEvent.Type.KeyPress,
             QEvent.Type.Wheel, QEvent.Type.InputMethod, QEvent.Type.Drop}:

@@ -146,8 +146,11 @@ class MetricGrid(QWidget):
         grid=QGridLayout(self);grid.setContentsMargins(0,0,0,0);grid.setSpacing(12)
         self.arrange()
     def arrange(self):
-        width=max(180,max(card.minimumSizeHint().width() for card in self.cards))
-        columns=4 if self.width()>=4*width+36 else 2 if self.width()>=2*width+12 else 1
+        window = self.window()
+        compact = bool(window.property("deskCompactOverview"))
+        width = max(145 if compact else 180, max(card.minimumSizeHint().width() for card in self.cards))
+        across = not window.property("deskPortrait") or compact
+        columns=4 if across and self.width()>=4*width+36 else 2 if self.width()>=2*width+12 else 1
         if columns==self.columns:return
         grid=self.layout()
         for card in self.cards:grid.removeWidget(card)
@@ -239,9 +242,13 @@ class TaskColumns(FitColumn):
         self.arrange()
     def arrange(self):
         # Measured minimum controls take precedence over the nominal ratio.
-        needed=sum(max(300, w.minimumSizeHint().width()) for w in (self.left,self.right))+16
-        stacked=self.width()<max(640,needed)
-        row=self.layout();row.setDirection(QHBoxLayout.Direction.TopToBottom if stacked else QHBoxLayout.Direction.LeftToRight)
+        row = self.layout()
+        needed = sum(max(300, panel.minimumSizeHint().width()) for panel in (self.left, self.right)) + row.spacing()
+        stacked = bool(self.window().property("deskPortrait")) or self.width() < max(640, needed)
+        direction = QHBoxLayout.Direction.TopToBottom if stacked else QHBoxLayout.Direction.LeftToRight
+        if row.direction() == direction:
+            return
+        row.setDirection(direction)
         for i in range(2):row.setStretch(i,0 if stacked else self.proportions[i])
 
 class TaskCard(FitColumn):
@@ -292,7 +299,7 @@ class TaskRegions(QWidget):
         self.arrange()
     def arrange(self):
         needed=sum(max(limit,panel.minimumSizeHint().width()) for panel,limit in zip(self.panels,(220,400,220)))+32
-        portrait=self.width()<needed
+        portrait=bool(self.window().property("deskPortrait")) or self.width()<needed
         if portrait==self._portrait:return
         self._portrait=portrait;grid=self.layout()
         for panel in self.panels:grid.removeWidget(panel)

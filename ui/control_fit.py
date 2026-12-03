@@ -120,25 +120,25 @@ class ControlFit(QObject):
             self.timer.start(0)
 
     def eventFilter(self, widget, event):
-        if event.type() in (QEvent.Type.Polish, QEvent.Type.Show, QEvent.Type.FontChange,
-                            QEvent.Type.StyleChange, QEvent.Type.LocaleChange,
-                            QEvent.Type.EnabledChange, QEvent.Type.FocusIn, QEvent.Type.FocusOut,
-                            QEvent.Type.LayoutRequest):
+        if not isinstance(widget, (QAbstractSpinBox, QComboBox, QTableWidget)):
+            return False
+        kind = event.type()
+        if isinstance(widget, QTableWidget):
+            if kind in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.FontChange, QEvent.Type.StyleChange):
+                if widget.property('fitEmbeddedControls'):
+                    self.queue(widget)
+        elif kind == QEvent.Type.Show or (widget.isVisible() and kind in
+                (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.LocaleChange)):
             if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
                 self.queue(widget)
-            elif isinstance(widget, QTableWidget) and widget.property('fitEmbeddedControls'):
-                self.queue(widget)
-            if isinstance(widget, (QAbstractSpinBox, QComboBox)):
-                parent = widget.parentWidget()
-                for _ in range(6):
-                    if parent is None:
-                        break
-                    if isinstance(parent,QTableWidget) and parent.property('fitEmbeddedControls'):
-                        self.queue(parent)
-                        break
-                    parent=parent.parentWidget()
-        elif event.type() == QEvent.Type.Resize and isinstance(widget, QTableWidget) and widget.property('fitEmbeddedControls'):
-            self.queue(widget)
+            parent = widget.parentWidget()
+            for _ in range(6):
+                if parent is None:
+                    break
+                if isinstance(parent, QTableWidget) and parent.property('fitEmbeddedControls'):
+                    self.queue(parent)
+                    break
+                parent = parent.parentWidget()
         return False
 
     def flush(self):

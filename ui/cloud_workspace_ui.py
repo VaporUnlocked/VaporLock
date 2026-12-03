@@ -4,7 +4,7 @@ from pathlib import Path
 import secrets
 import json
 
-from PySide6.QtCore import QObject,QTimer
+from PySide6.QtCore import QObject,QSignalBlocker,QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QFileDialog,QInputDialog,QMessageBox
 
@@ -31,6 +31,8 @@ class CloudWorkspace(QObject):
         self.import_added=0
         self.import_duplicates=0
         self.status_details=''
+        self._image_choice_records = None
+        self._image_choice_cursor = -1
         self.capture_group=None
         self.capture_pending=False
         self.capture_was_maximized=False
@@ -670,16 +672,36 @@ class CloudWorkspace(QObject):
         self.target_choice.setCurrentIndex(max(0,self.target_choice.findData(selected or self.canvas.selection)))
         self.target_choice.blockSignals(False)
 
+    def _refresh_image_choice(self, session):
+        choice = self.image_choice
+        records = session.manifest['images'] if session else None
+        count = len(records) if records is not None else 0
+        cursor = session.cursor if session else -1
+
+        def label(index):
+            record = records[index]
+            state = '✓' if record['reviewed'] else '○'
+            return f"{index + 1}. {state} {Path(record['file']).name}"
+
+        with QSignalBlocker(choice):
+            if records is not self._image_choice_records or choice.count() != count:
+                choice.clear()
+                for index in range(count):
+                    choice.addItem(label(index), index)
+            else:
+                for index in (self._image_choice_cursor, cursor):
+                    if 0 <= index < count:
+                        text = label(index)
+                        if choice.itemText(index) != text:
+                            choice.setItemText(index, text)
+            choice.setCurrentIndex(cursor)
+        self._image_choice_records = records
+        self._image_choice_cursor = cursor
+
     def refresh_document(self,reset=True):
         if not hasattr(self,'canvas'):return
         session=self.session;record=session.draft if session else None
-        self.image_choice.blockSignals(True);self.image_choice.clear()
-        if session:
-            for i,r in enumerate(session.manifest['images']):
-                state='✓' if r['reviewed'] else '○'
-                self.image_choice.addItem(f'{i+1}. {state} '+Path(r['file']).name,i)
-            self.image_choice.setCurrentIndex(session.cursor)
-        self.image_choice.blockSignals(False)
+        self._refresh_image_choice(session)
         if self.image_matches() and not self.canvas.drawing and not self.loading:
             self.canvas.set_document(self.image,record,reset_view=reset)
             self.canvas.prompts=deepcopy(self.points)
@@ -956,5 +978,6 @@ class CloudWorkspace(QObject):
             else:
                 selected=bool(self.training_selection and self.center.settings.cloud_project==self.training_selection)
                 self.project_summary.setText(self.center.t('Training-only project selected. Open an annotation project to edit images.' if selected else 'Open or create a .cloud project.'))
+            self.project_status.setVisible(bool(self.status_details and self.status_details != self.project_summary.text()))
             self.results.setText(self.center.t(self.suite.message))
         except RuntimeError:pass  # Theme/locale rebuild replaces the widgets.

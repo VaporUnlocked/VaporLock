@@ -89,7 +89,8 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "feature_batch3_tests.h", "feature_batch5_tests.h",
     "crosshair_reference_tests.h", "capture_recovery_tests.h",
     "test_public_source_export.py", "test_public_client_access.py", "test_public_build_tools.py",
-    "test_community_bundle.py", "test_community_package.py", "test_cloud_studio.py"))
+    "test_community_bundle.py", "test_community_package.py", "test_cloud_studio.py",
+    "test_cloud_editor_save.py", "test_control_desk.py"))
 CLOUD_BRANCHES = ("runtime_sdk", "training_source", "config")
 CLOUD_FILES = frozenset({"IMPORT_MANIFEST.json", "requirements-runtime.txt",
     "requirements-training.txt", "RUN_CLOUD.md", "TRAIN_CLOUD.md", "run_cloud.py", "train_cloud.py"})

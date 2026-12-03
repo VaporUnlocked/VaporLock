@@ -41,7 +41,7 @@ def columns(proportions):
 
 
 def field(layout, title, editor):
-    caption = label(title, "deskFieldLabel")
+    caption = label(title, "deskFieldLabel", wrap=True)
     control = editor if editor.focusPolicy() != Qt.FocusPolicy.NoFocus else editor.focusProxy()
     if control is not None:
         control.setAccessibleName(title)
@@ -82,14 +82,30 @@ class DeskGrid(QWidget):
         self._items.append(widget)
         self._arrange()
 
+    def remove(self, widget):
+        self._items.remove(widget)
+        self.layout().removeWidget(widget)
+        self._columns = 0
+        self._arrange()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._columns != (2 if self.width() >= self._split_at else 1):
-            self._arrange()
+        self._arrange()
+
+    def minimumSizeHint(self):
+        minimum = super().minimumSizeHint()
+        minimum.setWidth(max((widget.minimumSizeHint().expandedTo(widget.minimumSize()).width()
+                              for widget in self._items), default=0))
+        return minimum
 
     def _arrange(self):
         grid = self.layout()
-        self._columns = 2 if self.width() >= self._split_at else 1
+        widths = [item.minimumSizeHint().expandedTo(item.minimumSize()).width() for item in self._items]
+        needed = max(widths[::2], default=0) + max(widths[1::2], default=0) + grid.spacing()
+        columns = 2 if self.width() >= max(self._split_at, needed) else 1
+        if self._columns == columns and grid.count() == len(self._items):
+            return
+        self._columns = columns
         for widget in self._items:
             grid.removeWidget(widget)
         grid.setColumnStretch(0, 1)
@@ -141,7 +157,7 @@ class Overview:
                            ("capture", "CAPTURE RATE"), ("model", "SELECTED MODEL")):
             box = QFrame()
             box.setObjectName("monitoringMetric")
-            box.setMinimumHeight(92)
+            box.setMinimumHeight(80)
             body = QVBoxLayout(box)
             body.setContentsMargins(13, 12, 13, 12)
             body.setSpacing(3)
@@ -157,22 +173,43 @@ class Overview:
         layout.addWidget(MetricGrid(boxes))
         area = columns((56, 44))
         layout.addWidget(area)
-        self._build_checks(area.left_layout)
+        self._area = area
+        self._compact_summary = DeskGrid(split_at=610)
+        self._compact_summary.hide()
+        area.left_layout.addWidget(self._compact_summary)
+        self._checks_card = self._build_checks(area.left_layout)
         self._build_setup(area.left_layout)
         self._build_preview(area.right_layout)
-        self._build_status(area.right_layout)
+        self._status_card = self._build_status(area.right_layout)
+        self._session_card = self._build_session(area.right_layout)
         area.left_layout.addStretch(1)
         area.right_layout.addStretch(1)
-        self._build_session(layout)
+        self._compact = False
+
+    def reflow(self):
+        compact = bool(self.center.property("deskCompactOverview"))
+        if compact == self._compact:
+            return
+        self._compact = compact
+        left, right = self._area.left_layout, self._area.right_layout
+        if compact:
+            self._compact_summary.add(self._checks_card)
+            self._compact_summary.add(self._status_card)
+            self._compact_summary.show()
+            left.insertWidget(left.count() - 1, self._session_card)
+        else:
+            self._compact_summary.remove(self._checks_card)
+            self._compact_summary.remove(self._status_card)
+            self._compact_summary.hide()
+            left.insertWidget(1, self._checks_card)
+            right.insertWidget(1, self._status_card)
+            right.insertWidget(2, self._session_card)
 
     def _build_checks(self, layout):
         group = card("Quick checks")
         layout.addWidget(group)
-        summary = QHBoxLayout()
-        summary.addWidget(label("A short preflight before starting a session.", "deskCardSubtitle", wrap=True), 1)
         self.configured = label("", "deskTag", dynamic=True)
-        summary.addWidget(self.configured)
-        group.body.addLayout(summary)
+        group.body.itemAt(0).layout().addWidget(self.configured)
         self.checks = {}
         for key, title, route in (
             ("model", "Model selected", "model"), ("capture", "Screen source selected", "capture"),
@@ -181,7 +218,7 @@ class Overview:
             row = QFrame()
             row.setObjectName("deskCheckRow")
             line = QHBoxLayout(row)
-            line.setContentsMargins(0, 6, 0, 6)
+            line.setContentsMargins(0, 4, 0, 4)
             indicator = label("", "deskCheckStatus", dynamic=True)
             indicator.setFixedSize(22, 22)
             indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -197,24 +234,20 @@ class Overview:
             line.addWidget(button)
             group.body.addWidget(row)
             self.checks[key] = (indicator, readout)
-        group.body.addWidget(label("Checks reflect the current configuration. See Diagnostics for live device status.",
-                                   "deskMetricHint", wrap=True))
+        return group
 
     def _build_setup(self, layout):
         center = self.center
         group = card("Capture & model")
         layout.addWidget(group)
-        intro = QHBoxLayout()
-        intro.addWidget(label("The main setup controls for the next session.", "deskCardSubtitle", wrap=True), 1)
-        intro.addWidget(link("Full capture settings →", lambda: center.show_page("capture")))
-        group.body.addLayout(intro)
-        settings = QHBoxLayout()
-        settings.setSpacing(12)
-        source, model = QVBoxLayout(), QVBoxLayout()
+        group.body.itemAt(0).layout().addWidget(link("Full capture settings →", lambda: center.show_page("capture")))
+        settings = DeskGrid(split_at=505)
+        group.body.addWidget(settings)
+        source_panel, model_panel = QWidget(), QWidget()
+        source, model = QVBoxLayout(source_panel), QVBoxLayout(model_panel)
         for section in (source, model):
-            section.setSpacing(6)
-            settings.addLayout(section, 1)
-        group.body.addLayout(settings)
+            section.setContentsMargins(0, 0, 0, 0)
+            section.setSpacing(5)
 
         self.source = QComboBox()
         for title, value in SOURCE_CHOICES:
@@ -229,9 +262,8 @@ class Overview:
         region_editor = center._tuning_lock.wrap(self.region)
         region_editor.setFocusProxy(self.region)
         field(source, "Screen area watched", region_editor)
-        rates = QHBoxLayout()
-        rates.setSpacing(10)
-        source.addLayout(rates)
+        rates = DeskGrid(split_at=270)
+        source.addWidget(rates)
         self.rates = {}
         for key, title, minimum in (("capture_fps", "Max capture rate", SOURCE_CAPTURE_RATE),
                                     ("inference_fps", "Max detection rate", 1)):
@@ -244,13 +276,14 @@ class Overview:
             if key == "capture_fps":
                 editor.setSpecialValueText(center.t("Source rate"))
             editor.valueChanged.connect(lambda value, name=key: center.change(name, value))
-            cell = QVBoxLayout()
-            cell.setContentsMargins(0, 4, 0, 0)
-            cell.setSpacing(6)
+            cell = QWidget()
+            cell_layout = QVBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            cell_layout.setSpacing(5)
             wrapper = center._tuning_lock.wrap(editor)
             wrapper.setFocusProxy(editor)
-            field(cell, title, wrapper)
-            rates.addLayout(cell, 1)
+            field(cell_layout, title, wrapper)
+            rates.add(cell)
             self.rates[key] = editor
         source.addStretch(1)
 
@@ -280,6 +313,8 @@ class Overview:
         graph = center.cuda_graph_control("CUDA Graph replay")
         self._toggle(model, "CUDA Graph replay", "Use replay with supported CUDA models.",
                      "cuda_graph_replay", graph)
+        settings.add(source_panel)
+        settings.add(model_panel)
 
         extra = TaskDetails("Capture privacy & extra options")
         group.body.addWidget(extra)
@@ -312,16 +347,11 @@ class Overview:
     def _build_preview(self, layout):
         group = card("Live annotated preview")
         layout.addWidget(group)
-        header = QHBoxLayout()
-        header.addWidget(label("Visual feedback from the selected screen area.", "deskCardSubtitle", wrap=True), 1)
         self.preview_button = QPushButton()
         self.preview_button.setCheckable(True)
         self.preview_button.toggled.connect(lambda enabled: self.center.change("preview_enabled", enabled))
-        header.addWidget(self.center._tuning_lock.wrap(self.preview_button))
-        group.body.addLayout(header)
+        group.body.itemAt(0).layout().addWidget(self.center._tuning_lock.wrap(self.preview_button))
         self.center._overview_preview_slot = group.body
-        group.body.addWidget(label("Check the session status below to see when output is active.",
-                                   "deskMetricHint", wrap=True))
 
     def _build_status(self, layout):
         group = card("Aim key & output status")
@@ -330,6 +360,7 @@ class Overview:
         group.body.addLayout(self.status_row())
         group.body.addWidget(link("Open diagnostics →", lambda: self.center.show_page("diagnostics")),
                              alignment=Qt.AlignmentFlag.AlignLeft)
+        return group
 
     def status_row(self, labels=None):
         values = QHBoxLayout()
@@ -347,7 +378,6 @@ class Overview:
         center = self.center
         group = card("Session mode")
         layout.addWidget(group)
-        group.body.addWidget(label("Choose the runtime mode for the next start.", "deskCardSubtitle"))
         actions = ActionRow()
         flow = ActionFlow(actions)
         self.session_mode = QComboBox()
@@ -361,6 +391,7 @@ class Overview:
         center.testing_suite_button.clicked.connect(center.open_testing_suite)
         flow.addWidget(center._tuning_lock.wrap(center.testing_suite_button))
         group.body.addWidget(actions)
+        return group
 
     def _open_area(self):
         if self.center.settings.capture_source == "desktop":
