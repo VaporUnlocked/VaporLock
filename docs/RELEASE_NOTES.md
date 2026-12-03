@@ -1,5 +1,23 @@
 # VaporLock Community release notes
 
+## 2.0.4
+
+- **Glass Control Desk** brings the navy and mint design to Overview, Targeting,
+  Aim & Output, Models & Profiles, and the advanced workspace. Alternate
+  application themes have been removed. Numeric boxes remain editable, with
+  values beyond the slider ranges.
+- **Source-rate capture** follows the frame source when the capture rate is
+  set to 0. The detection rate has a separate ceiling. Overview and Diagnostics
+  show measured rates during a session.
+- The shared live preview fits the capture’s aspect ratio. **View at 100%**
+  displays native pixels. Targeting uses the skeleton sample for aim point and
+  range adjustments.
+- Reduced repeated work in capture, inference, preview delivery, and controller
+  output. Actual timing depends on the source, model, and hardware.
+- **VaporLock Proving Grounds** is included with the portable app and available
+  as a standalone Windows download. It includes Industrial Yard and the Firing
+  Range drills.
+
 ## 2.0.3
 
 - **Xbox One output** uses a bundled Microsoft-signed USB transport. Setup

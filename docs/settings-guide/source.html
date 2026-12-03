@@ -436,7 +436,7 @@
         <div class="category-header"><h2>Inputs &amp; output</h2><span class="category-label">ACTIVATION &amp; ROUTING</span></div>
         <article class="topic" id="controller-activation">
           <h3>The controller button does not activate movement</h3>
-          <p>In <strong>Movement → Control → Activation</strong>, set <code>activation_source</code> to <code>controller</code> or <code>either</code>. Choose the button in <code>controller_binding</code> and check <code>controller_slot</code>.</p>
+          <p>In <strong>Aim &amp; Output → Aim input</strong>, set <code>activation_source</code> to <code>controller</code> or <code>either</code>. Choose the button in <code>controller_binding</code> and check <code>controller_slot</code>.</p>
           <p>The binding authorizes movement; the chosen output transport sends it. If your controller appears in another slot, select that slot.</p>
         </article>
         <article class="topic" id="no-movement" data-accent="purple">
@@ -590,21 +590,21 @@
         <div class="category-header"><h2>External hardware</h2><span class="category-label">MOVEMENT TRANSPORT</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU or a serial HID bridge will not move</h3>
-          <p>In <strong>Movement → Transport</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
+          <p>In <strong>Aim &amp; Output → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
           <p>Close other software holding that serial port. Start capture and check <strong>Status &amp; Diagnostics</strong>: VaporLock validates the adapter before output and stops the session on a device write failure.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net is selected but no movement reaches it</h3>
-          <p>Use <strong>Movement → Transport → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
+          <p>Use <strong>Aim &amp; Output → Output device → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
           <p>Keep the device code private. It is a local connection credential, not an activation key.</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A cannot initialize</h3>
-          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Movement → Transport → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
+          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Aim &amp; Output → Output device → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>Controller output works, but the destination reads another controller</h3>
-          <p>In <strong>Movement → Transport</strong>, check <strong>Controller route</strong>. <strong>Primary controller bridge</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>Separate controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
+          <p>In <strong>Aim &amp; Output → Output device</strong>, check <strong>Controller route</strong>. <strong>Primary controller bridge</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>Separate controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
           <p>The controller component is optional and requires an explicit installation with Windows administrator approval. Selecting the transport alone does not install it.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">

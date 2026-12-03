@@ -5,9 +5,10 @@
 
 namespace vaporlock::pipeline {
 
+inline constexpr int kSourceCaptureRate = 0;
 inline constexpr int kMaximumFrameRate = std::numeric_limits<int>::max();
 
-inline bool parseFrameRate(std::wstring_view text, int& fps) noexcept {
+inline bool parseFrameRate(std::wstring_view text, int& fps, bool allowSourceRate = false) noexcept {
     if (text.empty()) return false;
     int parsed = 0;
     for (const auto character : text) {
@@ -16,7 +17,7 @@ inline bool parseFrameRate(std::wstring_view text, int& fps) noexcept {
         if (parsed > (kMaximumFrameRate - digit) / 10) return false;
         parsed = parsed * 10 + digit;
     }
-    if (parsed == 0) return false;
+    if (parsed == kSourceCaptureRate && !allowSourceRate) return false;
     fps = parsed;
     return true;
 }

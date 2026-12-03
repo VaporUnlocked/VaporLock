@@ -142,7 +142,7 @@ public:
         m_reservedBytes = bytes; updateBytesLocked();
         lock.unlock();
         try {
-            frame.pixels = std::make_unique<unsigned char[]>(bytes);
+            frame.pixels = std::make_unique_for_overwrite<unsigned char[]>(bytes);
             std::memcpy(frame.pixels.get(),clean.data(),bytes);
         } catch (...) {
             lock.lock(); m_reservedBytes = 0; updateBytesLocked(); ++m_status.dropped;

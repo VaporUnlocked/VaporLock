@@ -165,7 +165,7 @@ class NativeNumericRegistry:
 
     def apply_capture_rate(self, fps, *, free, denied, guard):
         # Dedicated product capability, not an alias through the generic parser.
-        if not valid_frame_rate(fps):
+        if not valid_frame_rate(fps, allow_source_rate=True):
             raise ValueError('INVALID_CAPTURE_RATE')
         return self._apply_admitted('numeric.capture_fps', fps, free=free, denied=denied, guard=guard)
 

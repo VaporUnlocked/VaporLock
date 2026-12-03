@@ -9,6 +9,7 @@ import os
 _ONNX_STUB_MESSAGE = 'ONNX Runtime was not found when Vapor Lock was built.'.encode('utf-16-le')
 _CAPABILITY_RESOURCE = 201
 _MOUSE_HOST_PROTOCOL_RESOURCE = 202
+_SOURCE_CAPTURE_RATE_RESOURCE = 204
 _MOUSE_HOST_PROTOCOL = 2
 _RT_RCDATA = 10
 _ONNX_SUPPORT = 1
@@ -128,6 +129,14 @@ def supports_mouse_host(path):
 def supports_capture_controls(path):
     try:
         return path.is_file() and _plain(path) and _resource_word(path, 203) == 1
+    except OSError:
+        return False
+
+
+def supports_source_capture_rate(path):
+    try:
+        return (path.is_file() and _plain(path)
+                and _resource_word(path, _SOURCE_CAPTURE_RATE_RESOURCE) == 1)
     except OSError:
         return False
 

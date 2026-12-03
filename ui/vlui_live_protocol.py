@@ -16,9 +16,7 @@ LOCALES = frozenset(('en', 'zh-CN', 'de', 'ru', 'fr'))
 SCALES = frozenset(('1', '1.5', '2'))
 ROLES = frozenset(('steel', 'cobalt', 'ice', 'baby', 'ultraviolet', 'carbon',
                    'pink', 'highlight', 'border', 'button_text'))
-MODES = frozenset(('smoky', 'contrast', 'slate-light', 'slate-light-contrast',
-                   'teal-dark', 'teal-dark-contrast', 'violet-dark', 'violet-dark-contrast',
-                   'amber-dark', 'amber-dark-contrast', 'rose-dark', 'rose-dark-contrast'))
+MODES = frozenset(('smoky',))
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z')
 _REQUEST = re.compile(r'[1-9][0-9]{0,15}\Z')
 _HEX = re.compile(r'#[0-9a-f]{6}\Z')
@@ -170,7 +168,7 @@ def validate_command(name: str, wire: str) -> Command:
     elif name == 'selectProfile':
         _require(valid_display_id(value['profileId']))
     elif name == 'setCaptureRate':
-        _require(valid_frame_rate(value['fps']))
+        _require(valid_frame_rate(value['fps'], allow_source_rate=True))
     elif name == 'setTextScale':
         _require(type(value['scale']) is str and value['scale'] in SCALES)
     elif name == 'setNumericSetting':

@@ -4,6 +4,7 @@
 #include <array>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vaporlock::privacy {
@@ -30,19 +31,74 @@ inline bool parse(const std::wstring& value, std::vector<Mask>& result) {
     return true;
 }
 
-inline void redact(std::vector<unsigned char>& pixels, int width, int height,
-                   const std::vector<Mask>& masks) {
-    for (const auto& mask : masks) {
-        const int x0 = mask[0] * width / scale, x1 = (mask[2] * width + scale - 1) / scale;
-        const int y0 = mask[1] * height / scale, y1 = (mask[3] * height + scale - 1) / scale;
-        for (int y = y0; y < y1; ++y) {
-            auto* row = pixels.data() + (static_cast<size_t>(y) * width + x0) * 4;
-            for (int x = x0; x < x1; ++x, row += 4) {
-                row[0] = row[1] = row[2] = 0;
-                row[3] = 255;
+class Redactor {
+    using Span = std::pair<int, int>;
+    struct Band {
+        int top, bottom;
+        std::vector<Span> spans;
+    };
+
+public:
+    void apply(std::vector<unsigned char>& pixels, int width, int height, const std::vector<Mask>& masks) {
+        if (width != m_width || height != m_height || masks != m_masks)
+            prepare(width, height, masks);
+        for (const auto& band : m_bands) {
+            for (int y = band.top; y < band.bottom; ++y) {
+                auto* row = pixels.data() + static_cast<std::size_t>(y) * width * 4;
+                for (const auto& [left, right] : band.spans) {
+                    auto* pixel = row + left * 4;
+                    for (int x = left; x < right; ++x, pixel += 4) {
+                        pixel[0] = pixel[1] = pixel[2] = 0;
+                        pixel[3] = 255;
+                    }
+                }
             }
         }
     }
+
+private:
+    void prepare(int width, int height, const std::vector<Mask>& masks) {
+        std::vector<Mask> rectangles;
+        std::vector<int> edges;
+        for (const auto& mask : masks) {
+            const int top = mask[1] * height / scale, bottom = (mask[3] * height + scale - 1) / scale;
+            rectangles.push_back({mask[0] * width / scale, top, (mask[2] * width + scale - 1) / scale, bottom});
+            edges.push_back(top);
+            edges.push_back(bottom);
+        }
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        std::vector<Band> bands;
+        for (std::size_t index = 1; index < edges.size(); ++index) {
+            Band band{edges[index - 1], edges[index], {}};
+            std::vector<Span> spans;
+            for (const auto& rect : rectangles) {
+                if (rect[1] <= band.top && rect[3] >= band.bottom)
+                    spans.emplace_back(rect[0], rect[2]);
+            }
+            std::sort(spans.begin(), spans.end());
+            for (const auto& [left, right] : spans) {
+                if (band.spans.empty() || left > band.spans.back().second)
+                    band.spans.emplace_back(left, right);
+                else
+                    band.spans.back().second = std::max(band.spans.back().second, right);
+            }
+            if (!band.spans.empty()) bands.push_back(std::move(band));
+        }
+        m_masks = masks;
+        m_bands = std::move(bands);
+        m_width = width;
+        m_height = height;
+    }
+
+    int m_width = 0, m_height = 0;
+    std::vector<Mask> m_masks;
+    std::vector<Band> m_bands;
+};
+
+inline void redact(std::vector<unsigned char>& pixels, int width, int height,
+                   const std::vector<Mask>& masks) {
+    Redactor{}.apply(pixels, width, height, masks);
 }
 
 }

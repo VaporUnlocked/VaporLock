@@ -227,22 +227,32 @@ def boundary_f_score(a, b, tolerance=2.0) -> float:
     return float(2 * precision * recall / (precision + recall)) if precision + recall else 0.0
 
 
-def letterbox(image: Image.Image, size: int):
+def _oriented_letterbox(image: Image.Image, size: int):
     if not isinstance(size, int) or not 32 <= size <= 2048:
         raise ValueError("Input side must be an integer from 32 to 2048.")
-    image = ImageOps.exif_transpose(image).convert("RGB")
+    image = ImageOps.exif_transpose(image)
     width, height = image.size
     scale = min(size / width, size / height)
     new_width = max(1, min(size, round(width * scale)))
     new_height = max(1, min(size, round(height * scale)))
     pad_x, pad_y = (size - new_width) // 2, (size - new_height) // 2
-    resized = image.resize((new_width, new_height), Image.Resampling.BILINEAR)
-    output = Image.new("RGB", (size, size), (114, 114, 114))
-    output.paste(resized, (pad_x, pad_y))
     # Rounding resized dimensions gives slightly different exact x/y scales.
     meta = {"scale": scale, "scale_x": new_width / width, "scale_y": new_height / height,
             "pad_x": pad_x, "pad_y": pad_y, "original_width": width,
             "original_height": height, "size": size}
+    return image, (new_width, new_height), meta
+
+
+def letterbox_metadata(image: Image.Image, size: int):
+    # EXIF transpose loads the source and still surfaces decoder failures.
+    return _oriented_letterbox(image, size)[2]
+
+
+def letterbox(image: Image.Image, size: int):
+    oriented, dimensions, meta = _oriented_letterbox(image, size)
+    resized = oriented.convert("RGB").resize(dimensions, Image.Resampling.BILINEAR)
+    output = Image.new("RGB", (size, size), (114, 114, 114))
+    output.paste(resized, (meta["pad_x"], meta["pad_y"]))
     array = np.asarray(output, dtype=np.float32).transpose(2, 0, 1) / 255.0
     return np.ascontiguousarray(array), meta
 

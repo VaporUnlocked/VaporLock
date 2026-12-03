@@ -72,6 +72,7 @@ public:
 
     std::uint64_t generation() const { std::lock_guard lock(m_mutex); return m_generation; }
     AimOutputStatus status() const { std::lock_guard lock(m_mutex); return m_status; }
+    std::wstring fatalError() const { std::lock_guard lock(m_mutex); return m_status.fatalError; }
 
     TargetingVisualSnapshot visualSnapshot(CaptureFrameIdentity identity, AimTime now = AimClock::now()) const {
         std::lock_guard lock(m_mutex);
@@ -641,10 +642,17 @@ public:
         });
     }
     ~LiveConfigPump() { m_stop = true; if (m_thread.joinable()) m_thread.join(); if (m_changed) CloseHandle(m_changed); }
-    std::uint64_t read(AppConfig& config) {
+    std::uint64_t read(AppConfig& config, std::optional<std::uint64_t>& appliedGeneration) {
         std::lock_guard lock(m_mutex);
         if (m_changed) ResetEvent(m_changed);
-        config = m_config; return m_generation;
+        if (appliedGeneration != m_generation) {
+            config = m_config;
+            appliedGeneration = m_generation;
+        } else {
+            // Reference observations belong to the caller's current frame.
+            config.frameReference = m_config.frameReference;
+        }
+        return m_generation;
     }
     bool current(std::uint64_t generation) { std::lock_guard lock(m_mutex); return generation == m_generation; }
     template<class Action>

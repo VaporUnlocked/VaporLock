@@ -61,10 +61,9 @@ class FittedActionButton(QPushButton):
 
 
 def theme_palette(c):
-    from vapor_lock_gui import appearance_palette,DEFAULT_UI_COLORS
-    from interface_themes import theme_for
-    colors=appearance_palette(c.ui_appearance,True)
-    surface=theme_for(c.ui_appearance.layout).canvas if c.ui_appearance.colors==DEFAULT_UI_COLORS else colors['carbon']
+    from interface_themes import CONTROL_DESK
+    colors = CONTROL_DESK.palette()
+    surface = CONTROL_DESK.canvas
     palette=QPalette(c.palette())
     for role in (QPalette.ColorRole.Base,QPalette.ColorRole.Window):palette.setColor(role,QColor(surface))
     for role in (QPalette.ColorRole.Text,QPalette.ColorRole.WindowText,QPalette.ColorRole.ButtonText):palette.setColor(role,QColor(colors['ice']))
@@ -115,7 +114,15 @@ def mount(owner,layout,train_mount):
             if name in ('Regenerate mask','Undo','Delete target','No targets','Save image draft'):
                 owner.image_controls.append(button)
         parent.addWidget(host)
-    project=owner.pages['Project']
+    from control_desk_ui import card, columns
+    project = owner.pages['Project']
+    setup = columns((56, 44))
+    project.addWidget(setup)
+    project_card, import_card = card(t("Project workspace")), card(t("Dataset import"))
+    setup.left_layout.addWidget(project_card)
+    setup.right_layout.addWidget(import_card)
+    setup.left_layout.addStretch(1)
+    setup.right_layout.addStretch(1)
     project_row=QWidget();project_flow=ActionFlow(project_row)
     owner.project_actions=FittedActionButton(t('Project actions'));owner.project_actions.setAutoDefault(False)
     owner.project_actions.setProperty('missionIcon','folder');project_menu=owner.project_menu=QMenu(owner.project_actions)
@@ -143,29 +150,29 @@ def mount(owner,layout,train_mount):
     health.setProperty('missionIcon', 'pulse')
     health.clicked.connect(owner.open_dataset_health)
     project_flow.addWidget(health)
-    project.addWidget(project_row)
-    owner.project_path=WrappedPath();project.addWidget(owner.project_path)
+    project_card.body.addWidget(project_row)
+    owner.project_path=WrappedPath();project_card.body.addWidget(owner.project_path)
     owner.project_summary=QLabel();owner.project_summary.setProperty('_vaporlock_i18n_skip',True)
-    owner.project_summary.setWordWrap(True);project.addWidget(owner.project_summary)
+    owner.project_summary.setWordWrap(True);project_card.body.addWidget(owner.project_summary)
     owner.project_status=QLabel();owner.project_status.setTextFormat(Qt.TextFormat.PlainText)
     owner.project_status.setProperty('_vaporlock_i18n_skip',True)
-    owner.project_status.setWordWrap(True);project.addWidget(owner.project_status)
+    owner.project_status.setWordWrap(True);project_card.body.addWidget(owner.project_status)
     import_row=QWidget();import_layout=QVBoxLayout(import_row);import_layout.setContentsMargins(0,0,0,0);import_layout.setSpacing(3)
     import_layout.addWidget(QLabel(t('Import split')));owner.split=QComboBox()
     for name in ('train','val','test'):owner.split.addItem(t({'train':'Training','val':'Validation','test':'Test'}[name]),name)
     owner.split.setCurrentIndex(max(0,owner.split.findData(c.settings.cloud_import_split)))
     owner.split.currentIndexChanged.connect(lambda _:c.change('cloud_import_split',owner.split.currentData()))
     import_layout.addWidget(owner.split);owner.controls.append(owner.split)
-    project.addWidget(import_row)
+    import_card.body.addWidget(import_row)
     device_row=QWidget();device_layout=QVBoxLayout(device_row);device_layout.setContentsMargins(0,0,0,0);device_layout.setSpacing(3)
     device_label=QLabel(t('Mask assistant device'));device_layout.addWidget(device_label)
     owner.sam_device=QComboBox();owner.sam_device.addItem(t('SAM: CPU'),'cpu');owner.sam_device.addItem(t('SAM: NVIDIA CUDA'),'cuda')
     owner.sam_device.setCurrentIndex(max(0,owner.sam_device.findData(c.settings.cloud_annotation_device)))
     owner.sam_device.setAccessibleName(t('Mask assistant device'));device_label.setBuddy(owner.sam_device)
     owner.sam_device.currentIndexChanged.connect(owner.device_changed);device_layout.addWidget(owner.sam_device,1)
-    owner.controls.append(owner.sam_device);project.addWidget(device_row)
+    owner.controls.append(owner.sam_device);import_card.body.addWidget(device_row)
     note=QLabel(t('Images are copied into this project. Originals are kept. Each import batch stays together in one dataset split.'))
-    note.setWordWrap(True);project.addWidget(note);project.addStretch(1)
+    note.setWordWrap(True);import_card.body.addWidget(note);project.addStretch(1)
     annotate=owner.pages['Annotate']
     queue=QWidget();queue_layout=QHBoxLayout(queue);queue_layout.setContentsMargins(0,0,0,0)
     owner.image_choice=QComboBox();owner.image_choice.setMinimumWidth(0);owner.image_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)

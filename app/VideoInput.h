@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrameRate.h"
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -96,6 +97,20 @@ inline bool validDimensions(UINT32 width, UINT32 height) {
         && static_cast<std::uint64_t>(width) * height <= kMaxPixels;
 }
 
+struct CropRect {
+    int left, top, width, height;
+};
+
+inline CropRect cropRect(int width, int height, Crop crop) {
+    const int croppedWidth = crop.fullFrame ? width : std::clamp(crop.width, 1, width);
+    const int croppedHeight = crop.fullFrame ? height : std::clamp(crop.height, 1, height);
+    return {
+        std::clamp((width - croppedWidth) / 2 + crop.offsetX, 0, width - croppedWidth),
+        std::clamp((height - croppedHeight) / 2 + crop.offsetY, 0, height - croppedHeight),
+        croppedWidth, croppedHeight
+    };
+}
+
 // The source extent includes row padding. scanlineOffset points at the
 // top row even when the memory layout is bottom-up.
 inline bool copyBgra(const BYTE* data, std::size_t size, std::int64_t scanlineOffset, LONG stride,
@@ -107,10 +122,11 @@ inline bool copyBgra(const BYTE* data, std::size_t size, std::int64_t scanlineOf
         || static_cast<std::uint64_t>(std::max(scanlineOffset, last) + width * 4) > size) return false;
     frame.sourceWidth = width;
     frame.sourceHeight = height;
-    frame.width = crop.fullFrame ? width : std::clamp(crop.width, 1, width);
-    frame.height = crop.fullFrame ? height : std::clamp(crop.height, 1, height);
-    frame.left = std::clamp((width - frame.width) / 2 + crop.offsetX, 0, width - frame.width);
-    frame.top = std::clamp((height - frame.height) / 2 + crop.offsetY, 0, height - frame.height);
+    const auto region = cropRect(width, height, crop);
+    frame.width = region.width;
+    frame.height = region.height;
+    frame.left = region.left;
+    frame.top = region.top;
     const auto rowBytes = static_cast<std::size_t>(frame.width) * 4;
     frame.bgra.resize(rowBytes * frame.height);
     for (int row = 0; row < frame.height; ++row) {
@@ -271,8 +287,7 @@ public:
 
     Result poll(Crop crop, int captureFps, Frame& frame) {
         const auto now = Clock::now();
-        const int fps = std::max(1, captureFps);
-        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / fps));
+        const bool capped = captureFps > pipeline::kSourceCaptureRate;
         if (!file_ || !sample_) {
             if (auto incoming = callback_->take()) sample_ = std::move(incoming);
         }
@@ -301,9 +316,11 @@ public:
             }
             elapsed = std::max(0.0, (static_cast<double>(sample_->timestamp) - *firstTimestamp_) / 10000000.0);
             if (now - playbackStarted_ < std::chrono::duration<double>(elapsed)) return Result::Pending;
-            const auto slot = [fps](double seconds) { return std::floor(seconds * fps + .0001); };
-            keep = !lastVideoTime_ || slot(elapsed) > slot(*lastVideoTime_);
-        } else if (lastRate_ == fps && now < nextFrame_) {
+            if (capped) {
+                const auto slot = [captureFps](double seconds) { return std::floor(seconds * captureFps + .0001); };
+                keep = !lastVideoTime_ || slot(elapsed) > slot(*lastVideoTime_);
+            }
+        } else if (capped && lastRate_ == captureFps && now < nextFrame_) {
             return Result::Pending;
         }
         Sample sample = std::move(*sample_);
@@ -314,8 +331,11 @@ public:
         frame.observed = file_ ? now : sample.received;
         if (file_) lastVideoTime_ = elapsed;
         else {
-            nextFrame_ = lastRate_ == fps && now - nextFrame_ < period ? nextFrame_ + period : now + period;
-            lastRate_ = fps;
+            if (capped) {
+                const auto period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / captureFps));
+                nextFrame_ = lastRate_ == captureFps && now - nextFrame_ < period ? nextFrame_ + period : now + period;
+            }
+            lastRate_ = captureFps;
         }
         return Result::Ready;
     }
@@ -334,7 +354,7 @@ private:
                 || !validDimensions(width, height)) continue;
             const bool hasRate = SUCCEEDED(MFGetAttributeRatio(native.Get(), MF_MT_FRAME_RATE, &numerator, &denominator)) && denominator;
             const double fps = hasRate ? static_cast<double>(numerator) / denominator : 0;
-            const bool reachesRate = fps + .1 >= captureFps;
+            const bool reachesRate = captureFps > pipeline::kSourceCaptureRate && fps + .1 >= captureFps;
             const auto score = std::make_tuple(reachesRate, reachesRate ? static_cast<double>(captureFps) : fps,
                                               static_cast<std::uint64_t>(width) * height);
             if (!best || score > bestScore) {

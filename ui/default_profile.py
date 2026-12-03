@@ -23,7 +23,7 @@ DEFAULT_PROFILE_JSON = br"""{
   "region_y": 0,
   "region_width": 640,
   "region_height": 640,
-  "capture_fps": 256,
+  "capture_fps": 0,
   "inference_fps": 256,
   "frame_skip": 0,
   "ort_intra_op_threads": 0,

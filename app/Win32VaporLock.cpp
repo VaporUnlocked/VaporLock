@@ -53,6 +53,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cwctype>
 #include <cctype>
@@ -161,7 +162,6 @@ struct Track {
     double motionConfidence = 0.0;
     int motionSamples = 0;
     double motionEvidenceSeconds = 0.0;
-    std::deque<std::tuple<AimTime, double, double>> observations;
     // Capture time of the last real observation, never refreshed by prediction.
     AimTime lastUpdate{};
 };
@@ -262,7 +262,7 @@ struct AppConfig {
     bool videoFullFrame = true;
     bool hasVideoSource() const { return captureWindow || !videoDevice.empty() || !videoFile.empty(); }
     CaptureRegion captureRegion{};
-    int captureFps = 30;
+    int captureFps = vaporlock::pipeline::kSourceCaptureRate;
     int inferenceFps = 30;
     int frameSkip = 0;
     int ortIntraOpThreads = 0;
@@ -640,19 +640,38 @@ int strategyFromName(const std::wstring& value) {
     return 0;
 }
 
-bool classAllowed(const std::wstring& filter, int classId) {
-    if (filter.empty()) return true;
+struct DetectionClassFilter {
+    bool unrestricted = true;
+    std::vector<int> classes;
+
+    bool accepts(int classId) const {
+        return unrestricted || std::binary_search(classes.begin(), classes.end(), classId);
+    }
+};
+
+DetectionClassFilter parseDetectionClassFilter(const std::wstring& filter) {
+    DetectionClassFilter rule;
+    if (filter.empty()) return rule;
+    rule.unrestricted = false;
     std::wstringstream items(filter);
     std::wstring item;
     while (std::getline(items, item, L',')) {
         const auto first = item.find_first_not_of(L" \t");
         if (first == std::wstring::npos) continue;
         const auto last = item.find_last_not_of(L" \t");
+        item = item.substr(first, last - first + 1);
         wchar_t* end = nullptr;
-        const long value = wcstol(item.substr(first, last - first + 1).c_str(), &end, 10);
-        if (end && *end == L'\0' && value == classId) return true;
+        errno = 0;
+        const long value = std::wcstol(item.c_str(), &end, 10);
+        if (errno != ERANGE && end == item.c_str() + item.size())
+            rule.classes.push_back(static_cast<int>(value));
     }
-    return false;
+    std::sort(rule.classes.begin(), rule.classes.end());
+    return rule;
+}
+
+bool classAllowed(const std::wstring& filter, int classId) {
+    return parseDetectionClassFilter(filter).accepts(classId);
 }
 
 bool classListed(const std::wstring& list, int classId) {
@@ -1054,6 +1073,7 @@ public:
         m_observedAt = {}; m_presentedAt = {}; m_capturedAtMs = 0;
         m_frameUpdated = false; m_captureMs = 0.0;
         m_nextDxgiAttempt = {}; m_requestedMonitor = 0;
+        m_nextGdiSample = {}; m_gdiRefreshCheck = {};
         m_geometry = {}; m_actualGeometry = {};
         m_committedBackend = m_acquiredBackend = 0;
         m_maskedContent = false; m_recoveryReason = "none";
@@ -1084,9 +1104,11 @@ public:
             ++m_sourceGeneration;
             m_recovery.reset(started);
             m_nextDxgiAttempt = {};
+            m_nextGdiSample = {};
+            m_gdiRefreshCheck = {};
         }
         if (config.captureMonitor <= 0 && m_duplication) resetDxgi();
-        const bool captured = config.captureMonitor > 0 ? captureDxgi(config.captureMonitor, config.captureRegion,std::min(waitMs,4U),cancelled) : captureGdi(config);
+        const bool captured = config.captureMonitor > 0 ? captureDxgi(config, std::min(waitMs, 4U), cancelled) : captureGdi(config);
         if (captured && m_frameUpdated) {
             if (m_committedBackend != m_acquiredBackend) {
                 ++m_sourceGeneration;
@@ -1170,8 +1192,43 @@ private:
     AimTime m_observedAt{};
     AimTime m_presentedAt{}, m_acquiredAt{};
     std::tuple<int, int, int, int, int> m_geometry{};
+    static int monitorRefreshRate(HMONITOR monitor) {
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (!GetMonitorInfoW(monitor, &info) || !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)
+            || mode.dmDisplayFrequency <= 1 || mode.dmDisplayFrequency > static_cast<DWORD>(vaporlock::pipeline::kMaximumFrameRate)) return 0;
+        return static_cast<int>(mode.dmDisplayFrequency);
+    }
+
+    static BOOL CALLBACK fastestMonitorRefresh(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
+        auto& fastest = *reinterpret_cast<int*>(context);
+        fastest = std::max(fastest, monitorRefreshRate(monitor));
+        return TRUE;
+    }
+
+    bool gdiSampleDue(const AppConfig& config, AimTime now) const {
+        return config.captureFps != vaporlock::pipeline::kSourceCaptureRate || now >= m_nextGdiSample;
+    }
+
     bool captureGdi(const AppConfig& config) {
         const auto acquisitionStarted = AimClock::now();
+        if (!gdiSampleDue(config, acquisitionStarted)) return true;
+        // GDI has no frame notifications. In source-rate mode sample at the
+        // display cadence, including when desktop duplication is unavailable.
+        if (config.captureFps == vaporlock::pipeline::kSourceCaptureRate) {
+            if (acquisitionStarted >= m_gdiRefreshCheck) {
+                int refresh = 0;
+                if (config.captureMonitor > 0) refresh = monitorRefreshRate(monitorFromIndex(config.captureMonitor));
+                else EnumDisplayMonitors(nullptr, nullptr, fastestMonitorRefresh, reinterpret_cast<LPARAM>(&refresh));
+                m_gdiRefreshRate = refresh > 0 ? refresh : 60;
+                m_gdiRefreshCheck = acquisitionStarted + std::chrono::seconds(1);
+            }
+            m_nextGdiSample = acquisitionStarted + vaporlock::pipeline::FreshFrameSchedule::period(m_gdiRefreshRate);
+        } else {
+            m_nextGdiSample = {};
+        }
         HDC screen = GetDC(nullptr);
         if (!screen) return false;
         int desktopX = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1227,7 +1284,7 @@ private:
         return true;
     }
 
-    bool recoverGdi(int monitor, const CaptureRegion& region, const char* reason, bool unavailable = false) {
+    bool recoverGdi(const AppConfig& config, const char* reason, bool unavailable = false) {
         // This flag describes pixels Windows already masked in a DXGI frame;
         // it is not a permanent prohibition on capturing the whole monitor.
         // Ordinary screen-DC capture retains Windows display-affinity rules.
@@ -1239,9 +1296,9 @@ private:
         // It may initially report only a pointer event or an old idle desktop.
         // Give image delivery the same bounded probe policy used mid-session.
         if (!(first && unavailable) && !m_recovery.probeDue(now)) return true;
-        AppConfig fallback; fallback.captureMonitor = monitor; fallback.captureRegion = region;
+        if (!gdiSampleDue(config, now)) return true;
         if ((first && unavailable) || m_recovery.recovering) {
-            if (!captureGdi(fallback)) return false;
+            if (!captureGdi(config)) return false;
             m_recovery.recover(); m_recoveryReason = reason;
             return true;
         }
@@ -1252,7 +1309,7 @@ private:
         const auto geometry = std::make_tuple(m_width, m_height, m_left, m_top);
         const auto presented = m_presentedAt;
         const auto acquiredBackend = m_acquiredBackend;
-        const bool captured = captureGdi(fallback);
+        const bool captured = captureGdi(config);
         if (!captured) m_recovery.failedProbe();
         if (captured && m_recovery.progressing(m_bgra, m_width, m_height)) {
             m_recovery.recover(); m_recoveryReason = reason;
@@ -1273,7 +1330,9 @@ private:
     }
 
     template<class Cancelled>
-    bool captureDxgi(int monitor,const CaptureRegion& region,unsigned waitMs,Cancelled cancelled) {
+    bool captureDxgi(const AppConfig& config, unsigned waitMs, Cancelled cancelled) {
+        const int monitor = config.captureMonitor;
+        const auto& region = config.captureRegion;
         if (m_requestedMonitor != monitor) {
             resetDxgi(); m_requestedMonitor = monitor;
             m_recovery.failedProbe(); m_nextDxgiAttempt = {};
@@ -1285,13 +1344,13 @@ private:
             // Initial DXGI-unavailable fallback follows the same policy; an
             // explicit monitor/crop reset or a new session retries DXGI.
             if (m_duplication || m_device) resetDxgi();
-            return recoverGdi(monitor, region, m_recoveryReason);
+            return recoverGdi(config, m_recoveryReason);
         }
         if (!m_duplication) {
             const auto now = AimClock::now();
-            if (now < m_nextDxgiAttempt) return recoverGdi(monitor, region, "dxgi-unavailable", true);
+            if (now < m_nextDxgiAttempt) return recoverGdi(config, "dxgi-unavailable", true);
             m_nextDxgiAttempt = now + vaporlock::CaptureRecovery::interval;
-            if (!initializeDxgi(monitor)) return recoverGdi(monitor, region, "dxgi-unavailable", true);
+            if (!initializeDxgi(monitor)) return recoverGdi(config, "dxgi-unavailable", true);
         }
         DXGI_OUTDUPL_FRAME_INFO frameInfo{};
         Microsoft::WRL::ComPtr<IDXGIResource> resource;
@@ -1300,7 +1359,7 @@ private:
         // copies while inference is using our independent CPU snapshot.
         if (FAILED(releaseOwnedFrame())) {
             resetDxgi();
-            return recoverGdi(monitor, region, "dxgi-release-failed", true);
+            return recoverGdi(config, "dxgi-release-failed", true);
         }
         // Native desktop ONNX uses a nonblocking poll and schedules retries
         // with a high-resolution timer. The Cloud worker can request a wait.
@@ -1321,14 +1380,14 @@ private:
         }
         if (acquired == DXGI_ERROR_WAIT_TIMEOUT) {
             ++m_dxgiTimeouts;
-            return recoverGdi(monitor, region, "dxgi-timeout");
+            return recoverGdi(config, "dxgi-timeout");
         }
         if (acquired == DXGI_ERROR_ACCESS_LOST) {
             resetDxgi();
-            return recoverGdi(monitor, region, "dxgi-access-lost", true);
+            return recoverGdi(config, "dxgi-access-lost", true);
         }
         if (FAILED(acquired)) {
-            return recoverGdi(monitor, region, "dxgi-acquire-failed", true);
+            return recoverGdi(config, "dxgi-acquire-failed", true);
         }
         m_frameAcquired = true; m_acquiredAt=acquiredAt;
         if (frameInfo.ProtectedContentMaskedOut) m_maskedContent = true;
@@ -1337,7 +1396,7 @@ private:
         };
         if (frameInfo.LastPresentTime.QuadPart == 0) {
             release();
-            return recoverGdi(monitor, region, "dxgi-no-image-update");
+            return recoverGdi(config, "dxgi-no-image-update");
         }
         LARGE_INTEGER counter{}, frequency{};
         if (frameInfo.LastPresentTime.QuadPart > 0 && QueryPerformanceCounter(&counter)
@@ -1349,7 +1408,7 @@ private:
         }
         if (!m_recovery.acceptPresentation(m_presentedAt, AimClock::now(), m_observedAt)) {
             release();
-            return recoverGdi(monitor, region, "dxgi-stale-presentation");
+            return recoverGdi(config, "dxgi-stale-presentation");
         }
         Microsoft::WRL::ComPtr<ID3D11Texture2D> desktopTexture;
         const HRESULT queried = resource.As(&desktopTexture);
@@ -1509,7 +1568,8 @@ private:
     int m_acquiredBackend = 0, m_committedBackend = 0;
     bool m_maskedContent = false;
     int m_requestedMonitor = 0;
-    AimTime m_nextDxgiAttempt{};
+    AimTime m_nextDxgiAttempt{}, m_nextGdiSample{}, m_gdiRefreshCheck{};
+    int m_gdiRefreshRate = 60;
     vaporlock::CaptureRecovery m_recovery;
     std::uint64_t m_dxgiTimeouts = 0, m_dxgiFrames = 0, m_dxgiCoalescedFrames = 0;
     const char* m_recoveryReason = "none";
@@ -2210,18 +2270,19 @@ private:
                 && captureBgraBytes(width, height, bgra.size(), sourceBytes));
         }
         struct DecodedCandidate {
-            float x1 = 0.0F, y1 = 0.0F, x2 = 0.0F, y2 = 0.0F, score = 0.0F;
-            int classId = 0;
-            std::vector<float> maskCoefficients;
+            RectF box;
+            float confidence;
+            int classId;
+            int row, maskStart;
         };
-        std::vector<DecodedCandidate> decoded;
-        decoded.reserve(static_cast<std::size_t>(rows));
+        const auto classFilter = parseDetectionClassFilter(config.classFilter);
+        std::vector<DecodedCandidate> candidates;
+        candidates.reserve(static_cast<std::size_t>(rows));
         for (int row = 0; row < rows; ++row) {
             float x1, y1, x2, y2, score;
             int classId = 0;
             int maskStart = 0;
             bool captureClassFactsValid = true;
-            std::vector<float> maskCoefficients;
             if (endToEnd) {
                 const float rawClassId = at(row, 5);
                 if (!std::isfinite(rawClassId) || rawClassId < 0.0F || rawClassId >= 4096.0F
@@ -2260,21 +2321,11 @@ private:
                 captureY1 = std::clamp((captureY1 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
                 captureY2 = std::clamp((captureY2 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
                 captureQualification->observe(score, config.datasetMinConfidence,
-                    classId >= 0 && classAllowed(config.classFilter, classId), captureX1, captureY1, captureX2, captureY2);
+                    classId >= 0 && classFilter.accepts(classId), captureX1, captureY1, captureX2, captureY2);
             }
             if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)
                 || !std::isfinite(score) || score < config.confidence || score > 1.0001F
-                || classId < 0 || !classAllowed(config.classFilter, classId)) continue;
-            if (activeMaskChannels > 0) {
-                maskCoefficients.reserve(static_cast<std::size_t>(activeMaskChannels));
-                for (int channel = 0; channel < activeMaskChannels; ++channel) maskCoefficients.push_back(at(row, maskStart + channel));
-            }
-            decoded.push_back({x1, y1, x2, y2, score, classId, std::move(maskCoefficients)});
-        }
-        std::vector<Detection> candidates;
-        candidates.reserve(decoded.size());
-        for (const auto& raw : decoded) {
-            float x1 = raw.x1, y1 = raw.y1, x2 = raw.x2, y2 = raw.y2;
+                || classId < 0 || !classFilter.accepts(classId)) continue;
             if (normalizedCoordinates) {
                 x1 *= m_inputWidth; x2 *= m_inputWidth; y1 *= m_inputHeight; y2 *= m_inputHeight;
             }
@@ -2283,34 +2334,36 @@ private:
             y1 = std::clamp((y1 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
             y2 = std::clamp((y2 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
             if (x2 <= x1 || y2 <= y1) continue;
-            Detection detection;
-            detection.box = {x1, y1, x2 - x1, y2 - y1};
-            detection.confidence = raw.score;
-            detection.classId = raw.classId;
-            // Coefficients survive NMS so a retained instance can be decoded
-            // against the prototype tensor after duplicate removal.
-            detection.segmentationMask.clear();
-            detection.segmentationCoefficients = raw.maskCoefficients;
-            detection.segmentationScaleX = transform.scaleX;
-            detection.segmentationScaleY = transform.scaleY;
-            detection.segmentationPadX = transform.padX;
-            detection.segmentationPadY = transform.padY;
-            detection.segmentationInputWidth = m_inputWidth;
-            detection.segmentationInputHeight = m_inputHeight;
-            detection.label = raw.classId >= 0 && static_cast<std::size_t>(raw.classId) < m_modelLabels.size()
-                              && !m_modelLabels[static_cast<std::size_t>(raw.classId)].empty()
-                                  ? m_modelLabels[static_cast<std::size_t>(raw.classId)]
-                                  : L"class-" + std::to_wstring(raw.classId);
-            candidates.push_back(detection);
+            candidates.push_back({{x1, y1, x2 - x1, y2 - y1}, score, classId, row, maskStart});
         }
-        std::sort(candidates.begin(), candidates.end(), [](const Detection& left, const Detection& right) { return left.confidence > right.confidence; });
+        std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
+            return left.confidence > right.confidence;
+        });
         std::vector<Detection> kept;
         for (const auto& candidate : candidates) {
             const bool duplicate = config.nmsEnabled && !endToEnd && std::any_of(kept.begin(), kept.end(), [&](const Detection& accepted) {
                 return (config.nmsClassAgnostic || accepted.classId == candidate.classId)
                        && boxIou(accepted.box, candidate.box) >= config.iou;
             });
-            if (!duplicate) kept.push_back(candidate);
+            if (duplicate) continue;
+            auto& detection = kept.emplace_back();
+            detection.box = candidate.box;
+            detection.confidence = candidate.confidence;
+            detection.classId = candidate.classId;
+            if (activeMaskChannels > 0) {
+                detection.segmentationCoefficients.reserve(static_cast<std::size_t>(activeMaskChannels));
+                for (int channel = 0; channel < activeMaskChannels; ++channel)
+                    detection.segmentationCoefficients.push_back(at(candidate.row, candidate.maskStart + channel));
+            }
+            detection.segmentationScaleX = transform.scaleX;
+            detection.segmentationScaleY = transform.scaleY;
+            detection.segmentationPadX = transform.padX;
+            detection.segmentationPadY = transform.padY;
+            detection.segmentationInputWidth = m_inputWidth;
+            detection.segmentationInputHeight = m_inputHeight;
+            const auto labelIndex = static_cast<std::size_t>(candidate.classId);
+            detection.label = labelIndex < m_modelLabels.size() && !m_modelLabels[labelIndex].empty()
+                ? m_modelLabels[labelIndex] : L"class-" + std::to_wstring(candidate.classId);
             if (kept.size() >= static_cast<std::size_t>(config.maxDetections)) break;
         }
         if (config.previewEnabled && config.overlayEnabled && config.overlaySegmentationMasks && m_prototypeOutputIndex >= 0
@@ -2354,14 +2407,16 @@ private:
                 if (captureQualification && !std::isfinite(value)) captureQualification->observed = false;
                 if (value > best) { best = value; bestClass = classId; }
             }
-            for (int classId = 0; classId < classes; ++classId) total += std::exp(std::clamp(logits[static_cast<std::size_t>(classId) * plane + pixel] - best, -60.0F, 0.0F));
             labels[pixel] = bestClass;
+            if (bestClass == 0) continue; // Background never enters a scored component.
+            for (int classId = 0; classId < classes; ++classId) total += std::exp(std::clamp(logits[static_cast<std::size_t>(classId) * plane + pixel] - best, -60.0F, 0.0F));
             confidence[pixel] = 1.0F / std::max(1.0F, total);
         }
         std::vector<std::uint8_t> visited(plane, 0);
         std::vector<Detection> detections;
         const int minimumPixels = std::max(4, static_cast<int>(plane / 20000));
         std::vector<std::size_t> queue;
+        const auto classFilter = parseDetectionClassFilter(config.classFilter);
         for (std::size_t start = 0; start < plane; ++start) {
             if (visited[start] || labels[start] == 0) continue;
             const int classId = labels[start];
@@ -2388,7 +2443,7 @@ private:
             const float x1 = sourceX(minX), y1 = sourceY(minY), x2 = sourceX(maxX + 1), y2 = sourceY(maxY + 1);
             if (captureQualification && queue.size() >= static_cast<std::size_t>(minimumPixels)) {
                 captureQualification->observe(average, config.datasetMinConfidence,
-                    classAllowed(config.classFilter, classId), x1, y1, x2, y2);
+                    classFilter.accepts(classId), x1, y1, x2, y2);
             }
             // After the original first-max target set, bounded continuation
             // visits capture-only components without Detection/mask allocation.
@@ -2396,7 +2451,7 @@ private:
                 if (!captureQualification || !captureQualification->observed || captureQualification->qualifies) break;
                 continue;
             }
-            if (static_cast<int>(queue.size()) < minimumPixels || average < config.confidence || !classAllowed(config.classFilter, classId)) continue;
+            if (static_cast<int>(queue.size()) < minimumPixels || average < config.confidence || !classFilter.accepts(classId)) continue;
             if (x2 <= x1 || y2 <= y1) continue;
             Detection detection;
             detection.box = {x1, y1, x2 - x1, y2 - y1};
@@ -2442,12 +2497,19 @@ private:
             const float inputTop = static_cast<float>(detection.box.y) * detection.segmentationScaleY + detection.segmentationPadY;
             const float inputRight = static_cast<float>(detection.box.x + detection.box.w) * detection.segmentationScaleX + detection.segmentationPadX;
             const float inputBottom = static_cast<float>(detection.box.y + detection.box.h) * detection.segmentationScaleY + detection.segmentationPadY;
-            for (std::size_t pixel = 0; pixel < plane; ++pixel) {
-                const int maskX = static_cast<int>(pixel % static_cast<std::size_t>(maskWidth));
-                const int maskY = static_cast<int>(pixel / static_cast<std::size_t>(maskWidth));
-                const float inputX = (static_cast<float>(maskX) + 0.5F) * detection.segmentationInputWidth / maskWidth;
-                const float inputY = (static_cast<float>(maskY) + 0.5F) * detection.segmentationInputHeight / maskHeight;
-                if (inputX < inputLeft || inputX > inputRight || inputY < inputTop || inputY > inputBottom) continue;
+            const auto bounds = [](int maskSide, int inputSide, float low, float high) {
+                const auto center = [&](int index) {
+                    return (static_cast<float>(index) + 0.5F) * inputSide / maskSide;
+                };
+                int first = 0, end = maskSide;
+                while (first < end && center(first) < low) ++first;
+                while (end > first && center(end - 1) > high) --end;
+                return std::pair{first, end};
+            };
+            const auto [left, right] = bounds(maskWidth, detection.segmentationInputWidth, inputLeft, inputRight);
+            const auto [top, bottom] = bounds(maskHeight, detection.segmentationInputHeight, inputTop, inputBottom);
+            for (int y = top; y < bottom; ++y) for (int x = left; x < right; ++x) {
+                const auto pixel = static_cast<std::size_t>(y) * maskWidth + x;
                 double logit = 0.0;
                 for (int channel = 0; channel < channels; ++channel) {
                     logit += static_cast<double>(detection.segmentationCoefficients[static_cast<std::size_t>(channel)])
@@ -2538,19 +2600,28 @@ private:
 };
 
 class IoUTracker {
+    struct Tracked : Track {
+        std::deque<std::tuple<AimTime, double, double>> observations;
+    };
 public:
     std::vector<Track> update(const std::vector<Detection>& input, const AppConfig& config, AimTime now = AimClock::now()) {
         if (now <= m_lastObservation) return snapshot();
         m_lastObservation = now;
-        std::vector<Detection> detections;
-        for (const auto& detection : input) {
+        std::vector<std::size_t> detections;
+        for (std::size_t index = 0; index < input.size(); ++index) {
+            const auto& detection = input[index];
             const auto& b = detection.box;
             if (std::isfinite(detection.confidence) && detection.confidence >= config.confidence
                 && std::isfinite(b.x) && std::isfinite(b.y) && std::isfinite(b.w) && std::isfinite(b.h)
-                && b.w > 0 && b.h > 0) detections.push_back(detection);
+                && b.w > 0 && b.h > 0) detections.push_back(index);
         }
+        const auto detectionAt = [&](int index) -> const Detection& { return input[detections[index]]; };
         std::vector<std::tuple<double, int, int>> candidates;
-        for (const auto& [id, track] : m_tracks) {
+        std::vector<Tracked*> tracks;
+        tracks.reserve(m_tracks.size());
+        for (auto& [id, track] : m_tracks) {
+            const int slot = static_cast<int>(tracks.size());
+            tracks.push_back(&track); // The map's ID order is also the sort tie-break order.
             const double elapsed = std::chrono::duration<double>(now - track.lastUpdate).count();
             if (elapsed * 1000 > legacyDurationMs(config.maxMissed, config.trackRetentionMs)) continue;
             RectF predicted = track.observedBox;
@@ -2559,8 +2630,8 @@ public:
             predicted.y += track.vy * horizon;
             const double diagonal = std::max(1.0, std::hypot(predicted.w, predicted.h));
             for (int index = 0; index < static_cast<int>(detections.size()); ++index) {
-                if (track.detection.classId != detections[index].classId) continue;
-                const auto& box = detections[index].box;
+                if (track.detection.classId != detectionAt(index).classId) continue;
+                const auto& box = detectionAt(index).box;
                 const double sizeRatio = std::max(box.area(), predicted.area()) / std::max(1.0, std::min(box.area(), predicted.area()));
                 if (sizeRatio > 2.5) continue;
                 const double displacement = distanceTo(predicted.cx(), predicted.cy(), box.cx(), box.cy());
@@ -2568,31 +2639,54 @@ public:
                 const double gate = diagonal * 0.6 + std::min(diagonal, config.predictionMaxSpeed * elapsed);
                 if (overlap < config.matchIou && displacement > gate) continue;
                 const double cost = 0.65 * (1.0 - overlap) + displacement / diagonal + 0.1 * (sizeRatio - 1.0);
-                candidates.emplace_back(cost, id, index);
+                candidates.emplace_back(cost, slot, index);
             }
         }
         std::sort(candidates.begin(), candidates.end());
-        std::vector<int> usedTracks, usedDetections;
-        std::vector<bool> ambiguousDetections(detections.size(), false);
-        for (const auto& [cost, id, index] : candidates) {
-            if (std::find(usedTracks.begin(), usedTracks.end(), id) != usedTracks.end() || std::find(usedDetections.begin(), usedDetections.end(), index) != usedDetections.end()) continue;
+        std::vector<bool> usedTracks(tracks.size()), usedDetections(detections.size());
+        std::vector<bool> ambiguousDetections(detections.size());
+        // Small candidate lists can be scanned directly. For dense observations,
+        // each link visits only other pairs sharing this track or detection.
+        struct Links { std::size_t track, detection; };
+        const std::size_t end = candidates.size();
+        std::vector<std::size_t> byTrack, byDetection;
+        std::vector<Links> links;
+        if (end > 32) {
+            byTrack.assign(tracks.size(), end);
+            byDetection.assign(detections.size(), end);
+            links.resize(end);
+            for (std::size_t index = end; index-- > 0;) {
+                const auto [cost, track, detection] = candidates[index];
+                links[index] = {byTrack[track], byDetection[detection]};
+                byTrack[track] = byDetection[detection] = index;
+            }
+        }
+        for (const auto& [cost, slot, index] : candidates) {
+            if (usedTracks[slot] || usedDetections[index]) continue;
             // A near tie is insufficient identity evidence, particularly at a
             // crossing. Keep both identities available instead of transferring one.
             bool ambiguous = false;
-            for (const auto& other : candidates) {
-                const auto [otherCost, otherId, otherIndex] = other;
-                if (std::find(usedTracks.begin(), usedTracks.end(), otherId) != usedTracks.end()
-                    || std::find(usedDetections.begin(), usedDetections.end(), otherIndex) != usedDetections.end()) continue;
-                if (((otherId == id && otherIndex != index) || (otherIndex == index && otherId != id))
+            const auto consider = [&](const auto& other) {
+                const auto [otherCost, otherSlot, otherIndex] = other;
+                if (usedTracks[otherSlot] || usedDetections[otherIndex]) return;
+                if (((otherSlot == slot && otherIndex != index) || (otherIndex == index && otherSlot != slot))
                     && std::abs(otherCost - cost) < 0.08) {
                     ambiguous = true;
                     ambiguousDetections[index] = ambiguousDetections[otherIndex] = true;
                 }
+            };
+            if (links.empty()) {
+                for (const auto& other : candidates) consider(other);
+            } else {
+                for (auto other = byTrack[slot]; other != end; other = links[other].track)
+                    consider(candidates[other]);
+                for (auto other = byDetection[index]; other != end; other = links[other].detection)
+                    consider(candidates[other]);
             }
-            if (ambiguous) { m_tracks[id].identityCertain = false; continue; }
-            auto& track = m_tracks[id];
+            auto& track = *tracks[slot];
+            if (ambiguous) { track.identityCertain = false; continue; }
             const RectF previousBox = track.detection.box;
-            Detection updated = detections[index];
+            Detection updated = detectionAt(index);
             const double elapsed = std::clamp(std::chrono::duration<double>(now - track.lastUpdate).count(), 0.0001, 2.0);
             const bool reacquired = track.missed > 0 || !track.identityCertain;
             const double retained = reacquired ? 0.0 : timeRetention(std::clamp(config.boxSmoothing, 0.0, 0.95), elapsed);
@@ -2600,16 +2694,16 @@ public:
             updated.box.y = previousBox.y * retained + updated.box.y * (1.0 - retained);
             updated.box.w = previousBox.w * retained + updated.box.w * (1.0 - retained);
             updated.box.h = previousBox.h * retained + updated.box.h * (1.0 - retained);
-            const double dx = detections[index].box.cx() - track.observedBox.cx();
-            const double dy = detections[index].box.cy() - track.observedBox.cy();
+            const double dx = detectionAt(index).box.cx() - track.observedBox.cx();
+            const double dy = detectionAt(index).box.cy() - track.observedBox.cy();
             if (reacquired) track.observations.clear();
-            track.observations.emplace_back(now, detections[index].box.cx(), detections[index].box.cy());
+            track.observations.emplace_back(now, detectionAt(index).box.cx(), detectionAt(index).box.cy());
             while (track.observations.size() > 2 && now - std::get<0>(track.observations[1]) >= std::chrono::milliseconds(50))
                 track.observations.pop_front();
             const auto [motionTime, originX, originY] = track.observations.front();
             const double motionDt = std::max(0.0001, std::chrono::duration<double>(now - motionTime).count());
-            const double motionX = detections[index].box.cx() - originX;
-            const double motionY = detections[index].box.cy() - originY;
+            const double motionX = detectionAt(index).box.cx() - originX;
+            const double motionY = detectionAt(index).box.cy() - originY;
             const bool noise = std::hypot(motionX, motionY) <= config.predictionNoiseFloor || std::hypot(dx, dy) < 0.0001;
             const double rawVx = noise ? 0.0 : std::clamp(motionX / motionDt, -config.predictionMaxSpeed, config.predictionMaxSpeed);
             const double rawVy = noise ? 0.0 : std::clamp(motionY / motionDt, -config.predictionMaxSpeed, config.predictionMaxSpeed);
@@ -2624,7 +2718,7 @@ public:
                 track.motionEvidenceSeconds = 0.0;
                 if (reversed) {
                     track.observations.clear();
-                    track.observations.emplace_back(now, detections[index].box.cx(), detections[index].box.cy());
+                    track.observations.emplace_back(now, detectionAt(index).box.cx(), detectionAt(index).box.cy());
                 }
             } else {
                 track.vx = previousVx * motionRetained + rawVx * (1.0 - motionRetained);
@@ -2638,7 +2732,7 @@ public:
             }
             track.motionConfidence = std::clamp(track.motionEvidenceSeconds / 0.05, 0.0, 1.0);
             track.detection = std::move(updated);
-            track.observedBox = detections[index].box;
+            track.observedBox = detectionAt(index).box;
             if (reacquired) track.hasStableAnchor = false;
             updateStableAnchor(track, config, elapsed);
             track.hasObservation = true;
@@ -2646,12 +2740,13 @@ public:
             ++track.age;
             track.missed = 0;
             track.lastUpdate = now;
-            usedTracks.push_back(id);
-            usedDetections.push_back(index);
+            usedTracks[slot] = true;
+            usedDetections[index] = true;
         }
         std::vector<int> expired;
-        for (auto& [id, track] : m_tracks) {
-            if (std::find(usedTracks.begin(), usedTracks.end(), id) == usedTracks.end()) {
+        for (std::size_t slot = 0; slot < tracks.size(); ++slot) {
+            auto& track = *tracks[slot];
+            if (!usedTracks[slot]) {
                 ++track.missed;
                 if (config.predictLost) {
                     const double elapsed = std::clamp(std::chrono::duration<double>(now - track.lastUpdate).count(), 0.0, config.predictionLimitMs / 1000.0);
@@ -2661,23 +2756,23 @@ public:
                 }
             }
             if (track.missed > 0 && std::chrono::duration<double, std::milli>(now - track.lastUpdate).count()
-                > legacyDurationMs(config.maxMissed, config.trackRetentionMs)) expired.push_back(id);
+                > legacyDurationMs(config.maxMissed, config.trackRetentionMs)) expired.push_back(track.id);
         }
         for (int id : expired) m_tracks.erase(id);
         for (int index = 0; index < static_cast<int>(detections.size()); ++index) {
-            if (std::find(usedDetections.begin(), usedDetections.end(), index) != usedDetections.end()) continue;
+            if (usedDetections[index]) continue;
             // An unresolved association must not regain authority by becoming a
             // new, certain identity in the very same observation.
             if (ambiguousDetections[index]) continue;
-            Track track;
+            Tracked track;
             track.id = m_nextId++;
-            track.detection = detections[index];
+            track.detection = detectionAt(index);
             track.observedBox = track.detection.box;
             track.hasObservation = true;
             updateStableAnchor(track, config);
             track.lastUpdate = now;
-            m_tracks.emplace(track.id, track);
-            m_tracks.at(track.id).observations.emplace_back(now, track.observedBox.cx(), track.observedBox.cy());
+            track.observations.emplace_back(now, track.observedBox.cx(), track.observedBox.cy());
+            m_tracks.emplace(track.id, std::move(track));
         }
         return snapshot();
     }
@@ -2685,12 +2780,12 @@ public:
 private:
     std::vector<Track> snapshot() const {
         std::vector<Track> tracks;
-        for (const auto& [id, track] : m_tracks) { (void)id; tracks.push_back(track); }
-        std::sort(tracks.begin(), tracks.end(), [](const Track& left, const Track& right) { return left.id < right.id; });
+        tracks.reserve(m_tracks.size());
+        for (const auto& [id, track] : m_tracks) tracks.push_back(track);
         return tracks;
     }
 
-    std::map<int, Track> m_tracks;
+    std::map<int, Tracked> m_tracks;
     int m_nextId = 1;
     AimTime m_lastObservation{};
 };
@@ -3714,7 +3809,7 @@ bool applyLiveSetting(AppConfig& config, const std::wstring& field, const std::w
     if (field == L"region_y") return integer(config.captureRegion.yOffset, -1000000, 1000000);
     if (field == L"region_width") return integer(config.captureRegion.width, 1, 1000000);
     if (field == L"region_height") return integer(config.captureRegion.height, 1, 1000000);
-    if (field == L"capture_fps") return vaporlock::pipeline::parseFrameRate(value, config.captureFps);
+    if (field == L"capture_fps") return vaporlock::pipeline::parseFrameRate(value, config.captureFps, true);
     if (field == L"inference_fps") return vaporlock::pipeline::parseFrameRate(value, config.inferenceFps);
     if (field == L"frame_skip") return integer(config.frameSkip, 0, 600);
 
@@ -4094,6 +4189,18 @@ void updateFrameReference(AppConfig& config, const Capture& capture,
         config.frameReference = reference;
         return;
     }
+    if (!config.crosshairEnabled && config.aimReference == 1) {
+        matcher.reset();
+        vaporlock::crosshair::Reference reference;
+        reference.resolved = true;
+        reference.x = capture.width() * .5 + config.aimReferenceX;
+        reference.y = capture.height() * .5 + config.aimReferenceY;
+        reference.inside = reference.x >= 0 && reference.y >= 0
+            && reference.x < capture.width() && reference.y < capture.height();
+        reference.status = reference.inside ? "manual" : "outside-capture";
+        config.frameReference = reference;
+        return;
+    }
     int sx=GetSystemMetrics(SM_XVIRTUALSCREEN),sy=GetSystemMetrics(SM_YVIRTUALSCREEN);
     int sw=GetSystemMetrics(SM_CXVIRTUALSCREEN),sh=GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if(config.captureMonitor>0) {
@@ -4105,11 +4212,6 @@ void updateFrameReference(AppConfig& config, const Capture& capture,
     if(config.captureMonitor==0 && !MonitorFromPoint(POINT{static_cast<LONG>(sx+sw*.5),static_cast<LONG>(sy+sh*.5)},MONITOR_DEFAULTTONULL)) {ref.inside=false;ref.status="screen-gap";}
     if(!config.crosshairEnabled) {
         matcher.reset();
-        if(config.aimReference==1) {
-            ref.x=capture.width()*.5+config.aimReferenceX;ref.y=capture.height()*.5+config.aimReferenceY;
-            ref.inside=ref.x>=0&&ref.y>=0&&ref.x<capture.width()&&ref.y<capture.height();
-            ref.status=ref.inside?"manual":"outside-capture";
-        }
     } else if(config.crosshairTemplate.samples.empty()||config.captureMonitor<=0) {
         matcher.reset();ref.status="recalibrate";
     } else {
@@ -4414,9 +4516,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
             }
         }
         else if (argument == L"--capture-fps" || argument == L"--inference-fps") {
-            auto& rate = argument == L"--capture-fps" ? config.captureFps : config.inferenceFps;
-            if (!vaporlock::pipeline::parseFrameRate(next(), rate)) {
-                std::cout << "{\"type\":\"error\",\"message\":\"Capture and inference rates must be positive native integers.\"}" << std::endl;
+            const bool captureRate = argument == L"--capture-fps";
+            auto& rate = captureRate ? config.captureFps : config.inferenceFps;
+            if (!vaporlock::pipeline::parseFrameRate(next(), rate, captureRate)) {
+                std::cout << "{\"type\":\"error\",\"message\":\"Capture rate can be zero (source rate) or a positive integer. Inference rate must be positive.\"}" << std::endl;
                 return 2;
             }
         }
@@ -4847,7 +4950,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
 
     vaporlock::crosshair::Matcher crosshairMatcher;
     vaporlock::crosshair::Reference previousReference;
+    std::optional<std::uint64_t> appliedConfigGeneration;
     DesktopCaptureWorker::Progress captureProgress;
+    vaporlock::privacy::Redactor privacyRedactor;
     while (running) {
         if (telemetry.failed()) return fail("{\"type\":\"error\",\"message\":\"The control center connection was closed.\"}", 1);
         const auto frameStarted = std::chrono::steady_clock::now();
@@ -4869,13 +4974,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if (timingReady && previousLoop >= started + std::chrono::seconds(2))
             pipelineTiming.loopInterval.record(std::chrono::duration<double,std::milli>(now-previousLoop).count());
         previousLoop = now;
-        const auto outputGeneration = liveConfig.read(config);
+        const auto outputGeneration = liveConfig.read(config, appliedConfigGeneration);
         if(trackingGeneration==outputGeneration)config.frameReference=previousReference;
         const bool desktopModelCapture = captureWorker && config.captureMonitor > 0;
-        const bool freshCapturePaced = (!window && cloudCapturePaced) || desktopModelCapture;
+        const bool sourceRateCapture = config.captureFps == vaporlock::pipeline::kSourceCaptureRate;
+        const bool freshCapturePaced = (!window && cloudCapturePaced) || desktopModelCapture || sourceRateCapture;
         auto frameDeadline = freshCapturePaced || config.hasVideoSource()
             ? frameStarted : frameSchedule.begin(frameStarted, config.captureFps);
-        if (!video && !window && cloudCapturePaced && cloudCaptureSchedule.hasFresh()) {
+        if (!video && !window && cloudCapturePaced && !sourceRateCapture && cloudCaptureSchedule.hasFresh()) {
             if (!waitForCaptureRate(cloudCaptureSchedule.next(config.captureFps))) continue;
             if(!liveConfig.current(outputGeneration))continue;
         }
@@ -4942,7 +5048,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if (rateViolation) return fail("{\"type\":\"error\",\"message\":\"Capture violated its fresh-frame rate boundary.\"}", 1);
         if(!captureOk)return fail("{\"type\":\"error\",\"message\":\"Desktop capture failed\"}",1);
         if (capture.freshFrame() && !config.capturePrivacyMasks.empty())
-            vaporlock::privacy::redact(capture.pixels, capture.width(), capture.height(), config.capturePrivacyMasks);
+            privacyRedactor.apply(capture.pixels, capture.width(), capture.height(), config.capturePrivacyMasks);
         if (timingReady && capture.attempted) pipelineTiming.captureAcquire.record(capture.acquireMs);
         const auto sourceIdentity = capture.frameIdentity(outputGeneration);
         const bool sourceChanged = capture.freshFrame() && (trackingSource != sourceIdentity.sourceGeneration
@@ -4995,7 +5101,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
                                                 ? controllerInput.sample(config.controllerSlot, config.controllerBinding, ignoredControllerSlot,
                                                     config.controllerTriggerPress, config.controllerTriggerRelease, config.activationSource)
                                                 : ControllerSnapshot{};
-        const bool manualKeyDown = (GetAsyncKeyState(headlessKeyFromName(config.manualLockKey)) & 0x8000) != 0;
+        const bool manualKeyDown = config.manualTargetLockEnabled && config.manualLockSource != 1
+            && (GetAsyncKeyState(headlessKeyFromName(config.manualLockKey)) & 0x8000) != 0;
         const bool manualControllerDown = controller.connected && controllerBindingDown(controller.gamepad, config.manualLockControllerBinding);
         const bool manualLockDown = config.manualTargetLockEnabled
                                     && (config.manualLockSource == 1 ? manualControllerDown
@@ -5098,28 +5205,33 @@ int runHeadless(int argc, wchar_t* argv[]) {
             if (accepted && config.datasetEnabled && capture.freshFrame())
                 datasetWriter.admit(capture.width(), capture.height(), capture.bgra(), captureIdentity,
                     detectionBatch.capture, true, capture.observedAt(), capture.capturedAtMs());
+            const int pacedInferenceRate = sourceRateCapture ? config.inferenceFps
+                : std::min(config.captureFps, config.inferenceFps);
             if (config.previewEnabled && previewCadence.evaluate(afterCapture, accepted,
-                    std::min(config.captureFps, config.inferenceFps), config.previewFps, 0, true) == InferenceDecision::Run) {
+                    pacedInferenceRate, config.previewFps, 0, true) == InferenceDecision::Run) {
                 previewWorker.publish({capture.width(), capture.height(), capture.bgra(), tracks, selected, config, outputGeneration,
                     captureIdentity, capture.observedAt()});
             }
         }
 
-        const auto outputStatus = output.status();
-        if (!outputStatus.fatalError.empty()) {
-            return fail("{\"type\":\"output-error\",\"message\":\"" + wideToUtf8(jsonEscape(outputStatus.fatalError)) + "\"}", 1);
-        }
-        const bool activationAuthorized = outputStatus.authorized;
-        const bool outputActive = outputStatus.active;
-        const bool compensationActive = outputStatus.compensationActive;
-        const bool targetInsideSnap = outputStatus.insideSnap;
-        const bool eventActionActivationAuthorized = !outputStatus.quickReleaseHeld
-            && (!config.eventActionRequiresActivation || activationAuthorized);
-        const char* outputReason = outputStatus.reason.c_str();
-        const char* eventActionReason = outputStatus.eventReason.c_str();
-
         const auto reportNow = std::chrono::steady_clock::now();
-        if (reportNow - lastReport >= std::chrono::milliseconds(250)) {
+        std::optional<AimOutputStatus> reportStatus;
+        if (reportNow - lastReport >= std::chrono::milliseconds(250))
+            reportStatus.emplace(output.status());
+        const auto fatalOutputError = reportStatus ? reportStatus->fatalError : output.fatalError();
+        if (!fatalOutputError.empty()) {
+            return fail("{\"type\":\"output-error\",\"message\":\"" + wideToUtf8(jsonEscape(fatalOutputError)) + "\"}", 1);
+        }
+        if (reportStatus) {
+            const auto& outputStatus = *reportStatus;
+            const bool activationAuthorized = outputStatus.authorized;
+            const bool outputActive = outputStatus.active;
+            const bool compensationActive = outputStatus.compensationActive;
+            const bool targetInsideSnap = outputStatus.insideSnap;
+            const bool eventActionActivationAuthorized = !outputStatus.quickReleaseHeld
+                && (!config.eventActionRequiresActivation || activationAuthorized);
+            const char* outputReason = outputStatus.reason.c_str();
+            const char* eventActionReason = outputStatus.eventReason.c_str();
             const auto collectionStatus = datasetWriter.status();
             const double uptime = std::max(0.001, std::chrono::duration<double>(reportNow - started).count());
             const bool virtualControllerReady = usingVirtualXbox && outputStatus.controllerReady;
@@ -5280,11 +5392,12 @@ int runHeadless(int argc, wchar_t* argv[]) {
             if (window && capture.freshFrame())
                 waitForCaptureRate(frameSchedule.begin(frameStarted, config.captureFps));
             if (!capture.freshFrame())
-                frameWait.until(AimClock::now()+std::chrono::milliseconds(2),liveConfig.changedEvent(),[&]{return telemetry.failed();});
+                frameWait.until(AimClock::now() + std::chrono::milliseconds(2), liveConfig.changedEvent(),
+                    [&] { return telemetry.failed(); }, window ? window->frameReadyEvent() : nullptr);
             continue;
         }
         if (desktopModelCapture) continue;
-        if (cloudCapturePaced) {
+        if (cloudCapturePaced || sourceRateCapture) {
             // Keep waiting for the next desktop image without spending another
             // rate slot. Back off only when the source returned immediately.
             if(!capture.freshFrame() && afterCapture-captureStarted<std::chrono::milliseconds(1))
@@ -5344,8 +5457,12 @@ public:
             }
             const auto now = AimClock::now();
             if (m_running && now >= m_nextFrame) {
-                m_nextFrame = now + vaporlock::pipeline::FreshFrameSchedule::period(m_config.captureFps);
                 step();
+                if (m_config.captureFps == vaporlock::pipeline::kSourceCaptureRate) {
+                    m_nextFrame = m_capture.freshFrame() ? now : now + std::chrono::milliseconds(1);
+                } else {
+                    m_nextFrame = now + vaporlock::pipeline::FreshFrameSchedule::period(m_config.captureFps);
+                }
                 continue;
             }
             DWORD timeout = INFINITE;
@@ -5438,7 +5555,7 @@ private:
         m_modelPath = edit(L"", IdModelPath, true); m_browseModel = button(L"Browse...", IdBrowseModel); m_unloadModel = button(L"Unload", IdUnloadModel);
         m_confidence = edit(L"0.55", IdConfidence); m_nmsIou = edit(L"0.45", IdNmsIou); m_classFilter = edit(L"", IdClassFilter);
         m_captureSource = combo(IdCaptureSource); SendMessageW(m_captureSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"All displays")); SendMessageW(m_captureSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Primary display"));
-        m_captureFps = edit(L"30", IdCaptureFps); m_inferenceFps = edit(L"30", IdInferenceFps); m_frameSkip = edit(L"0", IdFrameSkip);
+        m_captureFps = edit(L"0", IdCaptureFps); m_inferenceFps = edit(L"30", IdInferenceFps); m_frameSkip = edit(L"0", IdFrameSkip);
         m_trackIou = edit(L"0.30", IdTrackIou); m_smoothing = edit(L"0.35", IdSmoothing); m_maxMissed = edit(L"18", IdMaxMissed); m_predictLost = check(L"Predict tracks between detections", IdPredictLost);
         m_strategy = combo(IdStrategy); for (int i = 0; i < 5; ++i) SendMessageW(m_strategy, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(strategyName(i).c_str()));
         m_acquireRadius = edit(L"420", IdAcquireRadius); m_retainRadius = edit(L"540", IdRetainRadius); m_switching = edit(L"0.18", IdSwitching);
@@ -5517,7 +5634,7 @@ private:
         title(L"Capture", L"Choose the desktop surface and pace the processing loop.");
         settingsPanel(); int y = m_content.top + 100;
         row(L"Desktop surface", L"All displays includes the entire virtual desktop", m_captureSource, y);
-        row(L"Capture FPS", L"How often Vapor Lock reads a desktop frame", m_captureFps, y);
+        row(L"Capture rate", L"Enter 0 to follow the source or type an FPS cap", m_captureFps, y);
         row(L"Inference FPS", L"Maximum model evaluations per second", m_inferenceFps, y);
         row(L"Frame skip", L"Extra captured frames to skip before inference", m_frameSkip, y);
         m_preview = previewSide();
@@ -5694,7 +5811,7 @@ private:
         m_config.iou = number(m_nmsIou, m_config.iou, 0.01, 1.0);
         m_config.classFilter = value(m_classFilter);
         m_config.captureMonitor = SendMessageW(m_captureSource, CB_GETCURSEL, 0, 0) == 1 ? 1 : 0;
-        vaporlock::pipeline::parseFrameRate(value(m_captureFps), m_config.captureFps);
+        vaporlock::pipeline::parseFrameRate(value(m_captureFps), m_config.captureFps, true);
         vaporlock::pipeline::parseFrameRate(value(m_inferenceFps), m_config.inferenceFps);
         m_config.frameSkip = integer(m_frameSkip, m_config.frameSkip, 0, 60);
         m_config.matchIou = number(m_trackIou, m_config.matchIou, 0.01, 1.0);
@@ -5757,7 +5874,8 @@ private:
     void step() {
         const auto started = std::chrono::steady_clock::now();
         if (!m_capture.capture(m_config)) { appendLog(L"Desktop capture failed"); return; }
-        if (!m_capture.hasCommittedFrame()) return;
+        if (!m_capture.hasCommittedFrame() || (!m_capture.freshFrame()
+            && m_config.captureFps == vaporlock::pipeline::kSourceCaptureRate)) return;
         updateFrameReference(m_config,m_capture,m_crosshairMatcher,m_outputGeneration);
         m_output.observeReference(m_config.frameReference,m_capture.frameIdentity(m_outputGeneration),m_outputGeneration);
         const auto identity = m_capture.frameIdentity(m_outputGeneration);
@@ -5851,11 +5969,11 @@ private:
         }
         const double captureRate = jsonNumber(capture, L"fps", loaded.captureFps);
         const double inferenceRate = jsonNumber(performance, L"inferenceFps", loaded.inferenceFps);
-        const auto validFrameRate = [](double fps) {
-            return fps >= 1 && fps <= vaporlock::pipeline::kMaximumFrameRate && std::trunc(fps) == fps;
+        const auto validFrameRate = [](double fps, int minimum) {
+            return fps >= minimum && fps <= vaporlock::pipeline::kMaximumFrameRate && std::trunc(fps) == fps;
         };
-        if (!validFrameRate(captureRate) || !validFrameRate(inferenceRate == 0 ? 1 : inferenceRate)) {
-            MessageBoxW(m_hwnd, L"Capture and inference rates must be positive native integers.", L"Profile error", MB_ICONWARNING);
+        if (!validFrameRate(captureRate, 0) || !validFrameRate(inferenceRate == 0 ? 1 : inferenceRate, 1)) {
+            MessageBoxW(m_hwnd, L"Capture rate can be zero (source rate) or a positive integer. Inference rate must be positive.", L"Profile error", MB_ICONWARNING);
             return;
         }
         loaded.captureFps = static_cast<int>(captureRate);

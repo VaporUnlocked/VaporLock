@@ -43,7 +43,7 @@ def _prepare_owned_rgb(image):
         sdk.letterbox=original
 
 
-def predict_bgrx(runtime,width,height,pixels,**settings):
+def predict_bgrx(runtime,width,height,pixels,*,pipe_result=False,**settings):
     """Transport-owned image construction; no IPC flag can enable fast mode."""
     from cloud_contract import CloudInputError,MAX_FRAME_PIXELS
     from PIL import Image
@@ -53,7 +53,7 @@ def predict_bgrx(runtime,width,height,pixels,**settings):
         raise CloudInputError('Invalid .cloud live pixel buffer.')
     from cloud_runtime import owns_frame_path,uses_base_preprocessing
     if owns_frame_path(runtime):
-        return runtime.predict_bgrx(width,height,pixels,**settings)
+        return runtime.predict_bgrx(width,height,pixels,pipe_result=pipe_result,**settings)
     image=Image.frombytes('RGB',(width,height),bytes(pixels),'raw','BGRX')
     if not uses_base_preprocessing():
         return runtime.predict(image,**settings)

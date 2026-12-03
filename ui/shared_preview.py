@@ -47,21 +47,25 @@ class SharedPreview:
             self.close()
             raise
 
-    def read(self, slot, frame_id, width, height):
+    def copy_to(self, slot, frame_id, width, height, destination):
+        size = width * height * 4
         if (not self.address or type(slot) is not int or not 0 <= slot < self.SLOTS
-                or not 0 < width * height <= self.MAX_PIXELS):
-            return None
+                or width <= 0 or height <= 0 or width * height > self.MAX_PIXELS
+                or destination.nbytes != size or destination.readonly or not destination.c_contiguous):
+            return False
+        target = ctypes.c_ubyte.from_buffer(destination)
         status = self.api.WaitForSingleObject(self.lock, 0)
         if status not in (0, 0x80):
-            return None
+            return False
         try:
             if status == 0x80:  # A writer exited while holding this buffer.
-                return None
+                return False
             address = self.address + slot * self.SLOT_BYTES
             header = self.HEADER.unpack(ctypes.string_at(address, self.HEADER.size))
             if header != (frame_id, width, height):
-                return None
-            return ctypes.string_at(address + self.HEADER.size, width * height * 4)
+                return False
+            ctypes.memmove(ctypes.addressof(target), address + self.HEADER.size, size)
+            return True
         finally:
             self.api.ReleaseMutex(self.lock)
 

@@ -28,7 +28,7 @@ from torch.nn import functional as F
 
 from .data import Project
 from .config import ARCHITECTURE
-from .geometry import (is_simple_polygon, letterbox, resample_polygon, transform_box,
+from .geometry import (is_simple_polygon, letterbox, letterbox_metadata, resample_polygon, transform_box,
                        transform_points, validate_annotation)
 from .model import CloudNet, ModelConfig, decode_boxes
 from .training_controls import (learning_rate_for_update as _learning_rate_for_update,
@@ -295,7 +295,7 @@ class _DetectionDataset:
             with Image.open(path) as opened:
                 if opened.size != (record["width"], record["height"]):
                     raise ValueError(f"Image dimensions changed for {record['id']}; re-import it.")
-                _, meta = letterbox(opened.convert("RGB"), config.input_size)
+                meta = letterbox_metadata(opened.convert("RGB"), config.input_size)
             boxes = np.asarray([transform_box(ann["box"], meta)
                                 for ann in record["annotations"]], dtype=np.float32).reshape(-1, 4)
             boxes /= config.input_size

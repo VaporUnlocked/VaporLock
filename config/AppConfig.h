@@ -30,7 +30,7 @@ struct AppConfig {
     QStringList classFilter;
 
     QString captureSource = "desktop";
-    int captureFps = 30;
+    int captureFps = 0;
 
     int maxLostFrames = 18;
     double smoothing = 0.35;

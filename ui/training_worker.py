@@ -534,12 +534,9 @@ def dataset_descriptor(data: Path) -> dict:
     return value
 
 
-def dataset_value(data: Path, name: str):
-    return dataset_descriptor(data).get(name, "")
-
-
-def configured_dataset_root(data: Path) -> Path:
-    root_value = dataset_value(data, "path") or "."
+def configured_dataset_root(data: Path, descriptor: dict | None = None) -> Path:
+    descriptor = dataset_descriptor(data) if descriptor is None else descriptor
+    root_value = descriptor.get("path") or "."
     if not isinstance(root_value, str):
         raise ValueError("The dataset path must be text.")
     return (data.parent / root_value).resolve()
@@ -554,7 +551,7 @@ def write_runtime_dataset_descriptor(source: Path, destination: Path) -> None:
     to the private training process.
     """
     descriptor = dataset_descriptor(source)
-    descriptor["path"] = configured_dataset_root(source).as_posix()
+    descriptor["path"] = configured_dataset_root(source, descriptor).as_posix()
     destination.write_text(yaml.safe_dump(descriptor, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n")
 
 
@@ -582,9 +579,10 @@ def relocate_legacy_weights(root: Path) -> int:
     return moved
 
 
-def dataset_images(data: Path, split: str) -> list[Path]:
-    root = configured_dataset_root(data)
-    split_value = dataset_value(data, split)
+def dataset_images(data: Path, split: str, descriptor: dict | None = None) -> list[Path]:
+    descriptor = dataset_descriptor(data) if descriptor is None else descriptor
+    root = configured_dataset_root(data, descriptor)
+    split_value = descriptor.get(split)
     if not split_value:
         raise ValueError(f"The dataset configuration does not define {split}:.")
     values = split_value if isinstance(split_value, list) else [split_value]
@@ -610,8 +608,9 @@ def dataset_images(data: Path, split: str) -> list[Path]:
     return sorted(images)
 
 
-def dataset_class_count(data: Path) -> int:
-    names = dataset_value(data, "names")
+def dataset_class_count(data: Path, descriptor: dict | None = None) -> int:
+    descriptor = dataset_descriptor(data) if descriptor is None else descriptor
+    names = descriptor.get("names")
     if isinstance(names, dict):
         try:
             keys = sorted(int(key) for key in names)
@@ -673,16 +672,16 @@ def run_preflight(args: argparse.Namespace) -> dict[str, object]:
     data = Path(args.data).resolve()
     if not data.is_file() or data.name.lower() != "data.yaml":
         raise ValueError("Choose a prepared dataset build containing data.yaml.")
-    train_images = dataset_images(data, "train")
-    validation_images = dataset_images(data, "val")
-    root = configured_dataset_root(data)
+    descriptor = dataset_descriptor(data)
+    train_images = dataset_images(data, "train", descriptor)
+    validation_images = dataset_images(data, "val", descriptor)
     if not train_images:
         raise ValueError("The prepared dataset has no training images.")
     if not validation_images:
         raise ValueError("The prepared dataset has no validation images.")
     if set(train_images) & set(validation_images):
         raise ValueError("Training and validation splits overlap. Export separate splits before training.")
-    class_count = dataset_class_count(data)
+    class_count = dataset_class_count(data, descriptor)
     warnings: list[str] = []
     problems: list[str] = []
     labeled = 0

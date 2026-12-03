@@ -1,305 +1,260 @@
-"""Palette and native Qt styling for the monitoring workspace."""
+"""Qt styles for the Glass Control Desk specified by the HTML brief."""
+
+from pathlib import Path
+import sys
 
 from vlui_native_typography import scaled_native_stylesheet
 
 
-MONITORING_CANVAS = "#171a1d"
-MONITORING_PALETTE = {
-    "steel": "#c4bfb2",
-    "cobalt": "#d99a50",
-    "ice": "#fff8e9",
-    "baby": "#f6bb68",
-    "ultraviolet": "#92d7a7",
-    "carbon": "#23272b",
-    "pink": "#ff9f91",
-    "highlight": "#ffd08a",
-    "border": "#565b60",
-    "button_text": "#2c1e11",
-}
-
-
-def _rgb(color: str) -> tuple[int, int, int]:
-    return tuple(int(color[index:index + 2], 16) for index in (1, 3, 5))
-
-
-def _mix(surface: str, tint: str, weight: float) -> str:
-    channels = (round(a + (b - a) * weight) for a, b in zip(_rgb(surface), _rgb(tint)))
-    return "#" + "".join(f"{channel:02x}" for channel in channels)
-
-
-def _opacity(color: str, percent: int) -> str:
-    if percent >= 100:
-        return color
-    red, green, blue = _rgb(color)
-    return f"rgba({red}, {green}, {blue}, {round(255 * percent / 100)})"
-
-
-def monitoring_stylesheet(appearance, palette: dict[str, str], scale: str) -> str:
-    """Restyle shared controls without replacing themes, palettes, or widgets."""
-    from interface_themes import theme_for
-
-    theme = theme_for(appearance.layout)
-    panel = palette["carbon"]
-    opacities = appearance.opacities
-
-    def color(role: str) -> str:
-        return _opacity(palette[role], 100 if theme.high_contrast else opacities.get(role, 100))
-
-    text = color("ice")
-    muted = color("steel")
-    accent = color("baby")
-    running = color("ultraviolet")
-    danger = color("pink")
-    attention = color("highlight")
-    outline = color("border")
-    button_text = color("button_text")
-    panel_opacity = 100 if theme.high_contrast else opacities.get("carbon", 100)
-    chrome = _opacity(_mix(panel, palette["ice"], .05), panel_opacity)
-    card = _opacity(panel, panel_opacity)
-    raised = _opacity(_mix(panel, palette["ice"], .07), panel_opacity)
-    active = _opacity(_mix(panel, palette["baby"], .15), panel_opacity)
-    hover = _opacity(_mix(panel, palette["baby"], .09), panel_opacity)
-    background = MONITORING_CANVAS if appearance.layout == "monitoring" else theme.canvas
-    field = _opacity(_mix(panel, background, .42), panel_opacity)
-    border_width = 2 if theme.high_contrast else 1
-    border = f"{border_width}px solid {outline}"
-
+def monitoring_stylesheet(_appearance, _palette: dict[str, str], scale: str) -> str:
+    assets = Path(sys._MEIPASS) / "assets" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1] / "assets"
+    if (Path(__file__).resolve().parents[2] / "information/alpha-manifest.json").is_file():
+        assets = Path(__file__).resolve().parents[2] / "assets"
+    switch_on = (assets / "switch-on.svg").as_posix()
+    switch_off = (assets / "switch-off.svg").as_posix()
     return scaled_native_stylesheet(f"""
-QWidget#root, QMainWindow {{
-    color:{text};
-    background:{background};
-}}
-QFrame#commandBar, QFrame#monitoringToolbar, QWidget#monitoringToolbar {{
-    background:{chrome};
+QWidget {{ color:#e7eef6; font-size:13px; }}
+QMainWindow {{ background:#070c13; }}
+QWidget#root {{ border:1px solid rgba(151,174,198,59); border-radius:18px; }}
+QFrame#commandBar {{
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #0d1826,stop:1 #0a121e);
     border:0;
-    border-bottom:{border};
+    border-bottom:1px solid rgba(151,174,198,36);
 }}
-QFrame#monitoringNavigation, QWidget#monitoringNavigation {{
-    background:{card};
+QFrame#monitoringNavigation {{
+    background:rgba(8,15,25,170);
     border:0;
-    border-bottom:{border};
+    border-right:1px solid rgba(151,174,198,36);
 }}
-QFrame#monitoringFooter, QWidget#monitoringFooter, QFrame#telemetryStrip {{
-    background:{chrome};
+QFrame#monitoringNavigation[navigationRail="false"] {{
+    border-right:0;
+    border-bottom:1px solid rgba(151,174,198,36);
+}}
+QFrame#missionTaskPanel, QFrame#missionTaskColumn {{ background:transparent; border:0; }}
+QScrollArea#deskAdvancedScroll, QWidget#deskAdvancedList,
+QScrollArea#deskAdvancedScroll QWidget#qt_scrollarea_viewport {{
+    background:#0b141f; border:0;
+}}
+QFrame#monitoringFooter, QFrame#telemetryStrip {{
+    background:#070e17;
     border:0;
-    border-top:{border};
 }}
-QLabel#monitoringBrand, QLabel#brandWordmark {{
-    color:{text};
-    font-size:13pt;
+QFrame#monitoringFooter {{ border-top:1px solid rgba(151,174,198,36); }}
+QLabel#deskBrandmark {{
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(97,223,181,34),stop:1 rgba(97,223,181,9));
+    color:#61dfb5;
+    border:1px solid rgba(97,223,181,85);
+    border-radius:12px;
+    font-size:21px;
+    font-weight:800;
+}}
+QLabel#monitoringBrand {{ font-size:15px; font-weight:750; color:#e7eef6; }}
+QLabel#deskBrandSubtitle, QLabel#deskTopLabel, QLabel#deskNavLabel, QLabel#deskEyebrow {{
+    color:#8397ac;
+    font-size:9px;
     font-weight:700;
+    letter-spacing:1px;
 }}
-QLabel#monitoringHeading, QLabel#headerPage {{
-    color:{text};
-    font-size:11pt;
+QLabel#deskBrandSubtitle, QLabel#deskTopLabel {{ color:#687b91; }}
+QFrame#deskTopField {{
+    background:#0b1521;
+    border:1px solid rgba(151,174,198,36);
+    border-radius:9px;
+}}
+QFrame#deskTopField QComboBox {{
+    background:transparent;
+    border:1px solid transparent;
+    min-height:18px;
+    font-size:11px;
     font-weight:650;
+    padding:2px 19px 2px 3px;
 }}
-QLabel#headerKicker, QLabel#headerProfile {{
-    color:{muted};
-    font-size:9pt;
+QFrame#deskTopField QComboBox:focus {{ border:1px solid #61dfb5; }}
+QFrame#deskTopField QComboBox#modelQuickSwitch {{ font-family:Consolas; font-size:10px; }}
+QLabel#deskPill, QLabel#deskTag {{
+    background:#0b1521;
+    color:#a9bacb;
+    border:1px solid rgba(151,174,198,36);
+    border-radius:7px;
+    padding:5px 7px;
+    font-family:Consolas;
+    font-size:10px;
+}}
+QLabel#deskTag {{ font-size:9px; padding:4px 7px; border-radius:6px; }}
+QLabel#deskTag[tone="mint"], QLabel#deskPill[tone="mint"] {{
+    background:rgba(97,223,181,16); color:#a5f2d8; border-color:rgba(97,223,181,68);
+}}
+QLabel#deskTag[tone="amber"], QLabel#deskPill[tone="amber"] {{
+    background:rgba(234,187,119,16); color:#f0d0a1; border-color:rgba(234,187,119,68);
+}}
+QLabel#deskTag[tone="cyan"], QLabel#deskPill[tone="cyan"] {{
+    background:rgba(115,201,239,16); color:#a9dff6; border-color:rgba(115,201,239,68);
+}}
+QPushButton#monitoringTab {{
+    background:transparent;
+    color:#aab8c8;
+    border:1px solid transparent;
+    border-radius:9px;
+    text-align:left;
+    padding:9px 11px;
+    min-height:20px;
+    font-size:11px;
     font-weight:500;
 }}
-QPushButton#monitoringTab, QToolButton#monitoringTab {{
-    background:transparent;
-    color:{muted};
-    border:1px solid transparent;
-    border-radius:4px;
-    min-height:25px;
-    padding:3px 10px;
-    font-size:10pt;
-    font-weight:600;
+QPushButton#monitoringTab:hover {{ background:rgba(255,255,255,8); color:#edf5fb; }}
+QPushButton#monitoringTab:checked {{
+    background:rgba(97,223,181,22);
+    border-color:rgba(97,223,181,43);
+    color:#b5f4df;
 }}
-QPushButton#monitoringTab:hover, QToolButton#monitoringTab:hover {{
-    background:{hover};
-    color:{text};
-}}
-QPushButton#monitoringTab:checked, QToolButton#monitoringTab:checked {{
-    background:{active};
-    color:{accent};
-    border-color:{accent};
-    font-weight:700;
-}}
-QPushButton#monitoringTab:focus, QToolButton#monitoringTab:focus {{
-    border-color:{accent};
-}}
-QPushButton#monitoringMore, QToolButton#monitoringMore {{
-    background:{raised};
-    color:{text};
-    border:{border};
-    border-radius:4px;
+QPushButton#monitoringTab:focus {{ border-color:#61dfb5; }}
+QToolButton#deskAdvanced, QPushButton#monitoringMore, QToolButton#monitoringMore {{
+    text-align:left;
+    background:#0c1622;
+    color:#9eafc1;
+    border:1px solid rgba(151,174,198,36);
+    border-radius:9px;
     min-width:0;
     max-width:16777215px;
-    min-height:24px;
-    padding:3px 11px;
-    font-size:10pt;
-    font-weight:650;
+    padding:8px 10px;
+    font-size:10px;
+    font-weight:700;
 }}
-QPushButton#monitoringMore:hover, QToolButton#monitoringMore:hover,
-QPushButton#monitoringMore:focus, QToolButton#monitoringMore:focus {{
-    background:{hover};
-    border-color:{accent};
+QToolButton#deskAdvanced:hover, QToolButton#monitoringMore:hover {{ border-color:rgba(97,223,181,68); color:#d9e6f2; }}
+QFrame#deskSidebarStatus {{ border:0; border-top:1px solid rgba(151,174,198,36); }}
+QLabel#deskSideLabel, QLabel#deskFootnote {{ color:#91a2b6; font-size:9px; }}
+QLabel#deskSideValue {{ color:#b4c5d5; font-size:9px; font-weight:650; }}
+QLabel#hudLabel {{ color:#718399; font-size:9px; }}
+QLabel#hudValue, QLabel#missionFooterState {{ color:#a0b2c4; font-size:9px; }}
+QFrame#monitoringPreview, QFrame#monitoringReadiness, QFrame#controlDeskCard,
+QFrame#monitoringPipeline, QFrame#monitoringActivity, QFrame#missionTaskCard,
+QFrame#monitoringMetric, QFrame#metricCard, QFrame#settingsTabs {{
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(20,34,53,204),stop:1 rgba(13,24,38,232));
+    border:1px solid rgba(151,174,198,36);
+    border-radius:13px;
 }}
-QPushButton#monitoringMore[hiddenPageActive="true"],
-QToolButton#monitoringMore[hiddenPageActive="true"] {{
-    background:{active};
-    color:{accent};
-    border-color:{accent};
-}}
-QPushButton#monitoringMore:disabled, QToolButton#monitoringMore:disabled {{
-    background:{card};
-    color:{muted};
-    border-color:{outline};
-}}
-QComboBox#languageChoice {{
-    background:{raised};
-    color:{text};
-    border:{border};
-    border-radius:4px;
-    min-height:24px;
-    padding:3px 10px;
-    font-size:10pt;
-    font-weight:650;
-}}
-QComboBox#languageChoice:hover, QComboBox#languageChoice:focus {{
-    background:{hover};
-    border-color:{accent};
-}}
-QMenu#monitoringPageMenu {{
-    background:{panel};
-    color:{text};
-    border:{border};
-    padding:4px;
-}}
-QMenu#monitoringPageMenu::item {{
-    padding:6px 14px 6px 25px;
-}}
-QMenu#monitoringPageMenu::item:selected {{
-    background:{accent};
-    color:{button_text};
-}}
-QFrame#monitoringPreview, QFrame#monitoringMetrics, QFrame#monitoringActivity,
-QFrame#monitoringReadiness, QFrame#monitoringPipeline, QFrame#missionTaskCard {{
-    background:{card};
-    border:{border};
-    border-radius:6px;
-}}
-QFrame#monitoringMetric, QFrame#metricCard {{
-    background:{raised};
-    border:{border};
-    border-radius:5px;
-}}
-QFrame#monitoringMetrics QFrame#monitoringMetric:hover,
-QFrame#monitoringMetrics QFrame#metricCard:hover {{
-    background:{raised};
-    border-color:{outline};
-}}
-QFrame#missionTaskCard QFrame#settingsCard {{
+QFrame#settingsTabs QFrame#settingsCard, QFrame#missionTaskCard QFrame#settingsCard {{
     background:transparent;
     border:0;
-    border-bottom:1px solid {outline};
+    border-bottom:1px solid rgba(255,255,255,10);
     border-radius:0;
 }}
-QLabel#missionCardTitle {{
-    color:{text};
-    font-size:11pt;
-    font-weight:650;
-    background:transparent;
+QLabel#missionCardTitle, QLabel#deskCardTitle {{ color:#e7eef6; font-size:12px; font-weight:750; }}
+QLabel#deskMetricValue, QLabel#monitoringValue, QLabel#metricValue {{
+    color:#e7eef6; font-size:22px; font-weight:750;
+}}
+QLabel#deskMetricHint {{ color:#687b91; font-size:9px; }}
+QLabel#deskCheckTitle {{ color:#e7eef6; font-size:11px; font-weight:650; }}
+QLabel#detail, QLabel#fieldDescription, QLabel#deskCardSubtitle, QLabel#deskFieldHint {{
+    color:#91a2b6;
+    font-size:10px;
+}}
+QLabel#fieldTitle, QLabel#deskFieldLabel {{ color:#b2c1d0; font-size:10px; font-weight:500; }}
+QLabel#deskStatusValue {{ color:#e7eef6; font-size:14px; font-weight:750; }}
+QListView#deskModelList {{
+    background:#0e1824; border:1px solid #243447; border-radius:8px; outline:0;
+}}
+QListView#deskModelList::item {{ min-height:24px; padding:6px 9px; border-bottom:1px solid #1e2b3a; }}
+QListView#deskModelList::item:selected {{ background:#14282f; color:#b5f4df; }}
+QFrame#deskProfileItem {{ background:#101b29; border:1px solid #243447; border-radius:9px; }}
+QFrame#deskProfileItem[selected="true"] {{ background:#12262d; border-color:#325349; }}
+QFrame#deskCheckRow {{
     border:0;
+    border-bottom:1px solid rgba(255,255,255,10);
 }}
-QLabel#monitoringValue, QLabel#metricValue {{
-    color:{text};
-    font-size:17pt;
-    font-weight:700;
+QLabel#deskCheckStatus {{
+    background:rgba(97,223,181,20); color:#61dfb5; border-radius:7px; font-size:11px;
 }}
-QLabel#monitoringTimingValue {{
-    color:{text};
-    font-size:10pt;
+QLabel#deskCheckStatus[tone="amber"] {{ background:rgba(234,187,119,18); color:#eabb77; }}
+QFrame#pageHeading {{ background:transparent; border:0; }}
+QLabel#pageTitle {{ color:#e7eef6; font-size:19px; font-weight:750; }}
+QLabel#pageSubtitle, QLabel#policyWorkspaceSubtitle {{ color:#91a2b6; font-size:11px; }}
+QFrame#deskPreviewScreen {{
+    background:qradialgradient(cx:.48,cy:.42,radius:.72,stop:0 #26384c,stop:1 #0b1420);
+    border:1px solid #2a4057;
+    border-radius:10px;
+}}
+QLabel#previewSurface, QLabel#policyPreviewSurface {{
+    background:transparent; border:0; color:#91a2b6;
+}}
+QFrame#policyPreviewFooter {{ background:transparent; border:0; }}
+QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{
+    background:#09131f;
+    color:#dce7f1;
+    border:1px solid #31445a;
+    border-radius:8px;
+    font-size:11px;
+    min-height:18px;
+    padding:6px 8px;
+    selection-background-color:#61dfb5;
+    selection-color:#070c13;
+}}
+QComboBox, QSpinBox, QDoubleSpinBox {{ padding-right:22px; }}
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+    border:1px solid #61dfb5;
+}}
+QPushButton, QToolButton {{
+    color:#d9e5f0;
+    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #17263a,stop:1 #101b2a);
+    border:1px solid rgba(151,174,198,59);
+    border-radius:8px;
+    padding:6px 10px;
+    min-height:17px;
+    font-size:11px;
     font-weight:650;
 }}
-QLabel#metricCaption, QLabel#signalCaption, QLabel#hudLabel {{
-    color:{muted};
-    font-size:9pt;
-    font-weight:500;
-    letter-spacing:0;
+QPushButton:hover, QToolButton:hover {{ background:#172b3b; border-color:rgba(97,223,181,102); }}
+QPushButton:focus, QToolButton:focus {{ border-color:#61dfb5; }}
+QPushButton#primaryButton, QPushButton[missionPrimary="true"] {{
+    background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(97,223,181,44),stop:1 rgba(97,223,181,21));
+    color:#aff4dd; border:1px solid rgba(97,223,181,102);
 }}
-QLabel#hudValue, QLabel#missionFooterState {{
-    color:{text};
-    font-size:9pt;
-    font-weight:650;
+QPushButton#primaryButton:hover {{ background:#17383b; }}
+QPushButton#dangerButton {{
+    background:rgba(241,138,149,21); color:#ffb6bc; border:1px solid rgba(241,138,149,85);
 }}
-QLabel#pageTitle {{
-    color:{text};
-    font-size:21pt;
-    font-weight:700;
+QPushButton#dangerButton:hover {{ background:#382831; }}
+QPushButton:disabled, QToolButton:disabled, QPushButton#primaryButton:disabled {{
+    background:#0b1521; border-color:rgba(151,174,198,36); color:#687b91;
 }}
-QFrame#monitoringPreview QLabel#previewSurface,
-QFrame#monitoringPreview QLabel#policyPreviewSurface {{
-    background:{background};
-    color:{muted};
-    border:0;
-    border-radius:4px;
+QPushButton#deskDevice, QPushButton#deskSegment {{
+    text-align:left; background:#0e1a28; border:1px solid #233548; padding:8px 10px;
 }}
-QFrame#commandBar QComboBox, QFrame#monitoringToolbar QComboBox,
-QWidget#monitoringToolbar QComboBox {{
-    background:{field};
-    border:{border};
-    min-height:25px;
+QPushButton#deskDevice {{ min-height:27px; }}
+QPushButton#deskSegment {{ text-align:center; }}
+QPushButton#deskDevice:checked, QPushButton#deskSegment:checked {{
+    background:#14282f; border-color:#326457; color:#b5f4df;
 }}
-QFrame#commandBar QPushButton#primaryButton,
-QFrame#monitoringToolbar QPushButton#primaryButton,
-QWidget#monitoringToolbar QPushButton#primaryButton {{
-    background:{accent};
-    color:{button_text};
-    border:{border_width}px solid {accent};
-    border-radius:4px;
+QFrame#deskNumericTile {{ background:rgba(7,15,23,87); border:1px solid rgba(151,174,198,29); border-radius:8px; }}
+QFrame#deskNumericTile QDoubleSpinBox {{ padding-top:2px; padding-bottom:2px; min-height:17px; }}
+QToolButton#deskCommandMenu {{ min-width:17px; padding:4px 7px; }}
+QToolButton#deskCommandMenu::menu-indicator {{ image:none; width:0; height:0; }}
+QToolButton#guideBulb {{ min-width:0; min-height:0; padding:0; background:transparent; border:1px solid transparent; }}
+QToolButton#guideBulb:hover, QToolButton#guideBulb:focus {{ background:#172b3b; border-color:#3a615d; }}
+QPushButton#deskSelectButton {{ text-align:left; background:#09131f; border-color:#31445a; }}
+QPushButton#deskLink {{ color:#9eb4c9; background:transparent; border:1px solid transparent; padding:4px 6px; font-size:10px; }}
+QPushButton#deskLink:hover, QPushButton#deskLink:focus {{ color:#61dfb5; border-color:rgba(151,174,198,36); }}
+QCheckBox {{ font-size:10px; spacing:8px; }}
+QCheckBox[missionSwitch="true"]::indicator {{
+    width:31px; height:17px; border:0; background:transparent; image:url("{switch_off}");
 }}
-QFrame#commandBar QPushButton#primaryButton:hover,
-QFrame#monitoringToolbar QPushButton#primaryButton:hover,
-QWidget#monitoringToolbar QPushButton#primaryButton:hover {{
-    background:{_mix(palette["baby"], palette["ice"], .16)};
+QCheckBox[missionSwitch="true"]::indicator:checked {{ background:transparent; image:url("{switch_on}"); }}
+QSlider::groove:horizontal {{ height:5px; background:#31445a; border-radius:2px; }}
+QSlider::sub-page:horizontal, QSlider[barAccent]::sub-page:horizontal {{ background:#61dfb5; }}
+QSlider::handle:horizontal, QSlider[barAccent]::handle:horizontal {{
+    background:#61dfb5; width:10px; border-radius:5px; margin:-3px 0; border:0;
 }}
-QFrame#commandBar QPushButton#primaryButton:disabled,
-QFrame#monitoringToolbar QPushButton#primaryButton:disabled,
-QWidget#monitoringToolbar QPushButton#primaryButton:disabled {{
-    background:{card};
-    color:{muted};
-    border-color:{outline};
-}}
-QFrame#commandBar QPushButton#dangerButton,
-QFrame#monitoringToolbar QPushButton#dangerButton,
-QWidget#monitoringToolbar QPushButton#dangerButton {{
-    background:{card};
-    color:{danger};
-    border:{border_width}px solid {danger};
-    border-radius:4px;
-}}
-QFrame#commandBar QPushButton#dangerButton:hover,
-QFrame#monitoringToolbar QPushButton#dangerButton:hover,
-QWidget#monitoringToolbar QPushButton#dangerButton:hover {{
-    background:{_mix(panel, palette["pink"], .14)};
-}}
-QLabel#statusPill {{
-    background:{raised};
-    color:{muted};
-    border:{border};
-    border-radius:4px;
-    font-size:9pt;
-    font-weight:650;
-    padding:4px 8px;
-}}
-QLabel#statusPill[state="running"] {{
-    background:{_mix(panel, palette["ultraviolet"], .12)};
-    border-color:{running};
-    color:{running};
-}}
-QLabel#statusPill[state="stopping"] {{
-    background:{_mix(panel, palette["highlight"], .12)};
-    border-color:{attention};
-    color:{attention};
-}}
-QLabel#statusPill[state="error"] {{
-    background:{_mix(panel, palette["pink"], .12)};
-    border-color:{danger};
-    color:{danger};
-}}
+QFrame#secondaryTabRail {{ background:#0c1521; border:0; border-bottom:1px solid rgba(151,174,198,36); }}
+QPushButton#secondaryTabButton:checked {{ color:#b5f4df; background:#142636; border-bottom:2px solid #61dfb5; }}
+QFrame#settingAccent {{ background:transparent; min-width:0; max-width:0; }}
+QFrame#sectionRule, QFrame#sectionDot {{ background-color:#223245; border:0; }}
+QScrollBar:vertical {{ border:0; width:9px; background:#0b1420; margin:0; }}
+QScrollBar::handle:vertical {{ border:0; border-radius:4px; background:#31445a; min-height:22px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; }}
+QLabel#sectionLabel {{ color:#b2c1d0; font-size:11px; letter-spacing:0; }}
+QLabel#statusPill {{ background:#0b1521; color:#91a2b6; border:1px solid rgba(151,174,198,36); border-radius:7px; padding:5px 7px; font-size:10px; }}
+QLabel#statusPill[state="running"] {{ background:#182e35; border-color:#61dfb5; color:#a5f2d8; }}
+QLabel#statusPill[state="error"] {{ border-color:#f18a95; color:#ffb6bc; }}
+QLabel#statusPill[state="stopping"] {{ border-color:#eabb77; color:#f0d0a1; }}
 """, scale)

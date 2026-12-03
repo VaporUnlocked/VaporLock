@@ -440,7 +440,7 @@
         <div class="category-header"><h2>Inputs &amp; output</h2><span class="category-label">ACTIVATION &amp; ROUTING</span></div>
         <article class="topic" id="controller-activation">
           <h3>The controller button does not activate movement</h3>
-          <p>In <strong>Movement → Control → Activation</strong>, set <code>activation_source</code> to <code>controller</code> or <code>either</code>. Choose the button in <code>controller_binding</code> and check <code>controller_slot</code>.</p>
+          <p>In <strong>Aim &amp; Output → Aim input</strong>, set <code>activation_source</code> to <code>controller</code> or <code>either</code>. Choose the button in <code>controller_binding</code> and check <code>controller_slot</code>.</p>
           <p>The binding authorizes movement; the chosen output transport sends it. If your controller appears in another slot, select that slot.</p>
         <p>Trigger pull points. readings use a raw 0–255 scale. Press activates at or above the press threshold; release occurs below the release threshold. Set both thresholds from 1 to 255, with release no higher than press. The default 30/30 preserves existing behavior. A lower release threshold prevents repeated activation near the press boundary. Select Apply thresholds; the saved pair takes effect on the next Start and is stored in the profile. This affects activation triggers only, not manual target lock or physical controller passthrough.</p>
 </article>
@@ -472,7 +472,7 @@
         <article class="topic" id="compensation" data-accent="purple">
           <span class="tag">PREMIUM CONTROL</span>
           <h3>Movement drifts while another input is active</h3>
-          <p>Open <strong>Movement → Recoil control</strong> to choose a saved recoil-control preset or an automatic estimate. Enable <code>motion_compensation_enabled</code> and check the preset, activation mode and strength.</p>
+          <p>Open <strong>Aim &amp; Output → Recoil control</strong> to choose a saved recoil-control preset or an automatic estimate. Enable <code>motion_compensation_enabled</code> and check the preset, activation mode and strength.</p>
           <p><code>motion_compensation_strength</code> scales the correction; <code>1.0</code> applies the selected value as entered. Start with a measured preset rather than increasing the strength blindly.</p>
         </article>
       </section>
@@ -596,21 +596,21 @@
         <div class="category-header"><h2>External hardware</h2><span class="category-label">OUTPUT DEVICE</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU or a serial HID bridge will not move</h3>
-          <p>In <strong>Movement → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
+          <p>In <strong>Aim &amp; Output → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
           <p>Close other software holding that serial port. Start capture and check <strong>Status &amp; Diagnostics</strong>: VaporLock validates the adapter before output and stops the session on a device write failure.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net is selected but no movement reaches it</h3>
-          <p>Use <strong>Movement → Output device → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
+          <p>Use <strong>Aim &amp; Output → Output device → Hardware movement adapters</strong> to check the device's IPv4 address, UDP port, and device code against the actual KMBox Net v3/v4 settings. The PC and device must be able to communicate on the same intended network route.</p>
           <p>Keep the device code private. It is a local connection credential, not an activation key.</p>
         </article>
         <article class="topic" id="kmbox-a" data-accent="pink">
           <h3>KMBox A cannot initialize</h3>
-          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Movement → Output device → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
+          <p>Select the <strong>official KMBox A DLL</strong> under <strong>Aim &amp; Output → Output device → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
           <h3>Controller output works, but the destination reads another controller</h3>
-          <p>In <strong>Movement → Output device</strong>, check <strong>Controller route</strong>. <strong>Mirror my controller</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>New virtual controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
+          <p>In <strong>Aim &amp; Output → Output device</strong>, check <strong>Controller route</strong>. <strong>Mirror my controller</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>New virtual controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
           <p>Choose <strong>Install controller support</strong> and approve the Windows setup prompt. The approved service starts when controller sessions need it. If an old setup blocks installation, choose <strong>Repair leftover setup</strong>, then retry installation.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">

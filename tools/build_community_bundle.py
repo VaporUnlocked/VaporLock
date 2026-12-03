@@ -306,12 +306,10 @@ def freeze_gui(output):
     plan={**plan,'sources':sources,'resourcesSHA256':resources_sha}
     (source/'product_build.py').write_text("EDITION='premium'\nPRODUCT_VERSION="+repr(plan['version'])+"\nCLOUD_ROLE='gui'\nCLOUD_STARTUP_SHA256="+repr(cloud['startup']['sha256'])+'\nVLUI_RESOURCE_MANIFEST_SHA256='+repr(plan['resourcesSHA256'])+'\n',encoding='utf8')
     data=[(output/'gui-resources/vlui','vlui'),(output/'gui-resources/ui_system','ui_system')]
-    for name in ('VaporLock.ico','VaporLock.png','Background.png','targeting-sample.png','check-dark.svg','check-light.svg','arrow-up-dark.svg','arrow-down-dark.svg','arrow-up-light.svg','arrow-down-light.svg'):
+    for name in ('VaporLock.ico','VaporLock.png','switch-on.svg','switch-off.svg','targeting-sample.png','check-dark.svg','check-light.svg','arrow-up-dark.svg','arrow-down-dark.svg','arrow-up-light.svg','arrow-down-light.svg'):
         origin=ROOT/'assets'/name
         if origin.is_file():data.append((origin,'assets'))
-    data.append((ROOT/'Background.png','assets'))
-    for folder in ('themes','icons'):
-        if (ROOT/'assets'/folder).is_dir():data.append((ROOT/'assets'/folder,'assets/'+folder))
+    if (ROOT/'assets'/'icons').is_dir():data.append((ROOT/'assets'/'icons','assets/icons'))
     for language in ('de','fr','ru','zh_CN'):data.append((environment/'Lib/site-packages/PySide6/translations'/('qtbase_'+language+'.qm'),'translations'))
     bundle=freeze(output,'VaporLockControlCenter','vapor_lock_gui.py',environment=environment,windowed=True,
         hidden=('tuning_tools','motion_compensation','local_control_api','PySide6.QtWebEngineCore','PySide6.QtWebEngineWidgets','PySide6.QtWebChannel','cryptography.hazmat.backends.openssl'),collect=('xxhash',),data=data,source=source,phase_name='g-'+uuid.uuid4().hex[:6],

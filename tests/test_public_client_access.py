@@ -39,6 +39,69 @@ class PublicClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ControlCenter.prepare_profile_bytes(None, json.dumps(profile).encode())
 
+    @unittest.skipUnless(os.name == "nt", "Windows shared preview transport")
+    def test_preview_slot_copies_into_owned_qt_image(self):
+        import ctypes
+        from PySide6.QtGui import QImage
+        from shared_preview import SharedPreview
+
+        preview = SharedPreview()
+        try:
+            width, height = 3, 2
+            pixels = bytes((i * 11) % 256 for i in range(width * height * 4))
+            header = preview.HEADER.pack(7, width, height)
+            data = header + pixels
+            writer = preview.api.MapViewOfFile(preview.mapping, 2, 0, 0, preview.SLOT_BYTES + len(data))
+            self.assertTrue(writer)
+            try:
+                ctypes.memmove(writer + preview.SLOT_BYTES, data, len(data))
+            finally:
+                preview.api.UnmapViewOfFile(writer)
+            image = QImage(width, height, QImage.Format.Format_RGB32)
+            image.fill(0)
+            original = bytes(image.constBits())
+            self.assertFalse(preview.copy_to(1, 8, width, height, image.bits()))
+            self.assertFalse(preview.copy_to(1, 7, width, height, memoryview(bytes(len(pixels)))))
+            self.assertFalse(preview.copy_to(1, 7, width, height, memoryview(bytearray(len(pixels) - 1))))
+            self.assertEqual(bytes(image.constBits()), original)
+            self.assertTrue(preview.copy_to(1, 7, width, height, image.bits()))
+        finally:
+            preview.close()
+        self.assertEqual(bytes(image.constBits()), pixels)
+        self.assertFalse(preview.copy_to(1, 7, width, height, image.bits()))
+
+    @unittest.skipUnless(os.name == "nt", "Windows dataset protection")
+    def test_protected_annotation_snapshot_reads_each_block_once(self):
+        from dataset_transaction import HeldFile, RecoveryConflict, snapshot_bytes, snapshot_file
+
+        with fixture() as root:
+            source = root / "sample.png"
+            pixels = bytes(range(256)) * 5120
+            source.write_bytes(pixels)
+            before = snapshot_file(source)
+            original = HeldFile.blocks
+            block_bytes = []
+
+            def counted(handle):
+                for block in original(handle):
+                    block_bytes.append(len(block))
+                    yield block
+
+            with patch.object(HeldFile, "blocks", counted):
+                self.assertEqual(snapshot_bytes(source), (before, pixels))
+                self.assertEqual(sum(block_bytes), len(pixels))
+                with self.assertRaisesRegex(ValueError, "exceeds"):
+                    snapshot_bytes(source, maximum=len(pixels) - 1)
+                self.assertEqual(sum(block_bytes), len(pixels))
+
+            with patch.object(HeldFile, "blocks", lambda _held: iter((pixels[:-1],))):
+                with self.assertRaises(RecoveryConflict):
+                    snapshot_bytes(source)
+            with HeldFile(source):
+                with self.assertRaises(OSError):
+                    source.write_bytes(b"replaced")
+            self.assertEqual(snapshot_file(source), before)
+
     def test_runtime_repair_authenticates_files_before_replacing_any(self):
         import zipfile
         from runtime_repair import COMPONENTS, inspect_runtime, repair_runtime
@@ -109,6 +172,7 @@ class PublicClientTests(unittest.TestCase):
 
     def test_configured_frame_rate_reaches_the_native_engine(self):
         from frame_rate import MAX_FRAME_RATE
+        from default_profile import DEFAULT_PROFILE_JSON
         from vapor_lock_gui import ControlCenter, EngineBridge
         from vlui_live_protocol import CommandRejected, validate_command
         from vlui_numeric_catalog import parse_numeric_value
@@ -121,7 +185,7 @@ class PublicClientTests(unittest.TestCase):
         def capture_command(rate):
             return validate_command("setCaptureRate", json.dumps({"requestId": "1", "fps": rate}))
 
-        for capture, inference in ((256, 240), (144, 360), (MAX_FRAME_RATE, MAX_FRAME_RATE)):
+        for capture, inference in ((0, 240), (256, 240), (144, 360), (MAX_FRAME_RATE, MAX_FRAME_RATE)):
             with self.subTest(capture=capture, inference=inference):
                 arguments = EngineBridge.arguments_for(profile(capture, inference), "cpu")
                 self.assertEqual(arguments[arguments.index("--capture-fps") + 1], str(capture))
@@ -130,7 +194,9 @@ class PublicClientTests(unittest.TestCase):
                 self.assertEqual(parse_numeric_value("numeric.inference_fps", str(inference), "expert"), inference)
 
         self.assertEqual(profile(256, 0).inference_fps, 1)
-        for rate in (False, 0, -1, MAX_FRAME_RATE + 1):
+        default = ControlCenter.prepare_profile_bytes(None, DEFAULT_PROFILE_JSON)
+        self.assertEqual(default.capture_fps, 0)
+        for rate in (False, -1, 0.5, MAX_FRAME_RATE + 1):
             with self.subTest(rate=rate):
                 with self.assertRaises(ValueError):
                     profile(rate, 256)
@@ -147,6 +213,8 @@ class PublicClientTests(unittest.TestCase):
         self.assertEqual(recommended_rates(results)["inference_fps"], 216)
         proposal = recommended_rates(results, capture_limit=120, inference_limit=144)
         self.assertEqual((proposal["capture_fps"], proposal["inference_fps"]), (120, 144))
+        source = recommended_rates(results, capture_limit=0, inference_limit=144)
+        self.assertEqual((source["capture_fps"], source["inference_fps"]), (0, 144))
 
     def test_provider_measurements_default_to_centered_640_crop(self):
         from default_profile import DEFAULT_PROFILE_JSON

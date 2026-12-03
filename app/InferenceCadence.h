@@ -1,4 +1,5 @@
 #pragma once
+#include "FrameRate.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -15,7 +16,7 @@ public:
 
     Decision evaluate(Clock::time_point now, bool fresh, int captureFps,
                       int inferenceFps, int frameSkip, bool capturePaced) {
-        captureFps = std::max(1, captureFps);
+        captureFps = std::max(pipeline::kSourceCaptureRate, captureFps);
         inferenceFps = std::max(1, inferenceFps);
         frameSkip = std::clamp(frameSkip, 0, 600);
         if (captureFps != m_captureFps || inferenceFps != m_inferenceFps
@@ -34,7 +35,7 @@ public:
         // A paced producer already limits delivery to captureFps. A second
         // clock at the same or a higher limit can discard fresh frames solely
         // because delivery latency varies from one iteration to another.
-        if (capturePaced && inferenceFps >= captureFps) return Decision::Run;
+        if (capturePaced && captureFps > pipeline::kSourceCaptureRate && inferenceFps >= captureFps) return Decision::Run;
 
         const auto period = std::max(Clock::duration{1},
             std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / inferenceFps)));

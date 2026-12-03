@@ -19,7 +19,7 @@ FIELD_ROWS = (
     ('anchor_x', 'float', -1000000, 1000000, -1.0, 1.0, 2, False),
     ('anchor_y', 'float', -1000000, 1000000, -1.0, 1.0, 2, False),
     ('box_smoothing', 'float', 0, 1000000, 0.0, 0.95, 2, False),
-    ('capture_fps', 'int', 1, MAX_FRAME_RATE, 1, 120, 0, False),
+    ('capture_fps', 'int', 0, MAX_FRAME_RATE, 0, 120, 0, False),
     ('confidence', 'float', 0, 1000000, 0.01, 0.99, 2, False),
     ('dataset_annotation_confidence', 'float', 0, 1000000, 0.01, 0.99, 2, True),
     ('dataset_annotation_iou', 'float', 0, 1000000, 0.05, 0.99, 2, True),

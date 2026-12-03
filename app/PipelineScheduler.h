@@ -1,4 +1,5 @@
 #pragma once
+#include "FrameRate.h"
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
@@ -12,6 +13,10 @@ class FrameSchedule {
 public:
     using Clock = std::chrono::steady_clock;
     Clock::time_point begin(Clock::time_point now, int fps) {
+        if (fps == kSourceCaptureRate) {
+            reset();
+            return now;
+        }
         fps = std::max(fps, 1);
         const auto period = std::max(Clock::duration{1},
             std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0/fps)));
@@ -39,7 +44,12 @@ public:
     DeadlineWait& operator=(const DeadlineWait&)=delete;
     bool highResolution() const noexcept { return m_timer!=nullptr && !m_failed; }
     template<class Cancelled>
-    bool until(Clock::time_point deadline,HANDLE changed,Cancelled cancelled) {
+    bool until(Clock::time_point deadline, HANDLE changed, Cancelled cancelled, HANDLE frameReady = nullptr) {
+        HANDLE handles[3]{};
+        DWORD interruptCount = 0;
+        if (changed) handles[interruptCount++] = changed;
+        if (frameReady) handles[interruptCount++] = frameReady;
+        handles[interruptCount] = m_timer;
         while(!cancelled()) {
             const auto remaining=deadline-Clock::now();
             if(remaining<=Clock::duration::zero()) return true;
@@ -48,18 +58,16 @@ public:
             LARGE_INTEGER due{};
             due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(std::ceil(ms*10000.0)));
             if(m_timer && !m_failed && SetWaitableTimer(m_timer,&due,0,nullptr,nullptr,FALSE)) {
-                const HANDLE handles[]{changed,m_timer};
-                const DWORD status=changed?WaitForMultipleObjects(2,handles,FALSE,bound)
-                    :WaitForSingleObject(m_timer,bound);
-                if(changed && status==WAIT_OBJECT_0) return false;
-                if(status==WAIT_OBJECT_0+(changed?1:0)) continue; // Recheck deadline after an early wake.
+                const DWORD status = WaitForMultipleObjects(interruptCount + 1, handles, FALSE, bound);
+                if (status < WAIT_OBJECT_0 + interruptCount) return false;
+                if (status == WAIT_OBJECT_0 + interruptCount) continue; // Recheck deadline after an early wake.
                 if(status==WAIT_TIMEOUT) continue;
                 m_failed=true;
             } else if(m_timer) m_failed=true;
             // A failed timer must not turn into a spin or an unbounded sleep.
-            if(changed) {
-                const auto status=WaitForSingleObject(changed,bound);
-                if(status==WAIT_OBJECT_0) return false;
+            if (interruptCount) {
+                const auto status = WaitForMultipleObjects(interruptCount, handles, FALSE, bound);
+                if (status < WAIT_OBJECT_0 + interruptCount) return false;
                 if(status==WAIT_FAILED) Sleep(bound);
             } else Sleep(bound);
         }

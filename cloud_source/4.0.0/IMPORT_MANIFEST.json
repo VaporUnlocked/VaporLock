@@ -318,8 +318,8 @@
     },
     {
       "path": "training_source/cloudstudio/geometry.py",
-      "bytes": 11471,
-      "sha256": "bdcae7d0c26dfb956f46956a840f4cee92b4df3add04cc8b9e70d3b63e89208c"
+      "bytes": 11828,
+      "sha256": "ff1434de42b8d38141dc75a4833bfb034b538150e585d5ec6ac2eaf542f4acf1"
     },
     {
       "path": "training_source/cloudstudio/gui.py",
@@ -373,8 +373,8 @@
     },
     {
       "path": "training_source/cloudstudio/training.py",
-      "bytes": 76570,
-      "sha256": "6041d84251b9e8bf4fa42c6a490b91c4e05dcce97f701195f41c297333f89b1e"
+      "bytes": 76596,
+      "sha256": "ccd33e480ec50c69c74ba2909a381a38dfad0f1c36c81e1cdb8668c13cb84fee"
     },
     {
       "path": "training_source/cloudstudio/training_controls.py",

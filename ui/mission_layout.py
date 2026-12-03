@@ -128,6 +128,7 @@ class TaskDetails(QWidget):
         column=QVBoxLayout(self);column.setContentsMargins(0,0,0,0);column.setSpacing(8)
         button=QToolButton();button.setText(title);button.setCheckable(True)
         button.setObjectName('missionDetails')
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         button.setStyleSheet('QToolButton#missionDetails {min-width:0; max-width:16777215px; padding:6px 10px;}')
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         button.setArrowType(Qt.ArrowType.RightArrow)

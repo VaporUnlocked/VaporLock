@@ -32,13 +32,8 @@ internal static class ControllerFrameReader
                 deadline.CancelAfter(LeaseMilliseconds);
                 try
                 {
-                    if (!await ReadPartAsync(stream, buffer.AsMemory(0, 6), deadline.Token))
+                    if (!await ReadFrameAsync(stream, buffer, deadline.Token))
                         return;
-                    if (BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(0, 4)) != Magic
-                        || BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(4, 2)) != Version)
-                        throw new InvalidDataException("Controller bridge protocol mismatch. Use the host bundled with this engine.");
-                    if (!await ReadPartAsync(stream, buffer.AsMemory(6), deadline.Token))
-                        throw new EndOfStreamException("The controller bridge ended inside a frame.");
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
@@ -71,8 +66,9 @@ internal static class ControllerFrameReader
         }
     }
 
-    private static async Task<bool> ReadPartAsync(Stream stream, Memory<byte> buffer, CancellationToken token)
+    private static async Task<bool> ReadFrameAsync(Stream stream, Memory<byte> buffer, CancellationToken token)
     {
+        const int headerSize = 6;
         var offset = 0;
         while (offset < buffer.Length)
         {
@@ -83,6 +79,10 @@ internal static class ControllerFrameReader
                     throw new EndOfStreamException("The controller bridge ended inside a frame.");
                 return false;
             }
+            if (offset < headerSize && offset + count >= headerSize
+                && (BinaryPrimitives.ReadUInt32LittleEndian(buffer.Span[..4]) != Magic
+                    || BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[4..headerSize]) != Version))
+                throw new InvalidDataException("Controller bridge protocol mismatch. Use the host bundled with this engine.");
             offset += count;
         }
         return true;

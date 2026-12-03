@@ -10,6 +10,7 @@ public:
     WindowInput();
     ~WindowInput();
     bool open(HWND window, DWORD pid);
+    HANDLE frameReadyEvent() const noexcept;
     Input::Result poll(Crop crop, Frame& output);
 
 private:

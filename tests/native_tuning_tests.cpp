@@ -233,6 +233,19 @@ int main() {
             const auto separated = overlapTracker.update({left, right}, association, advance(2));
             require(separated.size() == 2 && std::all_of(separated.begin(), separated.end(), [](const Track& track) { return track.identityCertain; }),
                     "separated targets failed to regain their original identities");
+
+            IoUTracker crowdedTracker;
+            const std::vector<Detection> identical(12, original);
+            const auto crowded = crowdedTracker.update(identical, association, advance(0));
+            require(crowded.size() == identical.size(), "dense fixture did not acquire initial identities");
+            const auto tied = crowdedTracker.update(identical, association, advance(1));
+            require(tied.size() == crowded.size(), "dense ambiguity spawned a new identity");
+            for (std::size_t index = 0; index < tied.size(); ++index)
+                require(tied[index].id == crowded[index].id && !tied[index].identityCertain && tied[index].missed == 1,
+                        "indexed dense tie changed the identity or skipped an ambiguous candidate");
+            require(classAllowed(L"", 87) && classAllowed(L" 0, +2, a, 99999999999999 ", 2)
+                    && !classAllowed(L" 0, +2, a, -9 ", 3) && !classAllowed(L" ", 0),
+                    "cached detection admission changed the class filter grammar");
         }
         config.classPolicies.clear();
         config.fovShape = 0;

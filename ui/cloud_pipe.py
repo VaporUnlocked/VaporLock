@@ -97,8 +97,11 @@ class PipeServer:
             self.kernel.CloseHandle(self.peer); self.peer = None
 
 
-def exact(stream, count, *, eof=False):
-    data = bytearray(count); view = memoryview(data); offset = 0
+def exact(stream, count, *, eof=False, buffer=None):
+    data = buffer if buffer is not None else bytearray(count)
+    if len(data) != count:
+        raise ValueError('Invalid .cloud scratch buffer length.')
+    view = memoryview(data); offset = 0
     while offset < count:
         read = stream.readinto(view[offset:])
         if not read:
@@ -116,6 +119,7 @@ def serve(server, runtime, read_command):
     from PIL import Image
     from cloud_live_input import predict_bgrx
     import numpy as np
+    frame_pixels = bytearray()
     while True:
         header = exact(stream, FRAME.size, eof=True)
         if header is None: return
@@ -124,10 +128,13 @@ def serve(server, runtime, read_command):
         if sequence <= previous:
             raise CloudInputError('Nonmonotonic .cloud native observation.')
         previous = sequence
-        pixels=exact(stream,length)
+        if len(frame_pixels) != length:
+            frame_pixels = bytearray(length)
+        exact(stream, length, buffer=frame_pixels)
         from cloud_native_masks import native_masks
         with native_masks(width,height,maximum) as cache:
-            result = predict_bgrx(runtime,width,height,pixels,confidence=confidence,nms_iou=iou,max_detections=maximum,debug=True)
+            result = predict_bgrx(runtime, width, height, frame_pixels, confidence=confidence,
+                                  nms_iou=iou, max_detections=maximum, debug=True, pipe_result=True)
             body = bytearray(); mask_pixels = 0
             for item in result['detections']:
                 x1, y1, x2, y2 = item['primary_box']; mask = item.get('mask'); packed = b''

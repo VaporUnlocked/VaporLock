@@ -17,6 +17,39 @@ static Cadence::Clock::time_point at(double seconds) {
         std::chrono::duration<double>(seconds));
 }
 
+static void verifySourceRateCapture() {
+    using namespace std::chrono_literals;
+    using namespace vaporlock::pipeline;
+    int rate = -1;
+    require(parseFrameRate(L"0", rate, true) && rate == kSourceCaptureRate, "Source-rate capture was rejected");
+    require(!parseFrameRate(L"0", rate), "Inference accepted source-rate mode");
+    require(!parseFrameRate(L"-1", rate, true), "Negative capture rate was accepted");
+    require(parseFrameRate(L"2147483647", rate, true) && rate == kMaximumFrameRate,
+            "The typed capture ceiling was lowered");
+    FreshFrameSchedule schedule;
+    const auto first = at(1);
+    require(schedule.commit(first, 10), "First capped frame failed");
+    require(schedule.next(kSourceCaptureRate) == FreshFrameSchedule::Time::min(),
+            "Removing the cap retained a capture deadline");
+    require(schedule.commit(first + 2ms, kSourceCaptureRate), "Source-rate frame was still paced");
+    require(schedule.next(60) == first + 2ms + FreshFrameSchedule::period(60),
+            "Restoring a cap ignored the last uncapped frame");
+    require(!schedule.commit(first + 3ms, 60), "Restoring a cap allowed an early frame");
+
+    Cadence detection;
+    Cadence preview;
+    int detections = 0, previews = 0;
+    for (int i = 0; i < 1200; ++i) {
+        const auto captured = at(2.0 + i / 120.0);
+        require(schedule.commit(captured, kSourceCaptureRate), "A fresh uncapped frame was skipped");
+        const bool accepted = detection.evaluate(captured, true, kSourceCaptureRate, 60, 0, true) == D::Run;
+        if (accepted) ++detections;
+        if (preview.evaluate(captured, accepted, 60, 15, 0, true) == D::Run) ++previews;
+    }
+    require(detections == 600, "Uncapped capture interfered with the detection rate");
+    require(previews == 150, "Uncapped capture interfered with the preview rate");
+}
+
 static void verifyFreshCapturePacing() {
     using Schedule = vaporlock::pipeline::FreshFrameSchedule;
     using namespace std::chrono_literals;
@@ -183,6 +216,7 @@ static void verifyPreviewPacing() {
 
 int main() {
     try {
+        verifySourceRateCapture();
         verifyFreshCapturePacing();
         verifyPhaseCapturePacing();
         verifyPreviewPacing();
@@ -194,6 +228,7 @@ int main() {
                 "Nonblocking capture lost frames with measured timer wake jitter");
         require(simulateDesktopPolling(true, 120, 60) <= 600, "Polling exceeded user's 60 FPS limit");
         require(simulateDesktopPolling(true, 60, 256) == 600, "Polling produced duplicate desktop frames");
+        require(simulateDesktopPolling(true, 120, 0) == 1200, "Source-rate polling repeated or skipped supplied frames");
         std::cout << "Desktop capture simulation: " << coarseDesktop << " -> " << fastDesktop
                   << " fresh frames in 10s (120 Hz source, 256 FPS cap).\n";
         for (int rate : {30, 60, 120, 144, 240, 256, 360, 1000}) {

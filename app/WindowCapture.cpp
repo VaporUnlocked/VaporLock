@@ -29,11 +29,18 @@ Clock::time_point observationTime(Direct3D11CaptureFrame const& frame) {
 }
 
 struct WindowInput::State {
+    struct FrameSignal {
+        HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        ~FrameSignal() { if (event) CloseHandle(event); }
+    };
+    std::shared_ptr<FrameSignal> signal = std::make_shared<FrameSignal>();
+    Direct3D11CaptureFramePool::FrameArrived_revoker frameArrived;
     HWND window = nullptr;
     DWORD pid = 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11Texture2D> staging;
+    int stagingWidth = 0, stagingHeight = 0;
     Direct3D11::IDirect3DDevice compositor{nullptr};
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
@@ -43,8 +50,14 @@ struct WindowInput::State {
     SizeInt32 size{};
 
     void startSession() {
+        frameArrived.revoke();
         pool = Direct3D11CaptureFramePool::CreateFreeThreaded(compositor,
             DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+        if (signal->event) {
+            frameArrived = pool.FrameArrived(winrt::auto_revoke, [signal = signal](auto&&, auto&&) {
+                SetEvent(signal->event);
+            });
+        }
         session = pool.CreateCaptureSession(item);
         try { session.IsCursorCaptureEnabled(false); } catch (const winrt::hresult_error&) {}
         session.StartCapture();
@@ -52,6 +65,7 @@ struct WindowInput::State {
 
     ~State() {
         closedEvent.revoke();
+        frameArrived.revoke();
         try {
             if (session) session.Close();
             if (pool) pool.Close();
@@ -82,15 +96,21 @@ bool WindowInput::open(HWND window, DWORD pid) {
                                                      winrt::put_abi(state->item)));
         state->size = state->item.Size();
         if (!ownsWindow(window, pid) || !validDimensions(state->size.Width, state->size.Height)) return false;
-        state->closedEvent = state->item.Closed(winrt::auto_revoke, [closed = state->closed](auto&&, auto&&) {
-            closed->store(true);
-        });
+        state->closedEvent = state->item.Closed(winrt::auto_revoke,
+            [closed = state->closed, signal = state->signal](auto&&, auto&&) {
+                closed->store(true);
+                if (signal->event) SetEvent(signal->event);
+            });
         state->startSession();
         state_ = std::move(state);
         return true;
     } catch (const winrt::hresult_error&) {
         return false;
     }
+}
+
+HANDLE WindowInput::frameReadyEvent() const noexcept {
+    return state_ ? state_->signal->event : nullptr;
 }
 
 Input::Result WindowInput::poll(Crop crop, Frame& output) {
@@ -134,16 +154,23 @@ Input::Result WindowInput::poll(Crop crop, Frame& output) {
         source->GetDesc(&description);
         if (description.Width < static_cast<UINT>(size.Width) || description.Height < static_cast<UINT>(size.Height))
             return Result::Pending;
-        if (!state.staging) {
-            description.Width = size.Width;
-            description.Height = size.Height;
+        const auto region = cropRect(size.Width, size.Height, crop);
+        if (!state.staging || state.stagingWidth != region.width || state.stagingHeight != region.height) {
+            state.staging.Reset();
+            description.Width = region.width;
+            description.Height = region.height;
             description.Usage = D3D11_USAGE_STAGING;
             description.BindFlags = 0;
             description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             description.MiscFlags = 0;
             winrt::check_hresult(state.device->CreateTexture2D(&description, nullptr, state.staging.GetAddressOf()));
+            state.stagingWidth = region.width;
+            state.stagingHeight = region.height;
         }
-        D3D11_BOX box{0, 0, 0, static_cast<UINT>(size.Width), static_cast<UINT>(size.Height), 1};
+        const D3D11_BOX box{
+            static_cast<UINT>(region.left), static_cast<UINT>(region.top), 0,
+            static_cast<UINT>(region.left + region.width), static_cast<UINT>(region.top + region.height), 1
+        };
         state.context->CopySubresourceRegion(state.staging.Get(), 0, 0, 0, 0, source.Get(), 0, &box);
         D3D11_MAPPED_SUBRESOURCE mapping{};
         winrt::check_hresult(state.context->Map(state.staging.Get(), 0, D3D11_MAP_READ, 0, &mapping));
@@ -151,9 +178,14 @@ Input::Result WindowInput::poll(Crop crop, Frame& output) {
             State& state;
             ~Unmap() { state.context->Unmap(state.staging.Get(), 0); }
         } unmap{state};
-        if (!copyBgra(static_cast<const BYTE*>(mapping.pData), static_cast<std::size_t>(mapping.RowPitch) * size.Height,
-                      0, static_cast<LONG>(mapping.RowPitch), size.Width, size.Height, crop, output))
+        if (!copyBgra(static_cast<const BYTE*>(mapping.pData),
+                      static_cast<std::size_t>(mapping.RowPitch) * region.height, 0,
+                      static_cast<LONG>(mapping.RowPitch), region.width, region.height, {0, 0, 0, 0, true}, output))
             return Result::Failed;
+        output.sourceWidth = size.Width;
+        output.sourceHeight = size.Height;
+        output.left = region.left;
+        output.top = region.top;
         output.observed = observationTime(frame);
         return Result::Ready;
     } catch (const winrt::hresult_error&) {

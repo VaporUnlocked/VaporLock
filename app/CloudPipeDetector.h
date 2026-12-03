@@ -25,7 +25,15 @@ class Detector {
 public:
     ~Detector(){close();}
     Detector()=default; Detector(const Detector&)=delete; Detector& operator=(const Detector&)=delete;
-    void close(){if(pipe!=INVALID_HANDLE_VALUE)CloseHandle(pipe);pipe=INVALID_HANDLE_VALUE;if(peer)CloseHandle(peer);peer=nullptr;}
+    void close() {
+        if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+        if (peer) CloseHandle(peer);
+        peer = nullptr;
+        if (readEvent) CloseHandle(readEvent);
+        readEvent = nullptr;
+        std::vector<unsigned char>().swap(body);
+    }
     void connect(const std::wstring& name, DWORD pid) {
         close();
         if(!validOperation(Operation::Inspect))throw std::runtime_error("Invalid Cloud model operation.");
@@ -67,7 +75,9 @@ public:
         for(float value:{result.preprocess,result.model,result.postprocess,result.total})
             if(!std::isfinite(value)||value<0||value>60000)throw std::runtime_error("Invalid .cloud stage timing.");
         if(!std::isfinite(result.maximum)||result.maximum < -1||result.maximum>1)throw std::runtime_error("Invalid .cloud source confidence.");
-        std::vector<unsigned char> body(result.bytes);if(!body.empty())read(body.data(),body.size(),deadline);
+        body.resize(result.bytes);
+        if (!body.empty()) read(body.data(), body.size(), deadline);
+        const bool allowed = classAllowed(config.classFilter, 0);
         std::size_t offset=0,maskPixels=0;std::vector<Detection> detections;detections.reserve(result.count);
         for(std::uint32_t index=0;index<result.count;++index) {
             if(offset+sizeof(Item)>body.size())throw std::runtime_error("Truncated .cloud detection.");
@@ -97,7 +107,7 @@ public:
                 if(!std::isfinite(xy[0])||!std::isfinite(xy[1])||xy[0]<0||xy[0]>width||xy[1]<0||xy[1]>height)
                     throw std::runtime_error("Invalid .cloud contour coordinate.");
             }
-            if(classAllowed(config.classFilter,0))detections.push_back(std::move(detection));
+            if(allowed)detections.push_back(std::move(detection));
         }
         if(offset!=body.size())throw std::runtime_error("Trailing .cloud result data.");
         if(GetTickCount64()>=deadline)throw std::runtime_error("The .cloud observation expired; output was stopped.");
@@ -120,11 +130,13 @@ private:
         throw std::runtime_error(reason);
     }
     void read(void* destination,std::size_t size,ULONGLONG deadline) {
+        if (!readEvent) readEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!readEvent) throw std::runtime_error("Could not prepare .cloud result read.");
         auto* cursor=static_cast<unsigned char*>(destination);
         while(size) {
             if(GetTickCount64()>=deadline)transportFailure("result read",ERROR_TIMEOUT,true);
-            OVERLAPPED operation{};operation.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-            if(!operation.hEvent)throw std::runtime_error("Could not prepare .cloud result read.");
+            if (!ResetEvent(readEvent)) transportFailure("result read", GetLastError());
+            OVERLAPPED operation{};operation.hEvent=readEvent;
             DWORD count=0;BOOL ok=ReadFile(pipe,cursor,static_cast<DWORD>(std::min<std::size_t>(size,65536)),&count,&operation);
             DWORD error=ok?ERROR_SUCCESS:GetLastError();bool expired=false;
             if(!ok && error==ERROR_IO_PENDING) {
@@ -141,7 +153,6 @@ private:
                     CancelIoEx(pipe,&operation);DWORD discarded=0;GetOverlappedResult(pipe,&operation,&discarded,TRUE);ok=FALSE;
                 }
             }
-            CloseHandle(operation.hEvent);
             if(!ok||!count)transportFailure("result read",error,expired,ok&&!count);
             cursor+=count;size-=count;
         }
@@ -152,7 +163,9 @@ private:
         const DWORD error=writer.write(pipe,data,static_cast<DWORD>(bytes),static_cast<DWORD>(deadline-now));
         if(error!=ERROR_SUCCESS)transportFailure("frame write",error,error==ERROR_TIMEOUT);
     }
-    HANDLE pipe=INVALID_HANDLE_VALUE,peer=nullptr;std::uint64_t sequence=0;
+    HANDLE pipe=INVALID_HANDLE_VALUE,peer=nullptr,readEvent=nullptr;
+    std::uint64_t sequence=0;
+    std::vector<unsigned char> body;
     vaporlock::io::BoundedWindowsWrite writer;
 };
 }

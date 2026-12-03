@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <cstdint>
 #include <sstream>
@@ -87,23 +88,34 @@ public:
         for(const auto& s:t.samples)if(baseX+s.x-16<0||baseY+s.y-16<0||baseX+s.x+16>=width||baseY+s.y+16>=height) {
             locked_=false;streak_=0;fallback.status="search-outside-capture";return fallback;
         }
-        struct Candidate {float score;int x,y;}; std::vector<Candidate> candidates;candidates.reserve(1089);
+        struct PreparedSample { std::ptrdiff_t offset; int r, g, b, foreground; };
+        std::vector<PreparedSample> samples;
+        samples.reserve(t.samples.size());
+        for (const auto& sample : t.samples) {
+            const auto offset = (static_cast<std::ptrdiff_t>(sample.y) * width + sample.x) * 4;
+            samples.push_back({offset, sample.r, sample.g, sample.b, sample.foreground});
+        }
+
+        struct Candidate {float score;int x,y;};
+        std::array<Candidate, 33 * 33> candidates;
+        auto end = candidates.begin();
         for(int dy=-16;dy<=16;++dy)for(int dx=-16;dx<=16;++dx) {
             const int x=baseX+dx,y=baseY+dy;
-            float sum=0;bool valid=x>=0&&y>=0&&x<width&&y<height;
-            for(const auto& s:t.samples) {
-                const int px=x+s.x,py=y+s.y;
-                if(px<0||py<0||px>=width||py>=height){valid=false;break;}
-                const auto offset=(static_cast<std::size_t>(py)*width+px)*4;
-                const int delta=std::max({std::abs(int(bgra[offset+2])-s.r),std::abs(int(bgra[offset+1])-s.g),std::abs(int(bgra[offset])-s.b)});
+            if (x < 0 || y < 0 || x >= width || y >= height) continue;
+            const auto* center = bgra.data() + (static_cast<std::ptrdiff_t>(y) * width + x) * 4;
+            float sum = 0;
+            for(const auto& s : samples) {
+                const auto* pixel = center + s.offset;
+                const int delta=std::max({std::abs(int(pixel[2])-s.r),std::abs(int(pixel[1])-s.g),std::abs(int(pixel[0])-s.b)});
                 sum+=s.foreground?std::max(0.f,1.f-delta/64.f):std::min(1.f,delta/64.f);
             }
-            if(valid)candidates.push_back({sum/static_cast<float>(t.samples.size()),x,y});
+            *end++ = {sum/static_cast<float>(t.samples.size()),x,y};
         }
-        if(candidates.empty()){locked_=false;streak_=0;fallback.status="lost";return fallback;}
-        const auto best=*std::max_element(candidates.begin(),candidates.end(),[](auto a,auto b){return a.score<b.score;});
+        if(candidates.begin()==end){locked_=false;streak_=0;fallback.status="lost";return fallback;}
+        const auto best=*std::max_element(candidates.begin(),end,[](auto a,auto b){return a.score<b.score;});
         float second=0;
-        for(const auto& c:candidates)if(std::abs(c.x-best.x)>2||std::abs(c.y-best.y)>2)second=std::max(second,c.score);
+        for(auto it=candidates.begin();it!=end;++it)
+            if(std::abs(it->x-best.x)>2||std::abs(it->y-best.y)>2)second=std::max(second,it->score);
         if(best.score<.86f||best.score-second<.07f){locked_=false;streak_=0;fallback.status="lost";return fallback;}
         if(streak_&&std::hypot(best.x-lastX_,best.y-lastY_)<=3)streak_=std::min(3,streak_+1);else {streak_=1;locked_=false;}
         lastX_=best.x;lastY_=best.y;matched_=observed;locked_=streak_>=3;

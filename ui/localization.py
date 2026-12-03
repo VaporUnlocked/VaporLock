@@ -40,6 +40,21 @@ _LANGUAGE_INDEX = {"zh-CN": 0, "de": 1, "ru": 2, "fr": 3}
 # Each row is Chinese, German, Russian, then French. Technical provider and
 # format names intentionally remain recognizable across all languages.
 _ROWS: dict[str, tuple[str, str, str, str]] = {
+    "Aim & Output": ("瞄准与输出", "Zielen und Ausgabe", "Прицеливание и вывод", "Visée et sortie"),
+    "Aim input": ("瞄准输入", "Zieleingabe", "Управление прицелом", "Commande de visée"),
+    "Aim point & ranges": ("瞄准点与范围", "Zielpunkt und Bereiche", "Точка прицеливания и области", "Point de visée et zones"),
+    "Aim point & tracking": ("瞄准点与跟踪", "Zielpunkt und Verfolgung", "Точка прицеливания и отслеживание", "Point de visée et suivi"),
+    "Capture & Preview": ("捕获与预览", "Aufnahme und Vorschau", "Захват и предпросмотр", "Capture et aperçu"),
+    "Capture & model": ("捕获与模型", "Aufnahme und Modell", "Захват и модель", "Capture et modèle"),
+    "Choose model": ("选择模型", "Modell wählen", "Выбрать модель", "Choisir un modèle"),
+    "Hide parts of the screen": ("隐藏部分屏幕", "Bildschirmbereiche ausblenden", "Скрыть области экрана", "Masquer des zones de l'écran"),
+    "Models & Profiles": ("模型与配置", "Modelle und Profile", "Модели и профили", "Modèles et profils"),
+    "Movement feel": ("移动手感", "Bewegungsverhalten", "Характер движения", "Réponse du mouvement"),
+    "Preferences": ("偏好设置", "Einstellungen", "Настройки", "Préférences"),
+    "Quick checks": ("快速检查", "Kurzprüfung", "Быстрая проверка", "Vérifications rapides"),
+    "Saved profiles": ("已保存的配置", "Gespeicherte Profile", "Сохранённые профили", "Profils enregistrés"),
+    "Source rate": ("跟随来源帧率", "Quellbildrate", "Частота источника", "Fréquence de la source"),
+    "Tools": ("工具", "Werkzeuge", "Инструменты", "Outils"),
     "Install or repair controller support?": ("安装或修复控制器支持？", "Controller-Unterstützung installieren oder reparieren?", "Установить или восстановить поддержку контроллера?", "Installer ou réparer la prise en charge du contrôleur ?"),
     "Remove VaporLock-managed controller support?": ("移除由 VaporLock 管理的控制器支持？", "Von VaporLock verwaltete Controller-Unterstützung entfernen?", "Удалить поддержку контроллера, управляемую VaporLock?", "Supprimer la prise en charge du contrôleur gérée par VaporLock ?"),
     "Install / repair": ("安装 / 修复", "Installieren / reparieren", "Установить / восстановить", "Installer / réparer"),

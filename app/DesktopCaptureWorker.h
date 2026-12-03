@@ -109,7 +109,7 @@ private:
                 desktopPaced = paced;
             }
             double pacingWaitMs = 0.0, pacingOvershootMs = 0.0;
-            if (paced && schedule.hasFresh()) {
+            if (paced && request.fps > vaporlock::pipeline::kSourceCaptureRate && schedule.hasFresh()) {
                 const auto deadline = schedule.next(request.fps);
                 const auto before = AimClock::now();
                 if (!wait.until(deadline, nullptr, cancelled)) continue;

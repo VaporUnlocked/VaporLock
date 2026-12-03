@@ -39,9 +39,30 @@ def uses_base_preprocessing():
     return _sdk.letterbox is _BASE_LETTERBOX
 
 
+def _nms_sorted(boxes, threshold, limit):
+    """Suppress boxes supplied in stable descending score order."""
+    order = np.arange(len(boxes), dtype=np.int64)
+    if len(order) < 2:
+        return order
+    areas = np.prod(np.maximum(boxes[:, 2:] - boxes[:, :2], 0), axis=1)
+    keep = []
+    while len(order) and len(keep) < limit:
+        first = int(order[0])
+        keep.append(first)
+        rest = order[1:]
+        if not len(rest):
+            break
+        low = np.maximum(boxes[first, :2], boxes[rest, :2])
+        high = np.minimum(boxes[first, 2:], boxes[rest, 2:])
+        intersection = np.prod(np.maximum(high - low, 0), axis=1)
+        iou = intersection / np.maximum(areas[first] + areas[rest] - intersection, 1e-12)
+        order = rest[iou <= threshold]
+    return np.asarray(keep, dtype=np.int64)
+
+
 def _predict_prepared(self, prepare, confidence: float = 0.35,
             nms_iou: float = 0.5, max_detections: int = 32,
-            debug: bool = False, min_height: float = 0) -> dict:
+            debug: bool = False, min_height: float = 0, pipe_result: bool = False) -> dict:
     """Return only usable encasing geometry in original, oriented image pixels."""
 
     for name, value in (("confidence", confidence), ("nms_iou", nms_iou)):
@@ -90,7 +111,7 @@ def _predict_prepared(self, prepare, confidence: float = 0.35,
     candidates = np.flatnonzero(valid)
     candidate_limit = max(256, min(2048, max_detections * 16))
     candidates = candidates[np.argsort(-scores[candidates], kind="stable")[:candidate_limit]]
-    kept = _sdk._nms(boxes[candidates], scores[candidates], nms_iou, max_detections)
+    kept = _nms_sorted(boxes[candidates], nms_iou, max_detections)
     selected = candidates[kept]
     selected_boxes = boxes[selected]
     filtering_done = time.perf_counter()
@@ -158,17 +179,19 @@ def _predict_prepared(self, prepare, confidence: float = 0.35,
         detections.append(item)
     diagnostics = None
     if debug:
-        primary_detections = [
-            {"class_id": 0, "class_name": "player", "confidence": float(scores[index]),
-             "primary_box": _sdk.transform_box(boxes[index] * size, meta, inverse=True)}
-            for index in selected
-        ]
-        diagnostics = {"primary_detections": primary_detections,
-                       "primary_count": len(primary_detections),
-                       "max_confidence": float(scores[eligible].max()) if np.any(eligible) else None,
-                       "raw_max_confidence": float(scores[np.isfinite(scores)].max()) if np.isfinite(scores).any() else None,
-                       "candidates_above_threshold": int(np.count_nonzero(valid)),
-                       "confidence_threshold": float(confidence)}
+        diagnostics = {"max_confidence": float(scores[eligible].max()) if np.any(eligible) else None}
+        if not pipe_result:
+            finite_scores = scores[np.isfinite(scores)]
+            diagnostics.update(
+                primary_detections=[
+                    {"class_id": 0, "class_name": "player", "confidence": float(scores[index]),
+                     "primary_box": _sdk.transform_box(boxes[index] * size, meta, inverse=True)}
+                    for index in selected
+                ],
+                primary_count=len(selected),
+                raw_max_confidence=float(finite_scores.max()) if len(finite_scores) else None,
+                candidates_above_threshold=int(np.count_nonzero(valid)),
+                confidence_threshold=float(confidence))
     finished = time.perf_counter()
     preprocessing = preprocess_done - started
     total = finished - started
@@ -180,9 +203,10 @@ def _predict_prepared(self, prepare, confidence: float = 0.35,
     if self.config.is_mask:
         result["empty_masks"] = empty_masks
     if diagnostics is not None:
-        diagnostics["stage_timing_ms"] = {
-            "detector": detector_seconds * 1000, "encasing": encasing_seconds * 1000,
-            "filter": (filtering_done - detector_done) * 1000,
-            "geometry": (finished - geometry_started) * 1000}
+        if not pipe_result:
+            diagnostics["stage_timing_ms"] = {
+                "detector": detector_seconds * 1000, "encasing": encasing_seconds * 1000,
+                "filter": (filtering_done - detector_done) * 1000,
+                "geometry": (finished - geometry_started) * 1000}
         result["diagnostics"] = diagnostics
     return result

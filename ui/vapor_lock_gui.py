@@ -30,7 +30,7 @@ from batch3_settings import FIELDS as BATCH3_FIELDS, validate as validate_batch3
 from guide_links import add_guide_button, guide_topic
 from vlui_live_context import validated_native_settings
 from vlui_c014_settings import CAPTURE_FIELDS, validated_capture_field, validated_capture_settings
-from frame_rate import FRAME_RATE_FIELDS, MAX_FRAME_RATE, valid_frame_rate
+from frame_rate import FRAME_RATE_FIELDS, MAX_FRAME_RATE, SOURCE_CAPTURE_RATE, valid_frame_rate
 from default_profile import DEFAULT_CAPTURE_REGION
 from annotation_provider import BACKENDS as ANNOTATION_BACKENDS
 _NATIVE_INJECTION = native_injection()
@@ -94,6 +94,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QSizePolicy,
+    QBoxLayout,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -111,7 +112,7 @@ from motion_compensation import (
 from local_control_api import DEFAULT_PORT, LocalControlApi, regenerate_token
 from model_discovery import discover_local_models
 from settings_guide import guide_path
-from interface_themes import THEMES, theme_for, theme_stylesheet
+from interface_themes import CONTROL_DESK, CONTROL_DESK_COLORS, theme_stylesheet
 from engine_stream import EngineLineReader, OverlayFrameGate, PreviewFrameGate, native_observation_age_ms, native_tick_ms
 from engine_capabilities import EngineCapabilities
 from session_diagnostics import SessionReportCache
@@ -172,15 +173,6 @@ def product_icon_path() -> Path:
         if bundled.is_file():
             return bundled
     return ROOT / "assets" / "VaporLock.ico"
-
-
-def product_background_path() -> Path:
-    """Find the authored vapor background in source and packaged builds."""
-    if getattr(sys, "frozen", False):
-        bundled = Path(getattr(sys, "_MEIPASS", COMPONENT_ROOT)) / "assets" / "Background.png"
-        if bundled.is_file():
-            return bundled
-    return ROOT / "Background.png"
 
 
 def product_version() -> str:
@@ -374,118 +366,24 @@ QToolTip { background:#0b1220; color:#edf6ff; border:1px solid #658ec5; padding:
 """
 
 
-UI_APPEARANCE_FILE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Vapor Lock" / "ui-appearance.json"
-if _NATIVE_INJECTION is not None:
-    UI_APPEARANCE_FILE = _NATIVE_INJECTION.paths.appearance_file
-UI_COLOR_ROLES = (
-    ("steel", "Secondary text", "#b4bfcd"),
-    ("cobalt", "Selection & active controls", "#365fba"),
-    ("ice", "Primary text", "#edf6ff"),
-    ("baby", "Headings & focus", "#7dbcf5"),
-    ("ultraviolet", "Live status & progress", "#a481f1"),
-    ("carbon", "Panels & workspace", "#080b12"),
-    ("pink", "Danger & section accent", "#e887c5"),
-    ("highlight", "Attention highlight", "#f5d75b"),
-    ("border", "Control borders", "#708498"),
-    ("button_text", "Primary button text", "#05070a"),
-)
-UI_COLOR_ROLE_DETAILS = {
-    "border": "Control outlines, dividers, and scroll indicators, independent of text color.",
-    "button_text": "Text on primary action buttons, independent of the panel color.",
-    "steel": "Descriptions and secondary labels, independent of control borders.",
-    "cobalt": "Selected navigation, active controls, setting accents, and selection backgrounds.",
-    "ice": "Primary copy, values, control text, and high-legibility foreground content.",
-    "baby": "Headings, keyboard focus, emphasized borders, and primary action surfaces.",
-    "ultraviolet": "Running-state indicators, progress fills, and active secondary tabs.",
-    "carbon": "Workspace film, cards, fields, menus, and the main panel foundation.",
-    "pink": "Destructive actions, section markers, and critical visual accents.",
-    "highlight": "Attention states, stopping status, and alternating control emphasis.",
-}
-DEFAULT_UI_COLORS = {name: value for name, _label, value in UI_COLOR_ROLES}
-DEFAULT_UI_OPACITIES = {name: 100 for name, _label, _value in UI_COLOR_ROLES}
+DEFAULT_UI_COLORS = CONTROL_DESK_COLORS
+DEFAULT_UI_OPACITIES = dict.fromkeys(DEFAULT_UI_COLORS, 100)
 
 
-@dataclass
+@dataclass(frozen=True)
 class UiAppearance:
-    layout: str = "monitoring"
+    # Keep the existing renderer protocol identifier for the single fixed palette.
+    layout: str = "smoky"
     colors: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_UI_COLORS))
     opacities: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_UI_OPACITIES))
-    custom_palettes: dict[str, dict] = field(default_factory=dict)
 
 
-def appearance_palette(appearance: UiAppearance, custom_palette: bool) -> dict[str, str]:
-    preset = theme_for(appearance.layout).palette()
-    # Directly-created/default appearances also follow the selected preset.
-    if not custom_palette or appearance.colors == DEFAULT_UI_COLORS:
-        return preset
-    return {name: normalized_ui_color(appearance.colors.get(name), fallback) for name, fallback in preset.items()}
+def appearance_palette(_appearance: UiAppearance, _custom_palette: bool) -> dict[str, str]:
+    return CONTROL_DESK.palette()
 
 
-def normalized_ui_color(value: object, fallback: str) -> str:
-    color = QColor(str(value))
-    return color.name(QColor.NameFormat.HexRgb) if color.isValid() else fallback
-
-
-def normalized_ui_opacity(value: object, fallback: int = 100) -> int:
-    try:
-        return max(0, min(100, int(value)))
-    except (TypeError, ValueError):
-        return fallback
-
-
-def load_ui_appearance(path: Path = UI_APPEARANCE_FILE) -> UiAppearance:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("appearance payload")
-        schema_version = int(payload.get("schema_version", 1))
-        layout = str(payload.get("layout", "smoky"))
-        if layout not in THEMES:
-            layout = "smoky"
-        raw_colors = payload.get("colors", {})
-        if not isinstance(raw_colors, dict):
-            raw_colors = {}
-        colors = {
-            name: normalized_ui_color(raw_colors.get(name), fallback)
-            for name, fallback in DEFAULT_UI_COLORS.items()
-        }
-        raw_opacities = payload.get("opacities", {})
-        if not isinstance(raw_opacities, dict):
-            raw_opacities = {}
-        opacities = {
-            name: normalized_ui_opacity(raw_opacities.get(name), fallback)
-            for name, fallback in DEFAULT_UI_OPACITIES.items()
-        }
-        raw_presets = payload.get("custom_palettes", {})
-        presets = {key: value for key, value in raw_presets.items() if key in THEMES and isinstance(value, dict)} if isinstance(raw_presets, dict) else {}
-        appearance = UiAppearance("smoky" if schema_version < 2 else layout, colors, opacities, presets)
-        legacy_defaults = {name: value for name, value in DEFAULT_UI_COLORS.items() if name not in {"border", "button_text"}}
-        legacy_defaults["steel"] = "#4a6f9f"
-        if schema_version < 3 and raw_colors == legacy_defaults:
-            appearance.colors = theme_for(appearance.layout).palette()
-        if schema_version < 3:
-            save_ui_appearance(appearance, path)
-        return appearance
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return UiAppearance()
-
-
-def save_ui_appearance(appearance: UiAppearance, path: Path = UI_APPEARANCE_FILE) -> bool:
-    try:
-        path = writable_native_path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = writable_native_path(path.with_suffix(".tmp"))
-        temporary.write_text(json.dumps({
-            "schema_version": 3,
-            "layout": appearance.layout,
-            "colors": appearance.colors,
-            "opacities": appearance.opacities,
-            "custom_palettes": appearance.custom_palettes,
-        }, indent=2), encoding="utf-8")
-        temporary.replace(path)
-        return True
-    except OSError:
-        return False
+def load_ui_appearance() -> UiAppearance:
+    return UiAppearance()
 
 
 def css_rgba(value: str, alpha: int) -> str:
@@ -494,27 +392,12 @@ def css_rgba(value: str, alpha: int) -> str:
 
 
 def ui_stylesheet(appearance: UiAppearance, custom_palette: bool) -> str:
-    colors = appearance_palette(appearance, custom_palette)
-    opacities = appearance.opacities if custom_palette else DEFAULT_UI_OPACITIES
-    normalized_colors = {
-        name: normalized_ui_color(colors.get(name), fallback)
-        for name, fallback in DEFAULT_UI_COLORS.items()
-    }
-    normalized_opacities = {
-        name: normalized_ui_opacity(opacities.get(name), fallback)
-        for name, fallback in DEFAULT_UI_OPACITIES.items()
-    }
+    normalized_colors = appearance_palette(appearance, custom_palette)
 
     def role(name: str, alpha: int = 255) -> str:
-        return css_rgba(normalized_colors[name], round(alpha * normalized_opacities[name] / 100.0))
+        return css_rgba(normalized_colors[name], alpha)
 
-    theme = theme_for(appearance.layout)
-    contrast = theme.high_contrast
-    panel_alpha = 244 if contrast else 176
-    card_alpha = 226 if contrast else 146
-    field_alpha = 250 if contrast else 170
-    border_alpha = 202 if contrast else 66
-    border_width = 2 if contrast else 1
+    panel_alpha, card_alpha, field_alpha, border_alpha, border_width = 176, 146, 170, 66, 1
     return APP_STYLESHEET + f"""
 * {{ color:{role('ice')}; }}
 QDialog#officialModelDialog {{ background:{normalized_colors['carbon']}; }}
@@ -524,43 +407,43 @@ QDialog#officialModelDialog QHeaderView::section {{ background:{role('carbon')};
 QFrame#commandBar {{ background:{role('carbon', panel_alpha)}; border-bottom:{border_width}px solid {role('baby', border_alpha)}; }}
 QFrame#navigationDeck {{ background:{role('carbon', panel_alpha - 10)}; border-right:{border_width}px solid {role('steel', border_alpha)}; }}
 QFrame#settingsCard, QFrame#metricCard, QFrame#signalPanel, QFrame#policyCommandDeck, QFrame#policyInspectorCard {{ background:{role('carbon', card_alpha)}; border:{border_width}px solid {role('steel', border_alpha)}; }}
-QFrame#settingsTabs {{ background:{role('carbon', 228 if contrast else 138)}; border:{border_width}px solid {role('steel', border_alpha)}; }}
-QFrame#settingsTabs QFrame#settingsCard {{ background:transparent; border:0; border-bottom:1px solid {role('steel', 105 if contrast else 47)}; border-radius:0; }}
-QFrame#settingsTabs QFrame#settingsCard:hover {{ background:{role('cobalt', 30 if contrast else 18)}; }}
+QFrame#settingsTabs {{ background:{role('carbon', 138)}; border:{border_width}px solid {role('steel', border_alpha)}; }}
+QFrame#settingsTabs QFrame#settingsCard {{ background:transparent; border:0; border-bottom:1px solid {role('steel', 47)}; border-radius:0; }}
+QFrame#settingsTabs QFrame#settingsCard:hover {{ background:{role('cobalt', 18)}; }}
 QFrame#settingsTabs QFrame#settingAccent {{ background:transparent; }}
-QFrame#policyInspector {{ background:{role('carbon', 211 if contrast else 117)}; border:0; }}
-QFrame#policyInspectorCard {{ background:transparent; border:0; border-bottom:1px solid {role('steel', 105 if contrast else 47)}; border-radius:0; }}
-QFrame#policyTopMetric {{ background:{role('carbon', 214 if contrast else 130)}; border-left:2px solid {role('baby')}; }}
+QFrame#policyInspector {{ background:{role('carbon', 117)}; border:0; }}
+QFrame#policyInspectorCard {{ background:transparent; border:0; border-bottom:1px solid {role('steel', 47)}; border-radius:0; }}
+QFrame#policyTopMetric {{ background:{role('carbon', 130)}; border-left:2px solid {role('baby')}; }}
 QFrame#policyTopMetric[accent="pink"] {{ border-left-color:{role('pink')}; }}
-QFrame#secondaryTabRail {{ background:{role('carbon', 213 if contrast else 104)}; border-bottom:1px solid {role('steel', border_alpha)}; }}
-QFrame#telemetryStrip, QFrame#policyPreviewFooter {{ background:{role('carbon', 223 if contrast else 135)}; border-top:1px solid {role('steel', border_alpha)}; }}
+QFrame#secondaryTabRail {{ background:{role('carbon', 104)}; border-bottom:1px solid {role('steel', border_alpha)}; }}
+QFrame#telemetryStrip, QFrame#policyPreviewFooter {{ background:{role('carbon', 135)}; border-top:1px solid {role('steel', border_alpha)}; }}
 QFrame#pageHeading {{ border-bottom:1px solid {role('steel', border_alpha)}; }}
-QFrame#sectionRule {{ background:{role('steel', 86 if contrast else 37)}; }}
+QFrame#sectionRule {{ background:{role('steel', 37)}; }}
 QLabel#previewSurface, QLabel#policyPreviewSurface, QWidget#datasetReviewCanvas {{ background:{role('carbon', 250)}; border:{border_width}px solid {role('baby', border_alpha)}; color:{role('steel')}; }}
-QFrame#settingsCard:hover, QFrame#metricCard:hover {{ background:{role('cobalt', 42 if contrast else 25)}; border-color:{role('baby', 177 if contrast else 92)}; }}
+QFrame#settingsCard:hover, QFrame#metricCard:hover {{ background:{role('cobalt', 25)}; border-color:{role('baby', 92)}; }}
 QFrame#missionTaskPanel {{ background:{role('carbon', 210)}; border:1px solid {role('steel', border_alpha)}; border-radius:5px; }}
 QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{ background:{role('carbon', field_alpha)}; border:{border_width}px solid {role('steel', border_alpha)}; color:{role('ice')}; selection-background-color:{role('cobalt')}; }}
 QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color:{role('baby')}; }}
 QComboBox QAbstractItemView {{ background:{role('carbon')}; border:{border_width}px solid {role('steel')}; selection-background-color:{role('cobalt')}; color:{role('ice')}; }}
-QPushButton, QToolButton {{ background:{role('steel', 67 if contrast else 36)}; border:{border_width}px solid {role('steel', border_alpha)}; color:{role('ice')}; }}
-QPushButton:hover, QToolButton:hover {{ background:{role('cobalt', 112 if contrast else 70)}; border-color:{role('baby')}; }}
+QPushButton, QToolButton {{ background:{role('steel', 36)}; border:{border_width}px solid {role('steel', border_alpha)}; color:{role('ice')}; }}
+QPushButton:hover, QToolButton:hover {{ background:{role('cobalt', 70)}; border-color:{role('baby')}; }}
 QPushButton#primaryButton {{ background:{role('baby')}; border-color:{role('ice')}; color:{normalized_colors['carbon']}; }}
-QPushButton#dangerButton {{ background:{role('pink', 180 if contrast else 122)}; border-color:{role('pink', 208 if contrast else 130)}; color:{role('ice')}; }}
+QPushButton#dangerButton {{ background:{role('pink', 122)}; border-color:{role('pink', 130)}; color:{role('ice')}; }}
 QPushButton#navButton {{ background:transparent; border:0; border-left:3px solid transparent; }}
-QPushButton#navButton:hover {{ background:{role('cobalt', 51 if contrast else 30)}; }}
-QPushButton#navButton:checked {{ background:{role('cobalt', 96 if contrast else 58)}; border-left:3px solid {role('baby')}; color:{role('ice')}; }}
+QPushButton#navButton:hover {{ background:{role('cobalt', 30)}; }}
+QPushButton#navButton:checked {{ background:{role('cobalt', 58)}; border-left:3px solid {role('baby')}; color:{role('ice')}; }}
 QLabel#navGroup, QLabel#pageKicker, QLabel#sectionLabel, QLabel#brandKicker, QLabel#policyMetricCaption {{ color:{role('baby')}; }}
 QLabel#brandWordmark, QLabel#headerPage, QLabel#pageTitle, QLabel#fieldTitle, QLabel#metricValue {{ color:{role('ice')}; }}
 QLabel#muted, QLabel#detail, QLabel#fieldDescription, QLabel#headerProfile {{ color:{role('steel')}; }}
 QFrame#sectionDot {{ background:{role('pink')}; }}
-QFrame#settingAccent {{ background:{role('cobalt', 218 if contrast else 137)}; }}
+QFrame#settingAccent {{ background:{role('cobalt', 137)}; }}
 QLabel#statusPill {{ background:{role('cobalt', 72)}; border-color:{role('baby')}; color:{role('ice')}; }}
 QLabel#statusPill[state="running"] {{ background:{role('ultraviolet', 88)}; border-color:{role('ultraviolet')}; color:{role('ice')}; }}
 QLabel#statusPill[state="stopping"] {{ background:{role('highlight', 62)}; border-color:{role('highlight')}; color:{role('ice')}; }}
 QCheckBox::indicator:checked {{ background:{role('cobalt')}; border-color:{role('baby')}; }}
 QProgressBar::chunk {{ background:{role('ultraviolet')}; }}
-QSlider::groove:horizontal {{ height:{10 if contrast else 8}px; border-radius:3px; background:{role('steel', 92)}; }}
-QSlider::handle:horizontal {{ background:transparent; border:0; width:1px; height:{10 if contrast else 8}px; margin:0; }}
+QSlider::groove:horizontal {{ height:{8}px; border-radius:3px; background:{role('steel', 92)}; }}
+QSlider::handle:horizontal {{ background:transparent; border:0; width:1px; height:{8}px; margin:0; }}
 QSlider[barAccent="baby"]::sub-page:horizontal {{ background:{role('baby')}; border-radius:3px; }}
 QSlider[barAccent="pink"]::sub-page:horizontal {{ background:{role('pink')}; border-radius:3px; }}
 QSlider[barAccent="ultraviolet"]::sub-page:horizontal {{ background:{role('ultraviolet')}; border-radius:3px; }}
@@ -568,8 +451,8 @@ QSlider[barAccent="highlight"]::sub-page:horizontal {{ background:{role('highlig
 QSlider[barAccent="cobalt"]::sub-page:horizontal {{ background:{role('cobalt')}; border-radius:3px; }}
 QToolTip {{ background:{role('carbon')}; color:{role('ice')}; border:{border_width}px solid {role('baby')}; }}
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background:{role('steel')}; }}
-QPushButton#secondaryTabButton:checked {{ background:{role('ultraviolet', 52 if contrast else 33)}; border-bottom-color:{role('pink')}; color:{role('ice')}; }}
-""" + theme_stylesheet(theme, normalized_colors, normalized_opacities)
+QPushButton#secondaryTabButton:checked {{ background:{role('ultraviolet', 33)}; border-bottom-color:{role('pink')}; color:{role('ice')}; }}
+""" + theme_stylesheet()
 
 
 @dataclass
@@ -613,7 +496,7 @@ class Settings:
     region_y: int = DEFAULT_CAPTURE_REGION[1]
     region_width: int = DEFAULT_CAPTURE_REGION[2]
     region_height: int = DEFAULT_CAPTURE_REGION[3]
-    capture_fps: int = 30
+    capture_fps: int = SOURCE_CAPTURE_RATE
     inference_fps: int = 30
     frame_skip: int = 0
     ort_intra_op_threads: int = 0
@@ -1067,7 +950,8 @@ class InitializationWizard(QDialog):
         rates_layout = QHBoxLayout(rates)
         rates_layout.setContentsMargins(0, 0, 0, 0)
         self.capture_rate = QSpinBox()
-        self.capture_rate.setRange(1, MAX_FRAME_RATE)
+        self.capture_rate.setRange(SOURCE_CAPTURE_RATE, MAX_FRAME_RATE)
+        self.capture_rate.setSpecialValueText(self.t("Source rate"))
         self.capture_rate.setValue(self.settings.capture_fps)
         self.capture_rate.setSuffix(" fps capture")
         self.inference_rate = QSpinBox()
@@ -1300,8 +1184,8 @@ class PreviewCanvas(QLabel):
         from interface_themes import painted_role
         bounds = self.contentsRect()
         with QPainter(self) as painter:
-            painter.fillRect(bounds, QColor(painted_role(self, 'input', '#080d16')))
             if not self._frame.isNull() and not bounds.isEmpty():
+                painter.fillRect(bounds, QColor(painted_role(self, 'input', '#080d16')))
                 pixel_ratio = painter.device().devicePixelRatioF()
                 if self._native_pixels:
                     image = QImage(self._frame)
@@ -1358,7 +1242,7 @@ class FittedPreview(QWidget):
         width = max(1, self.contentsRect().width())
         frame = self.canvas._frame.size()
         if frame.isEmpty():
-            size = QSize(min(width, 440), 132)
+            size = QSize(width, max(140, min(310, int(width * 0.65))))
         else:
             max_height = max(132, self.screen().availableGeometry().height() * 3 // 5)
             size = frame.scaled(QSize(width, max_height), Qt.AspectRatioMode.KeepAspectRatio)
@@ -2671,6 +2555,7 @@ class EngineBridge(QObject):
         self._active_provider = ""
         self._has_telemetry = False
         self._preview_lossless_supported = False
+        self._source_capture_rate_supported = False
         self._shared_preview = None
         self._last_error = ""
         self._fatal_error = False
@@ -2836,7 +2721,11 @@ class EngineBridge(QObject):
 
     def apply_live_setting(self, field: str, value: object) -> bool:
         """Mirror a safe setting into the running native session, if any."""
-        if field in FRAME_RATE_FIELDS and not valid_frame_rate(value):
+        if field in FRAME_RATE_FIELDS and not valid_frame_rate(value, allow_source_rate=field == 'capture_fps'):
+            return False
+        if (self.active and field == 'capture_fps' and value == SOURCE_CAPTURE_RATE
+                and not self._source_capture_rate_supported):
+            self.message.emit("Source rate requires an updated native engine. The running session is still using its FPS cap.")
             return False
         if field in CAPTURE_FIELDS:
             value = validated_capture_field(field, value)
@@ -3003,8 +2892,8 @@ class EngineBridge(QObject):
         api_observations: bool = False,
     ) -> list[str]:
         validate_batch3(asdict(settings))
-        if not (valid_frame_rate(settings.capture_fps) and valid_frame_rate(settings.inference_fps)):
-            raise ValueError("Capture and inference rates must be positive native integers.")
+        if not (valid_frame_rate(settings.capture_fps, allow_source_rate=True) and valid_frame_rate(settings.inference_fps)):
+            raise ValueError("Capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
         from crosshair_reference import wire as crosshair_wire
         calibration_wire = crosshair_wire(settings)
         from batch6_settings import device_for
@@ -3170,7 +3059,10 @@ class EngineBridge(QObject):
             if not exclude_windows():
                 self.message.emit("Crosshair detection requires capture exclusion for VaporLock windows. Turn it off to use screen centre.")
                 self.state_changed.emit("Stopped");self._release_manual_lock_event();self.startup_rejected.emit();return
-        from native_engine_layout import supports_capture_controls, supports_lossless_preview, supports_mouse_host, supports_shared_preview
+        from native_engine_layout import (
+            supports_capture_controls, supports_lossless_preview, supports_mouse_host, supports_shared_preview,
+            supports_source_capture_rate,
+        )
         while self._provider_index < len(self._providers):
             provider = self._providers[self._provider_index]
             needs_onnx = bool(self._settings.model_path) and self._cloud_session is None
@@ -3200,6 +3092,18 @@ class EngineBridge(QObject):
                 return
             if self._mouse_host_session is not None and not supports_mouse_host(executable):
                 self.message.emit(self.mouse_host_upgrade_message(native_provider))
+                self.state_changed.emit("Stopped")
+                self._release_manual_lock_event()
+                self.startup_rejected.emit()
+                return
+            self._source_capture_rate_supported = supports_source_capture_rate(executable)
+            if self._settings.capture_fps == SOURCE_CAPTURE_RATE and not self._source_capture_rate_supported:
+                missing = (f"The {self.provider_label(native_provider)} engine needs an update for Source rate. "
+                           "Open Model Library for runtime repair or enter an FPS cap.")
+                self.message.emit(missing)
+                if self._settings.provider == "auto" and native_provider == provider:
+                    self._provider_index += 1
+                    continue
                 self.state_changed.emit("Stopped")
                 self._release_manual_lock_event()
                 self.startup_rejected.emit()
@@ -3369,12 +3273,13 @@ class EngineBridge(QObject):
                 now = time.monotonic()
                 tick = native_tick_ms()
                 if "raw_slot" in payload:
-                    if self._shared_preview is None:
+                    if self._shared_preview is None or width * height > self._shared_preview.MAX_PIXELS:
                         continue
-                    pixels = self._shared_preview.read(payload["raw_slot"], payload["frame_id"], width, height)
-                    if pixels is None:
+                    image = QImage(width, height, QImage.Format.Format_RGB32)
+                    if (image.isNull() or image.bytesPerLine() != width * 4
+                            or not self._shared_preview.copy_to(
+                                payload["raw_slot"], payload["frame_id"], width, height, image.bits())):
                         continue
-                    image = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32).copy()
                 else:
                     encoded = base64.b64decode(payload["png"] if "png" in payload else payload["jpeg"], validate=True)
                     image = None
@@ -3603,71 +3508,45 @@ class SecondarySettingsTabs(QFrame):
 
 
 class WorkspaceBackdrop(QWidget):
-    """Keep the workspace quiet so live imagery remains the visual focus."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._background = QPixmap(str(product_background_path()))
-        self._layout_mode = "smoky"
-        self._carbon = QColor(DEFAULT_UI_COLORS["carbon"])
-        self._carbon_opacity = DEFAULT_UI_OPACITIES["carbon"]
-
-    def set_appearance(self, appearance: UiAppearance, custom_palette: bool) -> None:
-        if appearance.layout != self._layout_mode:
-            assets = Path(sys._MEIPASS) / "assets" if getattr(sys, "frozen", False) else ROOT / "assets"
-            background = product_background_path() if appearance.layout == "smoky" else assets / "themes" / f"{appearance.layout}.svg"
-            self._background = QPixmap(str(background))
-        self._layout_mode = appearance.layout
-        palette = appearance_palette(appearance, custom_palette)
-        opacities = appearance.opacities if custom_palette else DEFAULT_UI_OPACITIES
-        self._carbon = QColor(normalized_ui_color(palette.get("carbon"), DEFAULT_UI_COLORS["carbon"]))
-        self._carbon_opacity = normalized_ui_opacity(opacities.get("carbon"), DEFAULT_UI_OPACITIES["carbon"])
-        self.update()
+    """Paint the navy gradient behind the Control Desk."""
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        theme = theme_for(self._layout_mode)
-        if not self._background.isNull():
-            scaled = self._background.scaled(
-                self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
-            )
-            source_x = max(0, (scaled.width() - self.width()) // 2)
-            source_y = max(0, (scaled.height() - self.height()) // 2)
-            painter.drawPixmap(self.rect(), scaled, QRect(source_x, source_y, self.width(), self.height()))
-        else:
-            painter.fillRect(self.rect(), QColor(theme.canvas))
-        # A static smoked film keeps text and controls readable without a blur
-        # effect or a flat, opaque workspace.
-        film = QColor(self._carbon)
-        base_alpha = 91 if theme.atmospheric else 0
-        film.setAlpha(round(base_alpha * self._carbon_opacity / 100.0))
-        painter.fillRect(self.rect(), film)
+        gradient = QLinearGradient(0, 0, self.width(), self.height())
+        gradient.setColorAt(0, QColor("#111c2a"))
+        gradient.setColorAt(1, QColor("#070d16"))
+        painter.fillRect(self.rect(), gradient)
         painter.end()
         super().paintEvent(event)
 
 
 PAGE_TITLES = {
-    "interface": "Interface & Language",
-    "misc": "Misc",
-    "games": "Games",
+    "interface": "Preferences",
+    "misc": "Activity & tools",
+    "games": "Games & defaults",
     "overview": "Overview",
-    "capture": "Capture",
-    "model": "Model Library",
-    "detection": "Detection",
+    "capture": "Capture & Preview",
+    "model": "Models & Profiles",
+    "detection": "Targeting",
     "selection": "Targeting",
-    "output": "Movement",
+    "output": "Aim & Output",
     "dataset": "Training Data",
     "cloud": ".cloud Studio",
     "profiles": "Profiles",
     "shortcuts": "Shortcuts",
-    "automation": "API Suite",
+    "automation": "API",
     "diagnostics": "Status & Diagnostics",
+    "overlay": "Overlay",
 }
 
-PRIMARY_PAGES = ("overview", "capture", "detection", "selection", "output", "dataset", "cloud", "diagnostics")
+PRIMARY_PAGES = ("overview", "selection", "output", "model")
+MODEL_PAGES = (("profiles", "Profiles"), ("model", "Model library"), ("games", "Games & defaults"))
+ADVANCED_PAGES = ("capture", "overlay", "diagnostics", "cloud", "dataset", "automation", "shortcuts", "interface")
 
 
 class ControlCenter(QMainWindow):
+    model_pages = MODEL_PAGES
+
     # HTTP worker threads never touch Qt widgets directly. Commands cross this
     # signal before changing capture state or settings on the UI thread.
     local_api_command = Signal(dict)
@@ -3753,7 +3632,7 @@ class ControlCenter(QMainWindow):
             9: lambda: self.hotkey_load_profile(3),
             10: self.open_setup_and_calibration,
         }
-        self.setWindowTitle("Vapor Lock · Control Center")
+        self.setWindowTitle("VaporLock · Control Desk")
         icon_path = product_icon_path()
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
@@ -3806,7 +3685,7 @@ class ControlCenter(QMainWindow):
         self.xbox_compatible_bridge.completed.connect(self.xbox_compatible_bridge_completed)
         self.xbox_compatible_bridge.session_ready.connect(self.xbox_compatible_bridge_ready)
         self.build_shell()
-        self.apply_ui_appearance(save=False)
+        self.apply_ui_appearance()
         self.build_pages()
         self.capture_interface_copy(reset=True)
         self.apply_interface_language()
@@ -3834,153 +3713,145 @@ class ControlCenter(QMainWindow):
         self._live_close = NativeCloseOwner(self)
 
     def build_shell(self) -> None:
-        root = WorkspaceBackdrop()
-        root.setObjectName("root")
-        self.workspace_root = root
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
+        self.workspace_root = WorkspaceBackdrop()
+        self.workspace_root.setObjectName("root")
+        self.setCentralWidget(self.workspace_root)
+        layout = QVBoxLayout(self.workspace_root)
+        layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
+
         top = QFrame()
         top.setObjectName("commandBar")
-        top.setProperty("monitoringToolbar", True)
-        top.setFixedHeight(72)
         self.command_bar = top
-        from mission_layout import MeasuredHeaderLayout
-        top_layout = MeasuredHeaderLayout(top)
-        top_layout.setContentsMargins(24, 10, 24, 10)
-        top_layout.setSpacing(11)
-        context_box = QVBoxLayout()
-        context_box.setSpacing(0)
-        context_kicker = QLabel("WORKSPACE")
-        context_kicker.setObjectName("headerKicker")
-        self.context_kicker = context_kicker
-        self.header_page = QLabel("Control Center")
-        self.header_page.setObjectName("headerPage")
-        self.profile_summary = QLabel("Default profile")
-        self.profile_summary.setObjectName("headerProfile")
-        self.profile_summary.hide()
-        from mission_layout import ElidedLabel
-        self.header_model = ElidedLabel()
-        self.header_model.setObjectName("headerProfile")
-        self.header_model.setTextFormat(Qt.TextFormat.PlainText)
-        self.header_model.setProperty("_vaporlock_i18n_skip", True)
-        self.header_model.setMaximumWidth(190)
-        context_box.addWidget(context_kicker)
-        context_box.addWidget(self.header_page)
-        context_box.addWidget(self.header_model)
-        top_layout.addLayout(context_box, 1)
-        quick_profile = QVBoxLayout()
-        quick_profile.setSpacing(1)
-        quick_profile_label = QLabel("QUICK PROFILE")
-        quick_profile_label.setObjectName("headerKicker")
-        self.quick_profile_label = quick_profile_label
+        top_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, top)
+        top_layout.setContentsMargins(20, 12, 20, 12)
+        top_layout.setSpacing(9)
+
+        self.desk_brand = QWidget(top)
+        brand_row = QHBoxLayout(self.desk_brand)
+        brand_row.setContentsMargins(0, 0, 0, 0)
+        brand_row.setSpacing(11)
+        logo = QLabel("V")
+        logo.setObjectName("deskBrandmark")
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setFixedSize(37, 37)
+        brand_row.addWidget(logo)
+        wordmark = QVBoxLayout()
+        wordmark.setSpacing(1)
+        name = QLabel("VaporLock")
+        name.setObjectName("monitoringBrand")
+        wordmark.addWidget(name)
+        self.desk_brand_subtitle = QLabel("COMMUNITY · CONTROL DESK")
+        self.desk_brand_subtitle.setObjectName("deskBrandSubtitle")
+        wordmark.addWidget(self.desk_brand_subtitle)
+        brand_row.addLayout(wordmark)
+        top_layout.addWidget(self.desk_brand)
+        top_layout.addStretch(1)
+
+        self.desk_selectors = QWidget(top)
+        selectors = QHBoxLayout(self.desk_selectors)
+        selectors.setContentsMargins(0, 0, 0, 0)
+        selectors.setSpacing(9)
+
+        def top_field(title: str, combo: QComboBox) -> QFrame:
+            field = QFrame()
+            field.setObjectName("deskTopField")
+            row = QHBoxLayout(field)
+            row.setContentsMargins(9, 6, 9, 6)
+            row.setSpacing(8)
+            label = QLabel(title)
+            label.setObjectName("deskTopLabel")
+            row.addWidget(label)
+            row.addWidget(combo)
+            selectors.addWidget(field)
+            return field
+
         self.profile_quick_switch = QComboBox()
         self.profile_quick_switch.setObjectName("profileQuickSwitch")
         self.profile_quick_switch.setProperty("_vaporlock_i18n_skip", True)
         self.profile_quick_switch.setToolTip("Quickly load a saved profile from any page.")
         self.profile_quick_switch.currentIndexChanged.connect(self.quick_switch_profile)
-        quick_profile.addWidget(quick_profile_label)
-        quick_profile.addWidget(self.profile_quick_switch)
-        top_layout.addLayout(quick_profile)
-        quick_model=QVBoxLayout()
-        quick_model.setSpacing(1)
-        self.quick_model_label=QLabel('MODEL')
-        self.quick_model_label.setObjectName('headerKicker')
-        self.model_quick_switch=QComboBox()
-        self.model_quick_switch.setAccessibleName('Detection model')
-        self.model_quick_switch.setProperty('_vaporlock_i18n_skip',True)
+        self.desk_profile_field = top_field("PROFILE", self.profile_quick_switch)
+        self.model_quick_switch = QComboBox()
+        self.model_quick_switch.setObjectName("modelQuickSwitch")
+        self.model_quick_switch.setAccessibleName("Detection model")
+        self.model_quick_switch.setProperty("_vaporlock_i18n_skip", True)
         self.model_quick_switch.currentIndexChanged.connect(self._select_header_model)
-        quick_model.addWidget(self.quick_model_label)
-        quick_model.addWidget(self._tuning_lock.wrap(self.model_quick_switch))
-        top_layout.addLayout(quick_model)
-        self.settings_search_button = QToolButton()
-        self.settings_search_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogContentsView))
-        self.settings_search_button.setToolTip("Search settings (Ctrl+K)")
-        self.settings_search_button.setAccessibleName("Search settings")
+        top_field("MODEL", self.model_quick_switch)
+        top_layout.addWidget(self.desk_selectors)
+        top_layout.addStretch(1)
+
+        self.desk_session_actions = QWidget(top)
+        actions = QHBoxLayout(self.desk_session_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        self.desk_status_pills = []
+        for value in ("Aim key · released", "Output · stopped", "Target · none"):
+            pill = QLabel(value)
+            pill.setObjectName("deskPill")
+            self.desk_status_pills.append(pill)
+            actions.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.start_button = QPushButton("Start session")
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.setToolTip("Start capture")
+        self.start_button.clicked.connect(self.start_capture)
+        actions.addWidget(self.start_button)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setObjectName("dangerButton")
+        self.stop_button.clicked.connect(self.stop_capture)
+        self.stop_button.setEnabled(False)
+        actions.addWidget(self.stop_button)
+        top_layout.addWidget(self.desk_session_actions)
+        layout.addWidget(top)
+
+        # The command menu and Overview reuse the same native session controls.
+        self.header_page = QLabel("Control Desk", top)
+        self.header_page.hide()
+        self.status = QLabel("READY", top)
+        self.status.hide()
+        self.session_mode_choice = QComboBox(top)
+        self.session_mode_choice.addItem("Control", "control")
+        self.session_mode_choice.addItem("Observe only", "observe")
+        self.session_mode_choice.currentIndexChanged.connect(self.change_session_mode)
+        self.session_mode_choice.hide()
+        self.settings_search_button = QToolButton(top)
         self.settings_search_button.clicked.connect(self.open_settings_search)
-        top_layout.addWidget(self.settings_search_button)
+        self.settings_search_button.hide()
         self.settings_search_action = QAction(self)
         self.settings_search_action.setShortcut(QKeySequence("Ctrl+K"))
         self.settings_search_action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         self.settings_search_action.triggered.connect(self.open_settings_search)
         self.addAction(self.settings_search_action)
-        session_mode = QVBoxLayout()
-        session_mode.setSpacing(1)
-        session_mode_label = QLabel("SESSION MODE")
-        session_mode_label.setObjectName("headerKicker")
-        self.session_mode_label = session_mode_label
-        self.session_mode_choice = QComboBox()
-        self.session_mode_choice.setObjectName("sessionModeChoice")
-        self.session_mode_choice.addItem("Control", "control")
-        self.session_mode_choice.addItem("Observe only", "observe")
-        self.session_mode_choice.setToolTip(
-            "Control permits the configured output. Observe only runs capture, detection, tracking, previews, and recording without movement, clicks, or compensation."
-        )
-        self.session_mode_choice.currentIndexChanged.connect(self.change_session_mode)
-        session_mode.addWidget(session_mode_label)
-        session_mode.addWidget(self.session_mode_choice)
-        top_layout.addLayout(session_mode)
-        self.status = QLabel("READY")
-        self.status.setObjectName("statusPill")
-        self.status.setProperty("state", "ready")
-        top_layout.addWidget(self.status)
-        self.undo_button = QToolButton()
-        self.undo_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
-        self.undo_button.setToolTip("Undo last tuning change")
-        self.undo_button.setAccessibleName("Undo last tuning change")
+        self.undo_button = QToolButton(top)
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_tuning)
-        top_layout.addWidget(self.undo_button)
-        self.save_button = QToolButton()
-        self.save_button.setObjectName('saveProfileCommand')
-        self.save_button.setStyleSheet('QToolButton#saveProfileCommand {min-width:32px; max-width:16777215px; padding:4px 12px;}')
-        self.save_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        self.save_button.setToolTip("Save profile")
-        self.save_button.setAccessibleName("Save profile")
+        self.undo_button.hide()
+        self.save_button = QToolButton(top)
         self.save_button.setText("Save profile")
-        self.save_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.save_button.clicked.connect(self.save_profile)
-        top_layout.addWidget(self.save_button)
-        top_layout.addWidget(self._tuning_lock.button())
-        self.start_button = QPushButton("Start")
-        self.start_button.setObjectName("primaryButton")
-        self.start_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-        self.start_button.setMinimumWidth(94)
-        self.start_button.setToolTip("Start capture")
-        self.start_button.clicked.connect(self.start_capture)
-        top_layout.addWidget(self.start_button)
-        self.stop_button = QPushButton("Stop")
-        self.stop_button.setObjectName("dangerButton")
-        self.stop_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
-        self.stop_button.clicked.connect(self.stop_capture)
-        self.stop_button.setEnabled(False)
-        top_layout.addWidget(self.stop_button)
-        layout.addWidget(top)
+        self.save_button.hide()
+
         shell = QFrame()
         shell.setObjectName("workspaceShell")
-        shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(0, 0, 0, 0)
-        shell_layout.setSpacing(0)
+        self._workspace_shell_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, shell)
+        self._workspace_shell_layout.setContentsMargins(0, 0, 0, 0)
+        self._workspace_shell_layout.setSpacing(0)
         self.navigation_deck = self.make_navigation_deck()
-        shell_layout.addWidget(self.navigation_deck)
-        workspace = QWidget()
-        workspace.setObjectName("workspaceBackdrop")
-        workspace_layout = QVBoxLayout(workspace)
-        workspace_layout.setContentsMargins(0, 0, 0, 0)
-        workspace_layout.setSpacing(0)
+        self._workspace_shell_layout.addWidget(self.navigation_deck)
         self.stack = QStackedWidget()
-        workspace_layout.addWidget(self.stack)
-        shell_layout.addWidget(workspace, 1)
+        self._workspace_shell_layout.addWidget(self.stack, 1)
         layout.addWidget(shell, 1)
         layout.addWidget(self.make_telemetry_strip())
         self.refresh_profile_quick_switch()
         self.update_header_density()
+        self.update_navigation_density()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, "command_bar"):
             self.update_header_density()
+        if hasattr(self, "navigation_deck"):
+            self.update_navigation_density()
         self.update_telemetry_layout()
 
     def queue_telemetry_layout(self) -> None:
@@ -4033,145 +3904,179 @@ class ControlCenter(QMainWindow):
         self.telemetry_scroll.setFixedHeight(height + (self.telemetry_scroll.horizontalScrollBar().sizeHint().height() if overflow else 0))
 
     def update_header_density(self) -> None:
-        compact = self.width() < 1160
-        self.save_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.save_button.setText(self.t('Save profile'))
-        for label in (self.quick_profile_label, self.session_mode_label, self.quick_model_label):
-            label.show()
-        self.command_bar.layout().setContentsMargins(*(14, 10, 14, 10) if compact else (24, 10, 24, 10))
-        self.command_bar.layout().setSpacing(8 if compact else 11)
-        if hasattr(self, "overview_release"):
-            self.overview_release.setVisible(False)
-        coordinator = getattr(self, '_live_coordinator', None)
-        if coordinator is not None:
-            coordinator._size_command_row()
+        width = self.width()
+        scale = float(getattr(self._live_owner, "_scale", "1"))
+        compact = width < 800 * scale
+        self.desk_profile_field.setVisible(width >= 585 * scale)
+        self.desk_brand_subtitle.setVisible(not compact)
+        for pill in self.desk_status_pills:
+            pill.setVisible(width >= 1080 * scale)
+        header = self.command_bar.layout()
+        header.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
+        header.setContentsMargins(*(12, 9, 12, 9) if compact else (20, 12, 20, 12))
+        header.setStretch(1, int(not compact))
+        header.setStretch(3, int(not compact))
+        height = max(round(154 * scale), header.minimumSize().height()) if compact else round(72 * scale)
+        self.command_bar.setFixedHeight(height)
 
     def make_navigation_deck(self) -> QWidget:
         from mission_layout import ActionFlow, ActionRow
 
         deck = QFrame()
         deck.setObjectName("monitoringNavigation")
-        deck_layout = QHBoxLayout(deck)
-        deck_layout.setContentsMargins(18, 7, 18, 7)
-        deck_layout.setSpacing(15)
-        brand = QLabel("VaporLock")
-        brand.setObjectName("monitoringBrand")
-        deck_layout.addWidget(brand)
+        deck_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, deck)
+        deck_layout.setContentsMargins(12, 17, 12, 14)
+        deck_layout.setSpacing(12)
+        self.desk_nav_label = QLabel("WORKSPACE")
+        self.desk_nav_label.setObjectName("deskNavLabel")
+        self.desk_nav_label.setContentsMargins(10, 7, 0, 0)
+        deck_layout.addWidget(self.desk_nav_label)
+
         tabs = ActionRow()
-        layout = ActionFlow(tabs)
-        layout.setSpacing(5)
+        flow = ActionFlow(tabs)
+        flow.setSpacing(4)
         for key in PRIMARY_PAGES:
-            title = PAGE_TITLES[key]
-            button = QPushButton(title)
+            button = QPushButton(PAGE_TITLES[key])
             button.setObjectName("monitoringTab")
             button.setCheckable(True)
-            button.setToolTip(title)
-            button.clicked.connect(lambda _checked=False, page=key: self.show_page(page))
+            button.clicked.connect(lambda _checked=False, page=key: self.show_page("profiles" if page == "model" else page))
             self.nav[key] = button
-            layout.addWidget(button)
-        deck_layout.addWidget(tabs, 1)
+            flow.addWidget(button)
+        self.desk_nav_tabs = tabs
+        deck_layout.addWidget(tabs)
+        deck_layout.addStretch(1)
+
+        self.desk_advanced_toggle = QToolButton()
+        self.desk_advanced_toggle.setObjectName("deskAdvanced")
+        self.desk_advanced_toggle.setText("Advanced workspace")
+        self.desk_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.desk_advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.desk_advanced_toggle.setCheckable(True)
+        self.desk_advanced_toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.desk_advanced_toggle.toggled.connect(self._desk_toggle_advanced)
+        deck_layout.addWidget(self.desk_advanced_toggle)
+        advanced = QWidget()
+        advanced.setObjectName("deskAdvancedList")
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(3)
+        for key in (*ADVANCED_PAGES[:-1], "guide", ADVANCED_PAGES[-1]):
+            button = QPushButton("Settings guide" if key == "guide" else PAGE_TITLES[key])
+            button.setObjectName("monitoringTab")
+            if key == "guide":
+                button.clicked.connect(lambda _checked=False: self.open_settings_guide())
+            else:
+                button.setCheckable(True)
+                button.clicked.connect(lambda _checked=False, page=key: self.show_page(page))
+                self.nav[key] = button
+            advanced_layout.addWidget(button)
+        self.desk_advanced_scroll = QScrollArea()
+        self.desk_advanced_scroll.setObjectName("deskAdvancedScroll")
+        self.desk_advanced_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.desk_advanced_scroll.setWidgetResizable(True)
+        self.desk_advanced_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.desk_advanced_scroll.setWidget(advanced)
+        self.desk_advanced_scroll.viewport().setAutoFillBackground(False)
+        self.desk_advanced_scroll.hide()
+        deck_layout.addWidget(self.desk_advanced_scroll)
+
+        self.desk_sidebar_status = QFrame()
+        self.desk_sidebar_status.setObjectName("deskSidebarStatus")
+        status = QGridLayout(self.desk_sidebar_status)
+        status.setContentsMargins(10, 11, 0, 0)
+        status.setVerticalSpacing(5)
+        self.desk_sidebar_values = {}
+        for i, (key, title) in enumerate((("engine", "Engine"), ("mode", "Session mode"), ("output", "Output device"))):
+            caption = QLabel(title)
+            caption.setObjectName("deskSideLabel")
+            value = QLabel()
+            value.setObjectName("deskSideValue")
+            value.setWordWrap(True)
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            status.addWidget(caption, i, 0)
+            status.addWidget(value, i, 1)
+            self.desk_sidebar_values[key] = value
+        deck_layout.addWidget(self.desk_sidebar_status)
+        deck_layout.addWidget(self.make_tools_menu())
         return deck
 
+    def _desk_toggle_advanced(self, checked: bool) -> None:
+        self.desk_advanced_scroll.setVisible(checked and bool(self.navigation_deck.property("navigationRail")))
+        self.desk_advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow)
+
+    def make_tools_menu(self) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("monitoringMore")
+        button.setText("Advanced workspace")
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(button)
+        menu.setObjectName("monitoringPageMenu")
+        for key in ADVANCED_PAGES[:-1]:
+            menu.addAction(PAGE_TITLES[key], lambda page=key: self.show_page(page))
+        menu.addAction("Settings guide", lambda: self.open_settings_guide())
+        menu.addAction(PAGE_TITLES["interface"], lambda: self.show_page("interface"))
+        button.setMenu(menu)
+        self.more_tabs_button = button
+        return button
+
+    def update_navigation_density(self) -> None:
+        self.desk_advanced_scroll.setFixedHeight(min(392, max(100, self.height() - 405)))
+        rail = self.width() >= 800 and self._workspace_shell_layout.indexOf(self.navigation_deck) >= 0
+        if self.navigation_deck.property("navigationRail") == rail:
+            return
+        self.navigation_deck.setProperty("navigationRail", rail)
+        self._workspace_shell_layout.setDirection(
+            QBoxLayout.Direction.LeftToRight if rail else QBoxLayout.Direction.TopToBottom)
+        deck = self.navigation_deck.layout()
+        deck.setDirection(QBoxLayout.Direction.TopToBottom if rail else QBoxLayout.Direction.LeftToRight)
+        deck.setContentsMargins(*(12, 17, 12, 14) if rail else (8, 8, 8, 8))
+        deck.setStretch(deck.indexOf(self.desk_nav_tabs), int(not rail))
+        deck.setStretch(2, int(rail))
+        self.navigation_deck.setMinimumWidth(218 if rail else 0)
+        self.navigation_deck.setMaximumWidth(218 if rail else 16777215)
+        for key in PRIMARY_PAGES:
+            self.nav[key].setMinimumWidth(190 if rail else 0)
+        for widget in (self.desk_nav_label, self.desk_advanced_toggle, self.desk_sidebar_status):
+            widget.setVisible(rail)
+        self.more_tabs_button.setVisible(not rail)
+        self._desk_toggle_advanced(self.desk_advanced_toggle.isChecked())
+        self.navigation_deck.style().unpolish(self.navigation_deck)
+        self.navigation_deck.style().polish(self.navigation_deck)
+
     def make_telemetry_strip(self) -> QWidget:
-        strip = QFrame()
-        self.telemetry_strip = strip
-        strip.setObjectName("telemetryStrip")
-        layout = QGridLayout(strip)
-        layout.setSizeConstraint(QGridLayout.SizeConstraint.SetNoConstraint)
-        self.telemetry_widgets = []
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(8)
-
-        def add_metric(caption: str, value: str) -> QLabel:
-            group = QWidget()
-            group_layout = QHBoxLayout(group)
-            group_layout.setContentsMargins(0, 0, 0, 0)
-            group_layout.setSpacing(6)
-            label = QLabel(caption)
-            label.setObjectName("hudLabel")
-            label.setWordWrap(True)
-            metric = QLabel(value)
-            metric.setObjectName("hudValue")
-            metric.setWordWrap(True)
-            group_layout.addWidget(label)
-            group_layout.addWidget(metric)
-            layout.addWidget(group, 0, len(self.telemetry_widgets))
-            self.telemetry_widgets.append(group)
-            return metric
-
-        self.hud_state = add_metric("Session state", self.t('Stopped'))
-        self.hud_state.setObjectName('missionFooterState')
-        self.hud_output = add_metric("Output state", self.t('Idle'))
-        self.hud_output.setObjectName('missionFooterState')
-        self.hud_rate = add_metric("RATE", "--")
-        self.hud_inference = add_metric("INFERENCE", "--")
-        self.hud_tracks = add_metric("TRACKS", "0")
-        community = QLabel('<a style="color:#7dbcf5" href="https://discord.gg/eWVvtuRz4T">COMMUNITY</a>')
-        community.setObjectName("hudLabel")
-        community.setProperty("_vaporlock_i18n_skip", True)
-        community.setOpenExternalLinks(_NATIVE_INJECTION is None)
-        community.setEnabled(_NATIVE_INJECTION is None)
-        self.community_link = community
-        layout.addWidget(community, 0, len(self.telemetry_widgets))
-        self.telemetry_widgets.append(community)
-        edition = QLabel(PRODUCT_VERSION)
-        edition.setObjectName("hudLabel")
-        edition.setProperty("_vaporlock_i18n_skip", True)
-        self.edition_summary = edition
-        edition.setWordWrap(True)
-        layout.addWidget(edition, 0, len(self.telemetry_widgets))
-        self.telemetry_widgets.append(edition)
-        scroll = self.telemetry_scroll = QScrollArea()
-        scroll.setObjectName('telemetryScroll')
-        scroll.setAccessibleName('Session status')
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        scroll.setWidget(strip)
-        scroll.viewport().installEventFilter(self)
-        strip.setAutoFillBackground(False)
         footer = QFrame()
         footer.setObjectName("monitoringFooter")
-        footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(0, 0, 14, 4)
-        footer_layout.setSpacing(8)
-        footer_layout.addWidget(scroll, 1)
-        self.donation_link = QLabel('<a style="color:#7dbcf5" href="https://vaporunlocked.github.io/donations.github.io/">Donate</a>')
-        self.donation_link.setObjectName("hudLabel")
-        self.donation_link.setProperty("_vaporlock_i18n_skip", True)
-        self.donation_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        self.donation_link.setOpenExternalLinks(_NATIVE_INJECTION is None)
-        self.donation_link.setEnabled(_NATIVE_INJECTION is None)
-        footer_layout.addWidget(self.donation_link, 0, Qt.AlignmentFlag.AlignBottom)
-
-        self.language_choice = QComboBox()
-        self.language_choice.setObjectName("languageChoice")
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(17, 4, 17, 4)
+        row.setSpacing(12)
+        edition = QLabel(f"VaporLock · Community  {PRODUCT_VERSION}")
+        edition.setObjectName("hudLabel")
+        row.addWidget(edition)
+        row.addStretch(1)
+        self.community_link = QLabel('<a style="color:#73c9ef" href="https://discord.gg/eWVvtuRz4T">Community</a>')
+        self.donation_link = QLabel('<a style="color:#73c9ef" href="https://vaporunlocked.github.io/donations.github.io/">Donate</a>')
+        for link in (self.community_link, self.donation_link):
+            link.setObjectName("hudLabel")
+            link.setProperty("_vaporlock_i18n_skip", True)
+            link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            link.setOpenExternalLinks(_NATIVE_INJECTION is None)
+            link.setEnabled(_NATIVE_INJECTION is None)
+            row.addWidget(link)
+        self.language_choice = QComboBox(footer)
         self.language_choice.setProperty("_vaporlock_i18n_skip", True)
-        for name, code in LANGUAGE_OPTIONS:
-            self.language_choice.addItem(name, code)
+        for title, code in LANGUAGE_OPTIONS:
+            self.language_choice.addItem(title, code)
         self.language_choice.setCurrentIndex(self.language_choice.findData(self.ui_language))
         self.language_choice.currentIndexChanged.connect(self.language_changed)
-        footer_layout.addWidget(self.language_choice, 0, Qt.AlignmentFlag.AlignBottom)
-
-        self.more_tabs_button = QToolButton()
-        self.more_tabs_button.setObjectName("monitoringMore")
-        self.more_tabs_button.setText("More tabs")
-        self.more_tabs_button.setToolTip("Open the remaining Vapor Lock tabs")
-        self.more_tabs_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(self.more_tabs_button)
-        menu.setObjectName("monitoringPageMenu")
-        for key in ("model", "games", "profiles", "shortcuts", "automation", "misc", "interface"):
-            action = menu.addAction(PAGE_TITLES[key])
-            action.setCheckable(True)
-            action.triggered.connect(lambda _checked=False, page=key: self.show_page(page))
-            self.nav[key] = action
-        menu.addSeparator()
-        menu.addAction("Settings guide", lambda: self.open_settings_guide())
-        self.more_tabs_button.setMenu(menu)
-        footer_layout.addWidget(self.more_tabs_button, 0, Qt.AlignmentFlag.AlignBottom)
-        self.update_telemetry_layout()
+        self.language_choice.hide()
+        self.hud_state = QLabel(footer)
+        self.hud_output = QLabel(footer)
+        self.hud_rate = QLabel(footer)
+        self.hud_inference = QLabel(footer)
+        self.hud_tracks = QLabel(footer)
+        for label in (self.hud_state, self.hud_output, self.hud_rate, self.hud_inference, self.hud_tracks):
+            label.hide()
+        footer.setFixedHeight(32)
         return footer
 
     def navigation_icon(self, page: str):
@@ -4187,7 +4092,7 @@ class ControlCenter(QMainWindow):
         content.setObjectName("pageContent")
         content.setMinimumWidth(0)
         outer = QVBoxLayout(content)
-        outer.setContentsMargins(*(22, 18, 22, 25) if self.ui_appearance.layout == "contrast" else (27, 12, 27, 12))
+        outer.setContentsMargins(24, 23, 24, 20)
         outer.setSpacing(0)
         from mission_layout import FitColumn
         column = FitColumn()
@@ -4196,10 +4101,24 @@ class ControlCenter(QMainWindow):
         from mission_layout import FitVBox
         layout = FitVBox(column)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(9)
+        layout.setSpacing(12)
         outer.addWidget(column)
-        # The selected navigation identifies this workspace. Retain its name
-        # for accessibility without a second visible title/introduction stack.
+        if include_heading:
+            heading = QFrame()
+            heading.setObjectName("pageHeading")
+            row = QHBoxLayout(heading)
+            row.setContentsMargins(0, 0, 0, 4)
+            copy = QVBoxLayout()
+            copy.setSpacing(4)
+            name = QLabel(title)
+            name.setObjectName("pageTitle")
+            description = QLabel(subtitle)
+            description.setObjectName("pageSubtitle")
+            description.setWordWrap(True)
+            copy.addWidget(name)
+            copy.addWidget(description)
+            row.addLayout(copy, 1)
+            layout.addWidget(heading)
         scroll.setAccessibleName(self.t(title))
         scroll.setAccessibleDescription(self.t(subtitle))
         content.setAccessibleName(self.t(title))
@@ -4342,12 +4261,9 @@ class ControlCenter(QMainWindow):
     def update_profile_summary(self) -> None:
         cloud_suite=getattr(self,'_cloud_suite',None)
         if cloud_suite is not None:cloud_suite.invalidate_recipe_if_changed()
-        if self._profile_change_suffix:
-            self.profile_summary.setText(f"{self.settings.profile_name} · {self.t(self._profile_change_suffix)}")
-        elif self.settings.profile_name.casefold() == "default":
-            self.profile_summary.setText(self.t("Default profile"))
-        else:
-            self.profile_summary.setText(self.settings.profile_name)
+        name = self.settings.profile_name
+        suffix = f" · {self.t(self._profile_change_suffix)}" if self._profile_change_suffix else ""
+        self.profile_quick_switch.setToolTip(name + suffix)
         self.refresh_profile_quick_switch()
 
     def refresh_profile_quick_switch(self) -> None:
@@ -4391,27 +4307,14 @@ class ControlCenter(QMainWindow):
         if candidate.is_file() and self.load_profile_path(candidate):
             self.log("INFO", f"Quick profile loaded: {candidate.name}")
 
-    def apply_ui_appearance(self, *, save: bool = True) -> None:
-        if self.ui_appearance.layout not in THEMES:
-            self.ui_appearance.layout = "smoky"
-        contrast = theme_for(self.ui_appearance.layout).high_contrast
-        self.ui_appearance.colors = {
-            name: normalized_ui_color(self.ui_appearance.colors.get(name), fallback)
-            for name, fallback in DEFAULT_UI_COLORS.items()
-        }
-        self.ui_appearance.opacities = {
-            name: normalized_ui_opacity(self.ui_appearance.opacities.get(name), fallback)
-            for name, fallback in DEFAULT_UI_OPACITIES.items()
-        }
-        if save and not save_ui_appearance(self.ui_appearance):
-            self.log("WARN", "Windows could not save the interface appearance preference.")
+    def apply_ui_appearance(self) -> None:
         scale = getattr(self._live_owner, '_scale', '1')
         from monitoring_styles import monitoring_stylesheet
         palette = appearance_palette(self.ui_appearance, True)
-        self.setStyleSheet(scaled_native_stylesheet(ui_stylesheet(self.ui_appearance, True), scale)
-                           + monitoring_stylesheet(self.ui_appearance, palette, scale))
-        if hasattr(self, "workspace_root"):
-            self.workspace_root.set_appearance(self.ui_appearance, True)
+        stylesheet = (scaled_native_stylesheet(ui_stylesheet(self.ui_appearance, True), scale)
+                      + monitoring_stylesheet(self.ui_appearance, palette, scale))
+        if self.styleSheet() != stylesheet:
+            self.setStyleSheet(stylesheet)
         self.refresh_session_cockpit()
         cloud_workspace=getattr(getattr(self,'_cloud_suite',None),'workspace',None)
         if cloud_workspace is not None:cloud_workspace.apply_palette()
@@ -4450,12 +4353,7 @@ class ControlCenter(QMainWindow):
         if hasattr(self, "community_link"):
             self._tuning_lock.refresh()
             self.community_link.setText(f'<a style="color:{palette["baby"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>')
-        if hasattr(self, "palette_status"):
-            customized = (palette != theme_for(self.ui_appearance.layout).palette() or self.ui_appearance.opacities != DEFAULT_UI_OPACITIES)
-            self.palette_status.setText(self.t("Customized palette" if customized else "Theme defaults"))
-        if hasattr(self, "command_bar"):
-            self.command_bar.setFixedHeight(round((78 if contrast else 72) * float(scale)))
-        margins = (22, 18, 22, 25) if contrast else (27, 12, 27, 12)
+        margins = (25, 23, 25, 28) if self.width() >= 800 else (16, 16, 16, 20)
         for content in self.findChildren(QWidget, "pageContent"):
             if content.layout() is not None:
                 content.layout().setContentsMargins(*margins)
@@ -4468,117 +4366,6 @@ class ControlCenter(QMainWindow):
 
         self.update_telemetry_layout()
         self.update_header_density()
-
-    def appearance_layout_changed(self, index: int) -> None:
-        if not hasattr(self, "interface_layout_choice"):
-            return
-        layout_mode = str(self.interface_layout_choice.itemData(index) or "smoky")
-        if layout_mode == self.ui_appearance.layout:
-            return
-        if layout_mode not in THEMES:
-            return
-        self.ui_appearance.custom_palettes[self.ui_appearance.layout] = {
-            "colors": dict(self.ui_appearance.colors), "opacities": dict(self.ui_appearance.opacities)}
-        self.ui_appearance.layout = layout_mode
-        saved = self.ui_appearance.custom_palettes.get(layout_mode, {})
-        colors = saved.get("colors", {}) if isinstance(saved.get("colors", {}), dict) else {}
-        opacities = saved.get("opacities", {}) if isinstance(saved.get("opacities", {}), dict) else {}
-        self.ui_appearance.colors = {name: normalized_ui_color(colors.get(name), fallback) for name, fallback in theme_for(layout_mode).palette().items()}
-        self.ui_appearance.opacities = {name: normalized_ui_opacity(opacities.get(name), fallback) for name, fallback in DEFAULT_UI_OPACITIES.items()}
-        self.apply_ui_appearance()
-        for role, editor in getattr(self, "_ui_palette_inputs", {}).items():
-            editor.setText(self.ui_appearance.colors[role])
-        for role, editor in getattr(self, "_ui_palette_opacity_inputs", {}).items():
-            editor.set_value(self.ui_appearance.opacities[role])
-
-    def ui_palette_editor(self, role: str) -> QWidget:
-        control = QWidget()
-        control.setMinimumWidth(390)
-        column = QVBoxLayout(control)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(6)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        palette = appearance_palette(self.ui_appearance, True)
-        opacities = self.ui_appearance.opacities
-        value = QLineEdit(palette.get(role, DEFAULT_UI_COLORS[role]))
-        value.setMaxLength(7)
-        value.setMinimumWidth(106)
-        swatch = QToolButton()
-        swatch.setText("…")
-        swatch.setToolTip(self.t("Choose color"))
-
-        def refresh_swatch() -> None:
-            color = normalized_ui_color(value.text(), DEFAULT_UI_COLORS[role])
-            swatch.setStyleSheet(f"QToolButton {{ background:{color}; border:1px solid {DEFAULT_UI_COLORS['ice']}; }}")
-
-        def commit() -> None:
-            candidate = QColor(value.text().strip())
-            if not candidate.isValid():
-                value.setText(self.ui_appearance.colors.get(role, DEFAULT_UI_COLORS[role]))
-                refresh_swatch()
-                return
-            normalized = candidate.name(QColor.NameFormat.HexRgb)
-            value.setText(normalized)
-            self.ui_appearance.colors[role] = normalized
-            refresh_swatch()
-            self.apply_ui_appearance()
-
-        def choose() -> None:
-            selected = QColorDialog.getColor(QColor(value.text().strip()), self, self.t("Choose interface color"))
-            if selected.isValid():
-                value.setText(selected.name(QColor.NameFormat.HexRgb))
-                commit()
-
-        value.editingFinished.connect(commit)
-        value.textChanged.connect(refresh_swatch)
-        swatch.clicked.connect(choose)
-        row.addWidget(value, 1)
-        row.addWidget(swatch)
-        opacity_row = QHBoxLayout()
-        opacity_row.setContentsMargins(0, 0, 0, 0)
-        opacity_label = QLabel("Opacity")
-        opacity_label.setObjectName("policyControlLabel")
-        opacity_label.setMinimumWidth(52)
-        opacity = RangeControl(0, 100, opacities.get(role, DEFAULT_UI_OPACITIES[role]), 0, " %")
-        opacity.setProperty("appliedOpacity", normalized_ui_opacity(opacity.spin.value()))
-
-        def stage_opacity(number: float) -> None:
-            self.ui_appearance.opacities[role] = normalized_ui_opacity(number)
-
-        def commit_opacity() -> None:
-            current = normalized_ui_opacity(opacity.spin.value())
-            self.ui_appearance.opacities[role] = current
-            if current == opacity.property("appliedOpacity"):
-                return
-            opacity.setProperty("appliedOpacity", current)
-            self.apply_ui_appearance()
-
-        # Restyling the complete control center is intentionally deferred. A
-        # slider drag or repeated spin-button clicks can emit dozens of value
-        # changes; applying once at interaction completion keeps the UI live.
-        opacity.changed.connect(stage_opacity)
-        opacity.slider.sliderReleased.connect(commit_opacity)
-        opacity.spin.editingFinished.connect(commit_opacity)
-        opacity_row.addWidget(opacity_label)
-        opacity_row.addWidget(opacity, 1)
-        column.addLayout(row)
-        column.addLayout(opacity_row)
-        self._ui_palette_inputs[role] = value
-        self._ui_palette_opacity_inputs[role] = opacity
-        refresh_swatch()
-        return control
-
-    def reset_ui_palette(self) -> None:
-        self.ui_appearance.colors = theme_for(self.ui_appearance.layout).palette()
-        self.ui_appearance.opacities = dict(DEFAULT_UI_OPACITIES)
-        for role, editor in getattr(self, "_ui_palette_inputs", {}).items():
-            editor.setText(self.ui_appearance.colors[role])
-        for role, editor in getattr(self, "_ui_palette_opacity_inputs", {}).items():
-            editor.set_value(DEFAULT_UI_OPACITIES[role])
-            editor.setProperty("appliedOpacity", DEFAULT_UI_OPACITIES[role])
-        self.apply_ui_appearance()
-        QTimer.singleShot(0, self.rebuild_pages)
 
     def capture_interface_copy(self, *, reset: bool = False) -> None:
         if reset:
@@ -4608,6 +4395,10 @@ class ControlCenter(QMainWindow):
                     QFontDatabase.addApplicationFont(str(fonts / name))
             self._chinese_fonts_loaded = True
         self.interface_translator.apply(self.ui_language)
+        if hasattr(self, "capture_rate_editor"):
+            self.capture_rate_editor.setSpecialValueText(self.t("Source rate"))
+        if hasattr(self, "_desk_overview"):
+            self._desk_overview.rates["capture_fps"].setSpecialValueText(self.t("Source rate"))
         for control in self.findChildren(QCheckBox):
             if control.property('missionStateCaption'):control.setText(self.t('On' if control.isChecked() else 'Off'))
         for panel_name in ('game_cards', 'profile_cards'):
@@ -4629,13 +4420,9 @@ class ControlCenter(QMainWindow):
             if source_title:
                 kicker.setText(f"VAPOR LOCK / {self.t(str(source_title)).upper()}")
         self.header_page.setText(self.t(PAGE_TITLES.get(self.current_route, "Control Center")))
-        self.setWindowTitle(f"Vapor Lock · {self.t('Control Center')}")
-        self.edition_summary.setText(PRODUCT_VERSION)
-        self.edition_summary.setToolTip(f"Vapor Lock {PRODUCT_VERSION}")
-        if hasattr(self, "overview_release"):
-            self.overview_release.setText(f"Vapor Lock {PRODUCT_VERSION}")
+        self.setWindowTitle(f"VaporLock · {self.t('Control Desk')}")
         self.community_link.setText(
-            f'<a style="color:{appearance_palette(self.ui_appearance, True)["baby"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>'
+            f'<a style="color:{CONTROL_DESK_COLORS["cobalt"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>'
         )
         self.update_profile_summary()
         self.status.setText(self.localized_engine_state(self._last_engine_state).upper())
@@ -4707,6 +4494,12 @@ class ControlCenter(QMainWindow):
         RangeControl._accent_index = 0
         from vlui_numeric_native import NativeNumericRegistry
         self._numeric_registry = NativeNumericRegistry(self, RangeControl)
+        self._desk_capture_rates = {}
+        self._desk_crop_fields = {}
+        self._desk_preview_enabled = None
+        self._desk_native_pixels = None
+        self._desk_pipeline_status = {}
+        self._desk_diagnostics_status = {}
         from vlui_discrete_native import NativeDiscreteRegistry, fixed_bindings
         self._discrete_registry = NativeDiscreteRegistry(self, fixed_bindings())
         from profile_cards_ui import games_page
@@ -4714,14 +4507,16 @@ class ControlCenter(QMainWindow):
         self.pages = {
             "games": games_page(self),
             "overview": self.overview_page(), "model": self.model_page(),
-            "capture": self.capture_page(), "detection": self.detection_page(),
+            "capture": self.capture_page(),
             "selection": self.selection_page(), "output": self.output_page(),
             "dataset": self.dataset_page(),
             "cloud": self.cloud_studio_page(),
             "profiles": self.profiles_page(), "shortcuts": self.shortcuts_page(), "automation": self.automation_page(), "diagnostics": self.diagnostics_page(),
             "misc": misc_page(self),
         }
-        self.pages['interface']=self._interface_page
+        self.pages["interface"] = self._interface_page
+        self.pages["overlay"] = self._overlay_page
+        self._desk_overview.sync_providers(self.provider_choice)
         self.model_quick_switch.blockSignals(True)
         self.model_quick_switch.setModel(self.model_library.model())
         self.model_quick_switch.setCurrentIndex(self.model_library.currentIndex())
@@ -4730,7 +4525,7 @@ class ControlCenter(QMainWindow):
             self.stack.addWidget(page)
         self._numeric_registry.seal(self.stack)
         self._discrete_registry.seal(self.stack)
-        self.apply_ui_appearance(save=False)
+        self.apply_ui_appearance()
 
     def rebuild_pages(self) -> None:
         route = self.current_route
@@ -4762,7 +4557,6 @@ class ControlCenter(QMainWindow):
         self.apply_interface_language()
         self.show_page(route)
         self.log_view.setPlainText(log_text)
-        self._refresh_monitoring_activity()
         for attribute in ("preview_view", "policy_preview_view"):
             if hasattr(self, attribute):
                 getattr(self, attribute).set_frame(frame)
@@ -4773,154 +4567,36 @@ class ControlCenter(QMainWindow):
                 QTimer.singleShot(0, lambda page=page, value=scrolls[key]: page.verticalScrollBar().setValue(value))
 
     def overview_page(self) -> QWidget:
-        page, overview_layout = self.new_page("Session monitor", "Monitor live capture, pipeline timing and output status.")
-        from mission_layout import ActionFlow, ActionRow, TaskCard, TaskColumns
+        from control_desk_ui import Overview, label
+        from mission_layout import TaskCard
 
-        overview_columns = TaskColumns(proportions=(60, 40))
-        self._monitoring_columns = overview_columns
-        overview_layout.addWidget(overview_columns, 1)
-        for panel in (overview_columns.left, overview_columns.right):
-            panel.setObjectName("missionTaskColumn")
-
-        preview_card = TaskCard("Live preview", "display")
-        preview_card.setObjectName("monitoringPreview")
-        self._overview_preview_slot = preview_card.body
-        overview_columns.left_layout.addWidget(preview_card)
-
-        activity_card = TaskCard("Session activity", "pulse")
-        activity_card.setObjectName("monitoringActivity")
-        self._monitoring_activity = QLabel()
-        self._monitoring_activity.setObjectName("detail")
-        self._monitoring_activity.setProperty("_vaporlock_i18n_skip", True)
-        self._monitoring_activity.setTextFormat(Qt.TextFormat.PlainText)
-        self._monitoring_activity.setWordWrap(True)
-        self._monitoring_activity.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        activity_card.body.addWidget(self._monitoring_activity)
-        overview_columns.left_layout.addWidget(activity_card)
-        overview_columns.left_layout.addStretch(1)
-
-        metrics = QFrame()
-        metrics.setObjectName("monitoringMetrics")
-        metrics_grid = QGridLayout(metrics)
-        metrics_grid.setContentsMargins(0, 0, 0, 0)
-        metrics_grid.setSpacing(8)
-        self._monitoring_metrics = {}
-        for index, (key, title) in enumerate((
-            ("capture", "Capture rate"), ("inference", "Detection time"),
-            ("tracks", "Active tracks"), ("output", "Output state"),
-        )):
-            card, value = self.metric_card(title)
-            card.setObjectName("monitoringMetric")
-            value.setObjectName("monitoringValue")
-            value.setWordWrap(True)
-            self._monitoring_metrics[key] = value
-            metrics_grid.addWidget(card, index // 2, index % 2)
-        metrics_grid.setColumnStretch(0, 1)
-        metrics_grid.setColumnStretch(1, 1)
-        self.metric_tracks = self._monitoring_metrics["tracks"]
-        overview_columns.right_layout.addWidget(metrics)
-
-        def add_readout(card: QVBoxLayout, title: str) -> QLabel:
-            row = QHBoxLayout()
-            caption = QLabel(title)
-            caption.setObjectName("detail")
-            caption.setWordWrap(True)
-            value = QLabel()
-            value.setObjectName("monitoringTimingValue")
-            value.setWordWrap(True)
-            value.setTextFormat(Qt.TextFormat.PlainText)
-            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(caption, 1)
-            row.addWidget(value, 1)
-            card.addLayout(row)
-            return value
-
-        timing = TaskCard("Pipeline timing", "pulse")
-        timing.setObjectName("monitoringPipeline")
-        timing.body.setContentsMargins(14, 12, 14, 12)
-        timing.body.setSpacing(5)
-        self._monitoring_timing = {
-            key: add_readout(timing.body, title) for key, title in (
-                ("capture_ms", "Capture"), ("preprocess_ms", "Preprocessing"),
-                ("model_ms", "Model"), ("postprocess_ms", "Postprocessing"), ("tracking_ms", "Tracking"),
-            )
-        }
-        self.metric_fps = add_readout(timing.body, "Processing rate")
-        self.metric_fps.setText("-")
-        overview_columns.right_layout.addWidget(timing)
-
-        config_card = TaskCard("Current configuration", "gear")
-        config_card.setObjectName("monitoringReadiness")
-        config_card.body.setContentsMargins(14, 12, 14, 12)
-        config_card.body.setSpacing(5)
-        self.metric_state = add_readout(config_card.body, "Session state")
+        page, overview_layout = self.new_page("Overview",
+            "Your session at a glance. Check the pipeline, inspect the preview and start when everything is ready.")
+        heading = overview_layout.itemAt(0).widget()
+        tag = label("LOCAL SESSION", "deskTag")
+        tag.setProperty("tone", "mint")
+        heading.layout().addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
+        self._desk_overview = Overview(self, overview_layout)
+        self.metric_state = self._desk_overview.metrics["state"][0]
         self.metric_state.setText(self.localized_engine_state(self._last_engine_state))
-        self.metric_target = add_readout(config_card.body, "Current lock")
-        self.metric_target.setText(self.t("No lock"))
-        self.readiness = QLabel()
-        self.readiness.setObjectName("signalValue")
+        self.readiness = QLabel(page)
         self.readiness.setTextFormat(Qt.TextFormat.PlainText)
-        self.readiness.setWordWrap(True)
-        config_card.body.addWidget(self.readiness)
-        self.readiness_detail = QLabel("Local session status", config_card)
-        self.readiness_detail.setObjectName("detail")
-        self.readiness_detail.setToolTip("The control center exchanges lightweight commands and telemetry with the native engine.")
-        self.readiness_detail.hide()
-        self.overview_configuration = QLabel()
-        self.overview_configuration.setTextFormat(Qt.TextFormat.PlainText)
-        self.overview_configuration.setWordWrap(True)
-        config_card.body.addWidget(self.overview_configuration)
-        self.session_cockpit = {
-            key: (add_readout(config_card.body, caption), None)
-            for key, caption in (("frame", "Capture source"), ("output", "Movement output"))
-        }
-        self.session_cockpit["pipeline"] = (add_readout(config_card.body, "Model readiness"), None)
-        overview_columns.right_layout.addWidget(config_card)
-        overview_columns.right_layout.addStretch(1)
+        self.readiness.hide()
 
-        setup_actions = ActionRow()
-        setup_flow = ActionFlow(setup_actions)
-        setup_button = QPushButton("Setup and calibration")
-        setup_button.setObjectName("compactButton")
-        setup_button.clicked.connect(self.open_setup_and_calibration)
-        setup_flow.addWidget(setup_button)
-        self.testing_suite_button = QPushButton("Open Proving Grounds")
-        self.testing_suite_button.setObjectName("openTestingGrounds")
-        self.testing_suite_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-        self.testing_suite_button.clicked.connect(self.open_testing_suite)
-        self.testing_suite_button.setToolTip('Open Industrial Yard and the four firing range drills.')
-        setup_flow.addWidget(self._tuning_lock.wrap(self.testing_suite_button))
-        activity_card.body.addWidget(setup_actions)
-        self.session_cockpit["setup"] = (add_readout(config_card.body, "Initialization"), setup_button)
-        self._refresh_monitoring_metrics()
-        self._refresh_monitoring_activity()
+        self._interface_page, interface_outer = self.new_page("Preferences", "Choose the display language and review the initial setup.")
+        preferences = TaskCard("Language", "display")
+        interface_outer.addWidget(preferences)
+        language = QComboBox()
+        language.setProperty("_vaporlock_i18n_skip", True)
+        for title, code in LANGUAGE_OPTIONS:
+            language.addItem(title, code)
+        language.setCurrentIndex(max(0, language.findData(self.ui_language)))
+        language.currentIndexChanged.connect(lambda index: self.language_choice.setCurrentIndex(
+            self.language_choice.findData(language.itemData(index))))
+        self.language_choice.currentIndexChanged.connect(lambda _index: language.setCurrentIndex(
+            language.findData(self.ui_language)))
+        self.setting(preferences.body, "Display language", "Language used in the Control Desk and settings guide.", language)
 
-        self._interface_page, interface_outer = self.new_page('Interface & Language','Configure the display language, theme and setup preferences.')
-        theme_card=TaskCard('Interface mode','display')
-        interface_outer.addWidget(theme_card)
-        layout=theme_card.body
-        interface_layout = QComboBox()
-        for identifier, theme in THEMES.items():
-            interface_layout.addItem(theme.name, identifier)
-        interface_layout.setCurrentIndex(max(0, interface_layout.findData(self.ui_appearance.layout)))
-        interface_layout.currentIndexChanged.connect(self.appearance_layout_changed)
-        self.interface_layout_choice = interface_layout
-        self.setting(
-            layout,
-            "Interface mode",
-            "Choose a theme with its own background and translucent panels. Preview and overlay colors stay separate.",
-            interface_layout,
-        )
-        customization=TaskCard('Theme customization','palette')
-        interface_outer.addWidget(customization)
-        self._ui_palette_inputs={}
-        self._ui_palette_opacity_inputs={}
-        for role,title,_ in UI_COLOR_ROLES:
-            self.setting(customization.body,title,UI_COLOR_ROLE_DETAILS[role],self.ui_palette_editor(role))
-        reset_palette=QPushButton('Restore theme defaults')
-        reset_palette.setProperty('missionIcon','restore')
-        reset_palette.clicked.connect(self.reset_ui_palette)
-        customization.body.addWidget(reset_palette)
         help_card=TaskCard('Help & setup','book')
         interface_outer.addWidget(help_card)
         layout=help_card.body
@@ -4971,25 +4647,59 @@ class ControlCenter(QMainWindow):
             ))
 
     def capture_page(self) -> QWidget:
-        page, layout = self.new_page("Capture", "Choose what to watch, how often to capture it, and how to preview it.")
-        tabs = self.settings_tabs(layout, "Source & rate", "Performance", "Preview", "Annotations", "Desktop overlay",
-                                  minimum_height=500, owner_attribute="capture_tabs")
-        self._build_capture_controls(tabs["Source & rate"])
-        self._build_capture_performance(tabs["Performance"])
-        self._capture_preview_layout = tabs["Preview"]
+        from control_desk_ui import card, columns, label, link
+        from mission_layout import TaskDetails
+
+        page, layout = self.new_page("Capture & Preview",
+            "Configure the source, crop, rate limits and preview behaviour.")
+        area = columns((1, 1))
+        layout.addWidget(area)
+        source = card("Source & rate")
+        area.left_layout.addWidget(source)
+        self._build_capture_controls(source.body)
+        performance = TaskDetails("Capture performance")
+        self._build_capture_performance(source.body, performance.body)
+        source.body.addWidget(performance)
+        area.left_layout.addStretch(1)
+
+        preview = card("Preview")
+        area.right_layout.addWidget(preview)
+        self._capture_preview_layout = preview.body
         self._build_live_preview()
         self._capture_preview_layout.addWidget(self._shared_preview_shell)
+        annotations = TaskDetails("Preview annotations")
+        area.right_layout.addStretch(1)
+        self._overlay_page, overlay = self.new_page("Overlay",
+            "Configure the on-screen overlay independently from the in-app annotated preview.")
+        overlay_area = columns((56, 44))
+        overlay.addWidget(overlay_area)
+        desktop = card("Desktop overlay")
+        overlay_area.left_layout.addWidget(desktop)
+        help_card = card("Preview & overlay")
+        overlay_area.right_layout.addWidget(help_card)
+        help_card.body.addWidget(label("The desktop overlay shows tracking information over the captured area. "
+                                       "Use Capture & Preview to change the annotated preview inside VaporLock.",
+                                       "deskCardSubtitle", wrap=True))
+        help_card.body.addWidget(link("Open diagnostics →", lambda: self.show_page("diagnostics")))
+        overlay_area.left_layout.addStretch(1)
+        overlay_area.right_layout.addStretch(1)
+        self._build_preview_controls(preview.body, annotations.body, desktop.body)
+        preview.body.addWidget(annotations)
+        privacy = card("Hidden screen areas")
+        area.right_layout.insertWidget(1, privacy)
+        privacy.body.addWidget(label("Cover selected areas before preview, detection or recording.",
+                                     "deskCardSubtitle", wrap=True))
         from capture_privacy import open_editor
-        masks = QPushButton("Edit privacy masks…")
-        masks.clicked.connect(lambda: open_editor(self))
-        self.setting(tabs["Preview"], "Capture privacy masks", "Cover selected areas before the frame reaches previews, inference, or capture storage.", masks)
-        self._build_preview_controls(tabs["Preview"], tabs["Annotations"], tabs["Desktop overlay"])
+        privacy.body.addWidget(link("Manage hidden screen areas →", lambda: open_editor(self)),
+                               alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch(1)
+        overlay.addStretch(1)
         return page
 
     def _build_capture_controls(self, layout: QVBoxLayout) -> None:
-        self.section(layout, "Source")
         from video_input_ui import CaptureSourceControls
         source = self.capture_input = CaptureSourceControls(self, layout)
+        source.window.currentIndexChanged.connect(self.refresh_session_cockpit)
         monitor = QComboBox()
         monitor.addItem("Virtual desktop (compatibility capture)", 0)
         for index, screen in enumerate(QGuiApplication.screens(), start=1):
@@ -4998,10 +4708,28 @@ class ControlCenter(QMainWindow):
         monitor.setCurrentIndex(max(0, monitor.findData(self.settings.monitor)))
         monitor.currentIndexChanged.connect(lambda index: self.change("monitor", int(monitor.itemData(index))))
         self.setting(source.desktop_layout, "Capture display", "A physical monitor uses native DXGI Desktop Duplication. Virtual desktop is available as a compatibility path.", monitor)
-        region = QLineEdit(f"{self.settings.region_x}, {self.settings.region_y}, {self.settings.region_width}, {self.settings.region_height}")
-        region.setPlaceholderText("0, 0, 640, 640")
-        region.editingFinished.connect(lambda: self.apply_region(region))
-        self.setting(source.crop_layout, "Screen area watched", "Enter the horizontal offset, vertical offset, width, and height in pixels. Zero offsets center the area.", region)
+        from control_desk_ui import DeskGrid, field, label
+        source.crop_layout.addWidget(label("Screen area watched", "deskFieldLabel"))
+        crop_fields = DeskGrid(split_at=310)
+        for title, key, minimum in (("Area X", "region_x", -2_147_483_648), ("Area Y", "region_y", -2_147_483_648),
+                                     ("Area width", "region_width", 1), ("Area height", "region_height", 1)):
+            cell = QWidget()
+            form = QVBoxLayout(cell)
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setSpacing(4)
+            value = QSpinBox()
+            value.setRange(minimum, 2_147_483_647)
+            value.setValue(getattr(self.settings, key))
+            value.setSuffix(" px")
+            value.setKeyboardTracking(False)
+            value.setToolTip("Zero offsets center the crop. Size is measured in source pixels.")
+            value.valueChanged.connect(lambda pixels, name=key: self.change(name, pixels))
+            editor = self._tuning_lock.wrap(value)
+            editor.setFocusProxy(value)
+            field(form, title, editor)
+            crop_fields.add(cell)
+            self._desk_crop_fields[key] = value
+        source.crop_layout.addWidget(crop_fields)
         from visual_geometry_ui import open_region_editor
         picker = QPushButton("Choose screen area…")
         picker.setObjectName("openRegionEditor")
@@ -5010,12 +4738,17 @@ class ControlCenter(QMainWindow):
         source.crop_layout.addWidget(source.desktop_picker, alignment=Qt.AlignmentFlag.AlignLeft)
         source.sync()
         self.section(layout, "Rate")
-        self.setting(layout, "Capture rate", "Slider values top out at 120 fps; type a higher value when your source and hardware support it.", self.range("capture_fps", 1, 120, 0, " fps"))
-        self.setting(layout, "Detection rate", "The slider goes up to 120 fps. Type a higher value if your model can keep up.", self.range("inference_fps", 1, 120, 0, " fps"))
-        self.setting(layout, "Frame skip", "Additional captured frames skipped before an inference pass.", self.range("frame_skip", 0, 60))
-        layout.addStretch(1)
+        capture_rate = self.range("capture_fps", SOURCE_CAPTURE_RATE, 120, 0, " fps")
+        capture_rate.spin.setSpecialValueText(self.t("Source rate"))
+        self.capture_rate_editor = capture_rate.spin
+        self._desk_capture_rates = {"capture_fps": capture_rate}
+        self.setting(layout, "Capture rate", "Enter 0 to follow the source or type an FPS cap. You can type values above the slider range.", capture_rate)
 
-    def _build_capture_performance(self, layout: QVBoxLayout) -> None:
+    def _build_capture_performance(self, rate: QVBoxLayout, layout: QVBoxLayout) -> None:
+        detection_rate = self.range("inference_fps", 1, 120, 0, " fps")
+        self._desk_capture_rates["inference_fps"] = detection_rate
+        self.setting(rate, "Detection rate", "Set how often the model runs. Type a higher value if your model can keep up.", detection_rate)
+        self.setting(layout, "Frame skip", "Skip this many captured frames before the next detection pass.", self.range("frame_skip", 0, 60))
         self.section(layout, "ONNX Runtime")
         self.setting(layout, "Intra-operation threads", "0 lets ONNX Runtime choose automatically. A positive value caps work inside each model operation.", self.range("ort_intra_op_threads", 0, 64))
         self.setting(layout, "Inter-operation threads", "0 lets ONNX Runtime choose automatically. A positive value caps parallel model graph work.", self.range("ort_inter_op_threads", 0, 32))
@@ -5031,9 +4764,14 @@ class ControlCenter(QMainWindow):
         preview_layout = QVBoxLayout(preview_shell)
         preview_layout.setContentsMargins(0, 0, 0, 0)
         preview_layout.setSpacing(0)
+        screen = QFrame()
+        screen.setObjectName("deskPreviewScreen")
+        screen_layout = QVBoxLayout(screen)
+        screen_layout.setContentsMargins(1, 1, 1, 1)
         fitted_preview = FittedPreview()
         self.policy_preview_view = fitted_preview.canvas
-        preview_layout.addWidget(fitted_preview)
+        screen_layout.addWidget(fitted_preview)
+        preview_layout.addWidget(screen)
         preview_footer = QFrame()
         preview_footer.setObjectName("policyPreviewFooter")
         footer_layout = QHBoxLayout(preview_footer)
@@ -5043,14 +4781,14 @@ class ControlCenter(QMainWindow):
         self.policy_preview_caption = preview_caption
         preview_caption.setObjectName("policyPreviewCaption")
         preview_caption.setWordWrap(True)
+        preview_caption.setMaximumWidth(200)
         self.policy_preview_status = QLabel("Waiting for capture")
         self.policy_preview_status.setObjectName("policyPreviewStatus")
         self.preview_native_button = QPushButton("View at 100%")
         self.preview_native_button.setToolTip("Open a snapshot at one screen pixel per image pixel.")
         self.preview_native_button.setEnabled(not self._last_preview_frame.isNull())
         self.preview_native_button.clicked.connect(self.open_native_preview)
-        footer_layout.addWidget(preview_caption)
-        footer_layout.addStretch(1)
+        footer_layout.addWidget(preview_caption, 1)
         footer_layout.addWidget(self.policy_preview_status)
         footer_layout.addWidget(self.preview_native_button)
         preview_layout.addWidget(preview_footer)
@@ -5111,43 +4849,28 @@ class ControlCenter(QMainWindow):
             blocked = control.blockSignals(True)
             control.setEnabled(graph_available)
             control.setChecked(self.settings.cuda_graph_replay)
-            control.setText(self.t(control.property("graphTitle")))
+            control.setText("" if control.property("deskIconSwitch") else self.t(control.property("graphTitle")))
             control.setToolTip(self.t(graph_detail))
             control.blockSignals(blocked)
 
-    def apply_region(self, editor: QLineEdit) -> None:
-        try:
-            values = [int(value.strip()) for value in editor.text().split(",")]
-            if len(values) != 4 or values[2] <= 0 or values[3] <= 0:
-                raise ValueError
-        except ValueError:
-            QMessageBox.warning(self, "Screen area watched", "Enter x offset, y offset, width, height. Width and height must be positive.")
-            editor.setText(f"{self.settings.region_x}, {self.settings.region_y}, {self.settings.region_width}, {self.settings.region_height}")
-            return
-        for field, value in zip(("region_x", "region_y", "region_width", "region_height"), values):
-            self.change(field, value)
-        editor.setText(", ".join(str(value) for value in values))
-
     def model_page(self) -> QWidget:
-        page, layout = self.new_page("Model Library", "Choose an ONNX detection model and the native execution provider used for the next session.")
+        page, layout = self.new_page("Models & Profiles", "Choose a detection model and backend for the next session.")
+        self._add_section_navigation(layout, "model", self.model_pages)
         from mission_layout import TaskColumns, TaskCard
         page_layout=layout
-        columns=TaskColumns(proportions=(34,66))
-        for panel in (columns.left,columns.right):panel.setObjectName('missionTaskColumn')
-        local_card=TaskCard('Local model library','model')
-        columns.left_layout.addWidget(local_card)
+        columns = TaskColumns(proportions=(62, 38))
+        columns.layout().setSpacing(12)
+        local_card = TaskCard("Model library")
+        details_card = TaskCard("Selected model")
+        execution_card = TaskCard("Detection engine")
+        interpretation_card = TaskCard("Model interpretation")
+        actions_card = TaskCard("Model inspection & runtime tools")
+        for panel in (local_card, actions_card, interpretation_card):
+            columns.left_layout.addWidget(panel)
+        for panel in (details_card, execution_card):
+            columns.right_layout.addWidget(panel)
         columns.left_layout.addStretch(1)
-        details_card=TaskCard('Model details','model')
-        execution_card=TaskCard('Execution provider','chip')
-        interpretation_card=TaskCard('Model interpretation','filter')
-        actions_card=TaskCard('Model actions','gear')
-        from mission_layout import option_scroll
-        model_options=QWidget();model_options_layout=QVBoxLayout(model_options)
-        model_options_layout.setContentsMargins(0,0,0,0)
-        for card in (details_card,execution_card,interpretation_card):model_options_layout.addWidget(card)
-        model_options_layout.addStretch(1)
-        columns.right_layout.addWidget(option_scroll(model_options,'Model details and options'),1)
-        columns.right_layout.addWidget(actions_card)
+        columns.right_layout.addStretch(1)
         layout=local_card.body
         library = QWidget()
         from mission_layout import ActionFlow
@@ -5157,11 +4880,12 @@ class ControlCenter(QMainWindow):
         self.populate_model_library()
         self.model_library.currentIndexChanged.connect(self.select_discovered_model)
         from PySide6.QtWidgets import QListView
-        model_list=QListView()
+        model_list = QListView()
+        model_list.setObjectName("deskModelList")
         self.model_library_list=model_list
         model_list.setAccessibleName('Local model library')
         model_list.setModel(self.model_library.model())
-        model_list.setMinimumHeight(280)
+        model_list.setMinimumHeight(160)
         model_list.selectionModel().currentChanged.connect(
             lambda current,previous:self.model_library.setCurrentIndex(current.row())
             if current.isValid() and not self.model_library.signalsBlocked() else None)
@@ -5179,9 +4903,9 @@ class ControlCenter(QMainWindow):
         library_actions = QWidget()
         library_action_row = ActionFlow(library_actions)
         for button in (refresh, folder):library_action_row.addWidget(button)
-        page_layout.addWidget(self._tuning_lock.wrap(library_actions))
-        page_layout.addWidget(columns,1)
+        layout.addWidget(self._tuning_lock.wrap(library_actions))
         layout.addWidget(self._tuning_lock.wrap(library))
+        page_layout.addWidget(columns, 1)
         layout=details_card.body
         control = QWidget()
         row = QHBoxLayout(control)
@@ -5189,7 +4913,7 @@ class ControlCenter(QMainWindow):
         self.model_path = QLineEdit(self.settings.model_path)
         self.model_path.setPlaceholderText("No model selected: the engine uses a test signal")
         self.model_path.editingFinished.connect(lambda: self.change("model_path", self.model_path.text().strip()))
-        browse = QPushButton("Browse…")
+        browse = QPushButton("Add model…")
         browse.clicked.connect(self.browse_model)
         browse.setProperty('missionIcon', 'folder')
         row.addWidget(self.model_path, 1)
@@ -5239,6 +4963,7 @@ class ControlCenter(QMainWindow):
         self.setting(layout, "Image resize mode", "Letterbox preserves source geometry. Stretch fills the model input for models trained that way.", resize)
         native_pixels = QCheckBox("Require 1:1 model input")
         native_pixels.setProperty("guideField", "require_native_pixels")
+        self._desk_native_pixels = native_pixels
         native_pixels.setChecked(self.settings.require_native_pixels)
         resize.setEnabled(not native_pixels.isChecked())
         native_pixels.toggled.connect(lambda enabled: resize.setEnabled(not enabled))
@@ -5314,29 +5039,37 @@ class ControlCenter(QMainWindow):
         benchmark.deleteLater()
         return page
 
-    def detection_page(self) -> QWidget:
-        page, layout = self.new_page("Detection", "Tune confidence, overlap suppression, and the class allow-list used by the native detector.")
-        from mission_layout import TaskColumns, TaskCard
-        page_layout=layout
-        self.detection_context=QLabel()
-        self.detection_context.setObjectName('detail')
-        self.detection_context.setWordWrap(True)
-        self.detection_context.setTextFormat(Qt.TextFormat.PlainText)
-        context=QFrame();context.setObjectName('missionTaskCard')
-        context_row=QHBoxLayout(context);context_row.setContentsMargins(14,10,14,10)
-        context_row.addWidget(self.detection_context)
-        page_layout.addWidget(context)
-        columns=TaskColumns(proportions=(56,44))
-        for panel in (columns.left,columns.right):panel.setObjectName('missionTaskColumn')
-        filters_card=TaskCard('Detection filters','filter')
-        class_card=TaskCard('Model output / class handling','tag')
-        columns.left_layout.addWidget(filters_card);columns.left_layout.addStretch(1)
-        columns.right_layout.addWidget(class_card);columns.right_layout.addStretch(1)
-        page_layout.addWidget(columns)
-        layout=filters_card.body
-        self.setting(layout, "Confidence threshold", "Discard detections below this confidence.", self.range("confidence", 0.01, 0.99, 2))
+    def _desk_number(self, title, detail, field, low, high, decimals=0, suffix=""):
+        control = self.range(field, low, high, decimals, suffix)
+        control.setToolTip(detail)
+        control.slider.setAccessibleName(self.t(title))
+        control.spin.setAccessibleName(self.t(title))
+        control.spin.setMaximumWidth(135)
+        layout = control.layout()
+        layout.setDirection(QBoxLayout.Direction.TopToBottom)
+        layout.setSpacing(5)
+        layout.removeWidget(control.spin)
+        heading = QHBoxLayout()
+        caption = QLabel(title)
+        caption.setObjectName("fieldTitle")
+        caption.setWordWrap(True)
+        caption.setBuddy(control.spin)
+        heading.addWidget(caption, 1)
+        add_guide_button(self, heading, title, control)
+        heading.addWidget(control.spin)
+        layout.insertLayout(0, heading)
+        tile = self._tuning_lock.wrap(control)
+        tile.setObjectName("deskNumericTile")
+        tile.layout().setContentsMargins(9, 7, 9, 8)
+        return tile, control
+
+    def _build_detection_controls(self, layout: QVBoxLayout) -> QVBoxLayout:
         from mission_layout import TaskDetails
-        filters_advanced = TaskDetails("Advanced")
+
+        confidence, _ = self._desk_number("Detection confidence", "Discard detections below this confidence.",
+                                           "confidence", 0.01, 0.99, 2)
+        layout.addWidget(confidence)
+        filters_advanced = TaskDetails("Advanced detection · NMS, class filters & per-class rules")
         layout.addWidget(filters_advanced)
         layout = filters_advanced.body
         nms_enabled = QCheckBox("Enabled")
@@ -5351,7 +5084,6 @@ class ControlCenter(QMainWindow):
         self._discrete_registry.register('discrete.nms_class_agnostic.1', 'nms_class_agnostic', nms_classes)
         self.setting(layout, "Class-agnostic NMS", "Off is standard class-aware NMS. Enable when your model emits the same object under several competing classes.", nms_classes)
         self.setting(layout, "Maximum detections", "Hard cap applied after duplicate suppression to keep tracking work bounded.", self.range("max_detections", 1, 5000))
-        layout=class_card.body
         classes = QLineEdit(self.settings.class_filter)
         classes.setPlaceholderText("All classes (or: 0, 2, 5)")
         classes.editingFinished.connect(lambda: self.change("class_filter", classes.text().strip()))
@@ -5361,39 +5093,55 @@ class ControlCenter(QMainWindow):
         edit_classes.setProperty('missionIcon','tag')
         edit_classes.clicked.connect(self.edit_model_classes)
         layout.addWidget(edit_classes)
-        classes_advanced = TaskDetails("Advanced")
+        self.setting(layout, "Allowed class IDs", "Leave empty for every class, or enter comma-separated numeric class IDs.", classes)
+        classes_advanced = TaskDetails("Class rules")
         layout.addWidget(classes_advanced)
-        self.setting(classes_advanced.body, "Allowed class IDs", "Leave empty for every class, or enter comma-separated numeric class IDs.", classes)
-        rules=QPushButton('Open class rules')
-        rules.setProperty('missionIcon','tag')
-        rules.clicked.connect(lambda:self._open_targeting_class_rules())
-        layout.addWidget(rules)
-        page_layout.addStretch(1)
-        return page
+        return classes_advanced.body
 
-    def _open_targeting_class_rules(self):
-        self.show_page('selection')
-        for tabs in self.pages['selection'].findChildren(SecondarySettingsTabs):
-            if 'Class rules' in tabs._titles:
-                tabs.setCurrentIndex(tabs.index_of('Class rules'));break
+    def _add_section_navigation(self, layout: QVBoxLayout, selected: str, pages: tuple[tuple[str, str], ...]) -> None:
+        from mission_layout import ActionFlow, ActionRow
+        actions = ActionRow()
+        flow = ActionFlow(actions)
+        for route, title in pages:
+            button = QPushButton(title)
+            button.setObjectName("monitoringTab")
+            button.setProperty("deskPage", route)
+            button.setCheckable(True)
+            button.setChecked(route == selected)
+            button.setAutoExclusive(True)
+            button.clicked.connect(lambda _checked=False, page=route: self.show_page(page))
+            flow.addWidget(button)
+        layout.addWidget(actions)
 
     def selection_page(self) -> QWidget:
-        page, layout = self.new_page("Targeting", "Choose the aim point inside a detection box and decide which targets to follow.")
-        from mission_layout import TaskCard, TaskColumns
+        from control_desk_ui import DeskGrid, card, choice_buttons, columns, label
+        from mission_layout import TaskDetails
         from visual_geometry_ui import TargetingSample
-        columns = TaskColumns(proportions=(7, 3))
-        layout.addWidget(columns, 1)
-        sample_card = TaskCard("Sample target", "tag")
-        columns.right_layout.addWidget(sample_card)
-        columns.right_layout.addStretch(1)
+
+        page, layout = self.new_page("Targeting",
+            "Choose what counts as a target, how long to keep it, and where to aim inside its box.")
+        area = columns((69, 31))
+        layout.addWidget(area)
+        detection = card("Detection")
+        target_lock = card("Target lock & memory")
+        aim = card("Aim point")
+        for section in (detection, target_lock, aim):
+            area.left_layout.addWidget(section)
+        class_rules = self._build_detection_controls(detection.body)
+        sample_card = card("Grab & drop ranges")
+        area.right_layout.addWidget(sample_card)
+        exclusions = card("Areas to ignore")
+        area.right_layout.addWidget(exclusions)
+        self._desk_exclusion_count = label("", "deskFieldHint", dynamic=True)
+        exclusions.body.addWidget(self._desk_exclusion_count)
+        area.right_layout.addStretch(1)
         self.targeting_sample = TargetingSample(self.settings)
         sample_card.body.addWidget(self.targeting_sample)
-        zone_legend = QHBoxLayout()
-        for _, label, color in reversed(TargetingSample.ZONES):
-            item = QLabel(f'<span style="color:{color}">●</span> {self.t(label)}')
+        zone_legend = QGridLayout()
+        for index, (_, zone_name, color) in enumerate(reversed(TargetingSample.ZONES)):
+            item = QLabel(f'<span style="color:{color}">●</span> {self.t(zone_name)}')
             item.setObjectName("detail")
-            zone_legend.addWidget(item)
-        zone_legend.addStretch(1)
+            zone_legend.addWidget(item, index // 2, index % 2)
         sample_card.body.addLayout(zone_legend)
         fit_capture = QCheckBox("Fit whole capture")
         fit_capture.setToolTip("Turn off to view targeting zones at actual size, one screen pixel per capture pixel.")
@@ -5404,10 +5152,7 @@ class ControlCenter(QMainWindow):
         sample_hint.setWordWrap(True)
         sample_card.body.addWidget(sample_hint)
 
-        tabs = self.settings_tabs(columns.left_layout, "Aim point", "Target selection", "Tracking", "Class rules", "Manual lock",
-                                  minimum_height=460, owner_attribute="targeting_tabs")
-        aim_point = tabs["Aim point"]
-        self.section(aim_point, "Aim point in detection box")
+        aim_point = aim.body
         anchor = QComboBox()
         for title, value in (("Box center", "center"), ("Top edge", "top"),
                              ("Bottom edge", "bottom"), ("Upper quarter", "upper-quarter")):
@@ -5415,11 +5160,24 @@ class ControlCenter(QMainWindow):
         anchor.setCurrentIndex(max(0, anchor.findData(self.settings.anchor_mode)))
         anchor.currentIndexChanged.connect(lambda index: self.change("anchor_mode", str(anchor.itemData(index))))
         self._discrete_registry.register("discrete.anchor_mode.1", "anchor_mode", anchor)
-        self.setting(aim_point, "Aim point preset", "Choose where inside the detection box to aim. Class rules can specify a different point for individual classes.", anchor)
-        horizontal = self.range("anchor_x", -1.0, 1.0, 2)
-        vertical = self.range("anchor_y", -1.0, 1.0, 2)
-        self.setting(aim_point, "Aim point offset X", "Move the point left or right as a fraction of the box width.", horizontal)
-        self.setting(aim_point, "Aim point offset Y", "Move the point up or down relative to the chosen preset.", vertical)
+        anchor.setAccessibleName("Aim point preset")
+        presets = choice_buttons(anchor, (
+            ("center", "Center", ""), ("top", "Top", ""), ("bottom", "Bottom", ""),
+            ("upper-quarter", "Upper ¼", "")))
+        aim_point.addWidget(self._tuning_lock.wrap(presets))
+        aim_numbers = DeskGrid()
+        aim_point.addWidget(aim_numbers)
+        x_tile, horizontal = self._desk_number("Aim point offset X", "Move the point left or right as a fraction of the box width.",
+                                               "anchor_x", -1.0, 1.0, 2)
+        y_tile, vertical = self._desk_number("Aim point offset Y", "Move the point up or down relative to the chosen preset.",
+                                             "anchor_y", -1.0, 1.0, 2)
+        aim_numbers.add(x_tile)
+        aim_numbers.add(y_tile)
+        for args in (
+            ("Aim point smoothing", "Smooth small shifts in the aim point inside the box.", "anchor_smoothing", 0.0, 0.98, 2),
+            ("Settle zone", "Holds the aim point steady when it is this close to the aiming reference.", "anchor_settle_radius", 0.0, 50.0, 2, " px"),
+        ):
+            aim_numbers.add(self._desk_number(*args)[0])
 
         def pick_aim_point(x: float, y: float) -> None:
             from batch4_guard import editable
@@ -5431,10 +5189,25 @@ class ControlCenter(QMainWindow):
             vertical.set_value(self.settings.anchor_y)
 
         self.targeting_sample.picked.connect(pick_aim_point)
-        aim_point.addStretch(1)
-
-        geometry = continuity = tabs["Target selection"]
-        manual = tabs["Manual lock"]
+        continuity = target_lock.body
+        lock_numbers = DeskGrid()
+        continuity.addWidget(lock_numbers)
+        for args in (
+            ("Grab range", "New targets can be picked up within this range. Keep it at least as wide as Near and Snap.", "acquisition_radius", 1, 10000, 0, " px"),
+            ("Drop range", "Keep following a selected target within this range.", "retention_radius", 1, 10000, 0, " px"),
+            ("Target stickiness", "Higher values make it harder for another target to replace the current target.", "switching", 0.0, 0.95, 2),
+            ("Lock hold time", "Minimum time to keep the selected target.", "lock_persistence_ms", 0, 30000, 0, " ms"),
+            ("Remember target for", "How long to remember a target after the last detection.", "track_retention_ms", 0, 10000, 0, " ms"),
+            ("Re-grab range", "Maximum distance to reconnect a target after a detection gap.", "occlusion_reacquire_radius", 0, 5000, 0, " px"),
+        ):
+            lock_numbers.add(self._desk_number(*args)[0])
+        gaps = TaskDetails("Keep tracking through gaps / flicker")
+        continuity.addWidget(gaps)
+        target_options = TaskDetails("Advanced targeting")
+        geometry = target_options.body
+        manual_details = TaskDetails("Manual lock")
+        manual = manual_details.body
+        geometry.addWidget(manual_details)
         strategy = QComboBox()
         strategy.addItems(("Closest to aiming reference", "Highest detection confidence", "Largest visible object",
                            "Smallest visible object", "Lowest movement"))
@@ -5449,14 +5222,14 @@ class ControlCenter(QMainWindow):
         zones_button.setObjectName('editExclusionZones')
         from exclusion_editor import open_editor as edit_zones
         zones_button.clicked.connect(lambda: edit_zones(self))
-        self.setting(geometry, "Target exclusion zones", "Exclude aiming points inside profile-saved capture-pixel rectangles. Stop capture before editing.", zones_button)
+        self.setting(exclusions.body, "Target exclusion zones", "Exclude aiming points inside profile-saved capture-pixel rectangles. Stop capture before editing.", zones_button)
         for title, field in (("Acquisition confidence", "acquire_confidence"), ("Retention confidence", "retain_confidence")):
-            self.setting(continuity, title, "0 follows Detection confidence. Detection filtering remains the minimum. New targets must meet both thresholds; the current target may use retention alone. Missing or stale observations never authorize movement.", batch3_spin(self, field))
+            self.setting(geometry, title, "0 follows Detection confidence. Detection filtering remains the minimum. New targets must meet both thresholds; the current target may use retention alone. Missing or stale observations never authorize movement.", batch3_spin(self, field))
         self.target_confidence_summary = QLabel()
         self.target_confidence_summary.setObjectName('detail')
         self.target_confidence_summary.setWordWrap(True)
         self.target_confidence_summary.setProperty('_vaporlock_i18n_skip', True)
-        continuity.addWidget(self.target_confidence_summary)
+        geometry.addWidget(self.target_confidence_summary)
         self.refresh_target_confidence_summary()
         fov_shape = QComboBox()
         fov_shape.addItem("Circular FOV", "circle")
@@ -5467,31 +5240,27 @@ class ControlCenter(QMainWindow):
         self.setting(geometry, "Targeting FOV shape", "Circular uses true radial distance. Rectangular uses equal horizontal and vertical bounds.", fov_shape)
         self.setting(geometry, "Snap radius", "Immediate anchor-association zone. A visible target here is selected ahead of near and outer contenders, unless an explicit class priority or watchlist rule wins.", self.range("snap_radius", 0, 1000, 0, " px"))
         self.setting(geometry, "Near radius", "Contender holding zone. A new target here gets time to reach the minimum track age before an outer-FOV candidate can take the vacant anchor.", self.range("near_radius", 0, 5000, 0, " px"))
-        self.setting(geometry, "Grab range", "New targets can be picked up within this range. Keep it at least as wide as the Near and Snap ranges.", self.range("acquisition_radius", 1, 10000, 0, " px"))
-        self.setting(geometry, "Drop range", "Keep following a selected target within this range. If it briefly disappears, its last known aim point can help find it again.", self.range("retention_radius", 1, 10000, 0, " px"))
-        self.section(continuity, "Lock continuity")
-        self.setting(continuity, "Target stickiness", "Higher values make it harder for another target to replace the one you are following.", self.range("switching", 0.0, 0.95, 2))
-        self.setting(continuity, "Lock hold time", "For this time after acquisition, the selected subject is retained even if another candidate briefly scores better.", self.range("lock_persistence_ms", 0, 30000, 0, " ms"))
-        self.setting(continuity, "Lost-target hold", "Reserve identity after the last real observation. Missing targets never authorize movement.", self.range("lost_target_timeout_ms", 0, 10000, 0, " ms"))
-        self.setting(continuity, "Minimum track age", "Matched observations required for acquisition, unless the explicit snap bypass is enabled.", self.range("minimum_track_age", 1, 120, 0, " frames"))
+        self.setting(geometry, "Lost-target hold", "Reserve identity after the last real observation. Missing targets never authorize movement.", self.range("lost_target_timeout_ms", 0, 10000, 0, " ms"))
+        self.setting(geometry, "Minimum track age", "Matched observations required for acquisition, unless the explicit snap bypass is enabled.", self.range("minimum_track_age", 1, 120, 0, " frames"))
         snap_bypass = QCheckBox("Allow immediate snap acquisition")
         snap_bypass.setChecked(self.settings.snap_bypasses_confirmation)
         snap_bypass.toggled.connect(lambda state: self.change("snap_bypasses_confirmation", state))
         self._discrete_registry.register('discrete.snap_bypasses_confirmation.1', 'snap_bypasses_confirmation', snap_bypass)
-        self.setting(continuity, "Snap confirmation bypass", "When enabled, a fresh target inside Snap may bypass minimum observation count. Disable to reject single-observation candidates everywhere.", snap_bypass)
-        self.setting(continuity, "Near-candidate wait", "Maximum wait for immature near contenders. Repeated replacements do not restart this budget.", self.range("near_candidate_wait_ms", 0, 1000, 0, " ms"))
+        self.setting(geometry, "Snap confirmation bypass", "When enabled, a fresh target inside Snap may bypass minimum observation count. Disable to reject single-observation candidates everywhere.", snap_bypass)
+        self.setting(geometry, "Near-candidate wait", "Maximum wait for immature near contenders. Repeated replacements do not restart this budget.", self.range("near_candidate_wait_ms", 0, 1000, 0, " ms"))
         watchlist = QLineEdit(self.settings.watchlist)
         watchlist.setPlaceholderText("Optional preferred class IDs, for example: 0, 2")
         watchlist.editingFinished.connect(lambda: self.change("watchlist", watchlist.text().strip()))
-        self.setting(continuity, "Preferred class watchlist", "When populated, listed classes win ties and switching decisions. It does not hide other allowed classes, so an empty result can still recover safely.", watchlist)
-        continuity.addStretch(1)
-        self.section(tabs["Class rules"], "Class priorities and aim points")
+        self.setting(geometry, "Preferred class watchlist", "When populated, listed classes win ties and switching decisions. It does not hide other allowed classes, so an empty result can still recover safely.", watchlist)
+        self._build_tracking_controls(gaps.body, geometry)
+        continuity.addWidget(target_options)
+        self.section(class_rules, "Class priorities and aim points")
         rule_help = QLabel("A class aim point overrides the default aim point for that class.")
         rule_help.setObjectName("detail")
         rule_help.setWordWrap(True)
-        tabs["Class rules"].addWidget(rule_help)
+        class_rules.addWidget(rule_help)
         self.class_policy_editor = ClassPolicyEditor(self.settings.class_policies, lambda rows: self.change("class_policies", rows))
-        tabs["Class rules"].addWidget(self.feature_control(self.class_policy_editor))
+        class_rules.addWidget(self.feature_control(self.class_policy_editor))
         self.section(manual, "Manual track lock")
         manual_lock = QCheckBox("Enable manual target pinning")
         manual_lock.setChecked(self.settings.manual_target_lock_enabled)
@@ -5535,15 +5304,18 @@ class ControlCenter(QMainWindow):
         self.manual_lock_status.setWordWrap(True)
         manual.addWidget(self.manual_lock_status)
         manual.addStretch(1)
-        self._build_tracking_controls(tabs["Tracking"])
+        area.left_layout.addStretch(1)
+        layout.addStretch(1)
         return page
 
     def update_live_preview_placement(self) -> None:
         shell = self._shared_preview_shell
         if self.current_page == "overview":
-            self._overview_preview_slot.addWidget(shell)
+            if self._overview_preview_slot.indexOf(shell) < 0:
+                self._overview_preview_slot.insertWidget(2, shell)
         elif self.current_page == "capture":
-            self._capture_preview_layout.insertWidget(0, shell)
+            if self._capture_preview_layout.indexOf(shell) < 0:
+                self._capture_preview_layout.insertWidget(1, shell)
         else:
             shell.hide()
             return
@@ -5560,24 +5332,19 @@ class ControlCenter(QMainWindow):
             self.change(field, getattr(defaults, field))
         self.rebuild_pages()
 
-    def _build_tracking_controls(self, layout: QVBoxLayout) -> None:
-        """Keep track continuity beside policy controls instead of behind another page."""
-        self.section(layout, "Identity continuity")
-        self.setting(layout, "Match overlap", "Minimum overlap needed to preserve an existing identity.", self.range("match_iou", 0.01, 0.99, 2))
-        self.setting(layout, "Remember target for", "How long to remember a target after the last detection.", self.range("track_retention_ms", 0, 10000, 0, " ms"))
-        self.setting(layout, "Velocity smoothing", "Retained fraction at a 60 Hz reference, normalized by observation time. Higher values add delay.", self.range("smoothing", 0.0, 0.95, 2))
-        self.setting(layout, "Box position smoothing", "Smooth the displayed detection boxes. Aim point smoothing controls the point inside each box separately.", self.range("box_smoothing", 0.0, 0.95, 2))
-        self.setting(layout, "Aim point smoothing", "Smooth small shifts in the aim point inside the box.", self.range("anchor_smoothing", 0.0, 0.98, 2))
+    def _build_tracking_controls(self, layout: QVBoxLayout, options: QVBoxLayout) -> None:
+        self.setting(options, "Match overlap", "Minimum overlap needed to preserve an existing identity.", self.range("match_iou", 0.01, 0.99, 2))
+        self.setting(options, "Velocity smoothing", "Retained fraction at a 60 Hz reference, normalized by observation time. Higher values add delay.", self.range("smoothing", 0.0, 0.95, 2))
+        self.setting(options, "Box position smoothing", "Smooth the displayed detection boxes. Aim point smoothing controls the point inside each box separately.", self.range("box_smoothing", 0.0, 0.95, 2))
         occlusion = QCheckBox("Enabled")
         occlusion.setChecked(self.settings.occlusion_handling)
         occlusion.toggled.connect(lambda state: self.change("occlusion_handling", state))
         self._discrete_registry.register('discrete.occlusion_handling.1', 'occlusion_handling', occlusion)
         self.setting(layout, "Keep tracking through gaps", "Reconnect a briefly missing target to a nearby same-class detection before releasing the established lock.", occlusion)
         self.setting(layout, "Gap recovery time", "How long to look for the same target after it briefly disappears.", self.range("occlusion_grace_ms", 0, 10000, 0, " ms"))
-        self.setting(layout, "Re-grab range", "Maximum anchor distance for reconnecting a target after a detector gap.", self.range("occlusion_reacquire_radius", 0, 5000, 0, " px"))
         from mission_layout import TaskDetails
         advanced = TaskDetails("Advanced")
-        layout.addWidget(advanced)
+        options.addWidget(advanced)
         self.section(advanced.body, "Prediction")
         predict_lost = QCheckBox("Predict track position between detections")
         predict_lost.setChecked(self.settings.predict_lost)
@@ -5587,7 +5354,6 @@ class ControlCenter(QMainWindow):
         self.setting(advanced.body, "Prediction lead", "Extra lead beyond measured observation age. Stops, reversals and uncertain identity reset the estimate.", self.feature_control(self.range("prediction_lead_ms", 0, 1000, 0, " ms")))
         self.setting(advanced.body, "Prediction horizon", "Maximum observation age plus extra lead. The separate observation-expiry limit still applies.", self.feature_control(self.range("prediction_limit_ms", 1, 5000, 0, " ms")))
         self._build_prediction_bounds(advanced.body)
-        layout.addStretch(1)
 
     def _build_prediction_bounds(self, layout: QVBoxLayout) -> None:
         for field, title, detail, maximum, suffix in (
@@ -5616,14 +5382,13 @@ class ControlCenter(QMainWindow):
         enabled.setChecked(self.settings.preview_enabled)
         enabled.toggled.connect(lambda state: self.change("preview_enabled", state))
         self._discrete_registry.register('discrete.preview_enabled.1', 'preview_enabled', enabled)
-        self.setting(stream, "Live preview", "Emit compressed annotated frames from the native engine only while a session is running. Disabling this removes preview encoding work from the capture pipeline.", enabled)
+        self._desk_preview_enabled = enabled
+        self.setting(stream, "Live preview", "Show annotated frames from the native engine during capture.", enabled)
         self.setting(stream, "Preview rate", "Maximum annotated frames sent to this control center each second.", self.range("preview_fps", 1, 30, 0, " fps"))
         self._build_preview_encoding_controls(stream)
         snapshot = QPushButton("Save annotated PNG")
         snapshot.clicked.connect(self.save_annotated_snapshot)
         self.setting(stream, "Preview snapshot", "Save the most recent native annotated debug frame as a PNG in this Windows account's Vapor Lock screenshots folder.", self.feature_control(snapshot))
-        stream.addStretch(1)
-
         self.section(annotations, "Annotations")
         overlay = QCheckBox("Show annotations")
         overlay.setChecked(self.settings.overlay_enabled)
@@ -5699,42 +5464,45 @@ class ControlCenter(QMainWindow):
         desktop.addStretch(1)
 
     def output_page(self) -> QWidget:
-        page, layout = self.new_page("Movement", "Choose an aim key and an output device.")
-        tabs = self.settings_tabs(layout, "Control", "Response", "Recoil control", "Output device", "Events", "Diagnostics",
-                                  minimum_height=540, owner_attribute="movement_tabs")
-        self._build_movement_response(tabs["Response"])
-        self._build_compensation_controls(tabs["Recoil control"])
-        from mission_layout import TaskColumns,TaskCard
-        control_columns=TaskColumns(proportions=(1,1))
-        for panel in (control_columns.left,control_columns.right):panel.setObjectName('missionTaskColumn')
-        tabs['Control'].addWidget(control_columns)
-        activation_card=TaskCard('Activation','power');controller_card=TaskCard('Controller input','games')
-        tester_card=TaskCard('Live controller tester','games');state_card=TaskCard('Current movement state','pulse')
-        control_columns.left_layout.addWidget(activation_card);control_columns.left_layout.addWidget(tester_card)
-        control_columns.right_layout.addWidget(controller_card);control_columns.right_layout.addWidget(state_card)
+        page, layout = self.new_page("Aim & Output", "Choose an aim key, adjust movement, and select an output device.")
+        from control_desk_ui import card, choice_buttons, columns, label as desk_label
+        from mission_layout import TaskDetails
+
+        area = columns((46, 54))
+        layout.addWidget(area)
+        activation_card = card("Aim input")
+        response = card("How movement feels")
+        transport_card = card("Output device")
+        event_card = card("Action on lock")
+        recoil = card("Recoil control")
+        for column, cards in ((area.left_layout, (activation_card, response)),
+                              (area.right_layout, (transport_card, event_card, recoil))):
+            for panel in cards:
+                column.addWidget(panel)
+            column.addStretch(1)
+        layout.addStretch(1)
+        self._build_movement_response(response.body)
+        self._build_compensation_controls(recoil.body)
+        controller_card = TaskDetails("Controller input & tester")
         if _NATIVE_INJECTION is not None:
             self.controller_tester = ControllerTester(lambda: self.settings, lambda: self.ui_language,
                 reader_factory=_NATIVE_INJECTION.services.controller_reader)
         else:
             self.controller_tester = ControllerTester(lambda: self.settings, lambda: self.ui_language)
-        tester_card.body.addWidget(self.controller_tester)
+        controller_card.body.addWidget(self.controller_tester)
         self.output_diagnostic_label = QLabel(output_diagnostics(self._last_output_data))
         self.output_diagnostic_label.setWordWrap(True)
         self.output_diagnostic_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        diagnostic_card=TaskCard('Live output path','pulse')
-        tabs['Diagnostics'].addWidget(diagnostic_card)
-        self.setting(diagnostic_card.body, "Output decision", "Shows every gate between input activation and a Windows movement event. Counters reset with each observation session.", self.output_diagnostic_label)
-        tabs["Diagnostics"].addStretch(1)
+        diagnostic = self._desk_output_diagnostic = TaskDetails("Live output path")
+        self.setting(diagnostic.body, "Output decision", "Shows the input, output and stop status reported by a running session.", self.output_diagnostic_label)
+        layout.insertWidget(layout.count() - 1, diagnostic)
         activation = activation_card.body
-        event_card=TaskCard('Event actions','power')
-        transport_card=TaskCard('Output transport','movement')
-        hardware_card=TaskCard('Hardware connection','connection')
-        tabs['Events'].addWidget(event_card)
-        tabs['Output device'].addWidget(transport_card)
-        tabs['Output device'].addWidget(hardware_card)
         event_action = event_card.body
         transport_settings = transport_card.body
+        hardware_card = TaskDetails("Hardware connection")
         hardware_settings = hardware_card.body
+        xbox_options = TaskDetails("Xbox One controller settings")
+        mouse_options = TaskDetails("Virtual mouse settings")
         enabled = QCheckBox("Enabled")
         enabled.setChecked(self.settings.movement_enabled)
         enabled.toggled.connect(lambda state: self.change("movement_enabled", state))
@@ -5746,14 +5514,14 @@ class ControlCenter(QMainWindow):
         mode.setCurrentIndex(0 if self.settings.activation_mode == "hold" else 1)
         mode.currentIndexChanged.connect(lambda index: self.change("activation_mode", str(mode.itemData(index))))
         self._discrete_registry.register('discrete.activation_mode.1', 'activation_mode', mode)
-        self.setting(activation, "Activation mode", "Hold requires the key to remain pressed. Toggle latches on each press.", mode)
+        self.setting(activation, "Aim key mode", "Hold requires the key to remain pressed. Toggle latches on each press.", mode)
         key = QComboBox()
         for title, value in (("Right mouse button", "right"), ("Left Shift", "shift"), ("Left Control", "control"), ("Space", "space")):
             key.addItem(title, value)
         key.setCurrentIndex(max(0, key.findData(self.settings.activation_key)))
         key.currentIndexChanged.connect(lambda index: self.change("activation_key", str(key.itemData(index))))
         self._discrete_registry.register('discrete.activation_key.1', 'activation_key', key)
-        self.setting(activation, "Activation key", "Key that authorizes movement output.", key)
+        self.setting(activation, "Aim key / button", "Key that authorizes movement output.", key)
         quick_release = QComboBox()
         for title, value in (("Mouse Button 5", "mouse5"), ("Mouse Button 4", "mouse4"),
                              ("Middle mouse button", "middle"), ("Left Shift", "shift"),
@@ -5763,14 +5531,22 @@ class ControlCenter(QMainWindow):
         quick_release.currentIndexChanged.connect(
             lambda index: self.change("quick_release_key", str(quick_release.itemData(index))))
         self.setting(activation, "Panic key", "Hold to pause aiming, recoil control, and actions on lock. Release to resume.", quick_release)
-        activation=controller_card.body
+        activation.addWidget(controller_card)
+        input_type = QVBoxLayout()
+        input_type.setSpacing(5)
+        activation.insertLayout(1, input_type)
         source = QComboBox()
-        for title, value in (("Keyboard", "keyboard"), ("Xbox controller", "controller"), ("Keyboard or controller", "either")):
+        for title, value in (("Keyboard / Mouse", "keyboard"), ("Controller", "controller"), ("Either", "either")):
             source.addItem(title, value)
         source.setCurrentIndex(max(0, source.findData(self.settings.activation_source)))
         source.currentIndexChanged.connect(lambda index: self.change("activation_source", str(source.itemData(index))))
         self._discrete_registry.register('discrete.activation_source.1', 'activation_source', source)
-        self.setting(activation, "Activation source", "Choose the device that authorizes movement output. Controller input uses Windows' built-in XInput support and needs no separate driver bundle.", source)
+        source_caption = desk_label("Input type", "deskFieldLabel")
+        source_caption.setBuddy(source)
+        input_type.addWidget(source_caption)
+        input_type.addWidget(self._tuning_lock.wrap(choice_buttons(source, (
+            ("controller", "Controller", ""), ("keyboard", "Keyboard / Mouse", ""), ("either", "Either", "")))))
+        activation = controller_card.body
         controller_slot = QComboBox()
         controller_slot.addItem("Automatic first connected controller", 0)
         for slot in range(1, 5):
@@ -5842,14 +5618,13 @@ class ControlCenter(QMainWindow):
         self.controller_status = QLabel("Controller status appears during an active capture session.")
         self.controller_status.setObjectName("detail")
         self.controller_status.setWordWrap(True)
-        state_card.body.addWidget(self.controller_status)
+        controller_card.body.addWidget(self.controller_status)
         self.controller_binding_status = QLabel()
         self.controller_binding_status.setObjectName("detail")
         self.controller_binding_status.setWordWrap(True)
-        state_card.body.addWidget(self.controller_binding_status)
+        controller_card.body.addWidget(self.controller_binding_status)
         self.refresh_controller_binding_status()
         activation.addStretch(1)
-        self.section(event_action, "Action on lock")
         event_enabled = QCheckBox("Enabled")
         event_enabled.setChecked(self.settings.event_action_enabled)
         event_enabled.toggled.connect(lambda state: self.change("event_action_enabled", state))
@@ -5877,7 +5652,6 @@ class ControlCenter(QMainWindow):
         cooldown = self.range("event_action_cooldown_ms", 50, 5000, 0, " ms")
         self.setting(event_action, "Click cooldown", "Applies only in click mode. It limits repeated clicks while the target remains inside snap radius; hold mode has no cooldown.", self.feature_control(cooldown))
         event_action.addStretch(1)
-        self.section(transport_settings, "Output transport")
         transport = QComboBox()
         self.output_transport_combo = transport
         transport.addItem("Relative mouse movement", "mouse")
@@ -5890,76 +5664,97 @@ class ControlCenter(QMainWindow):
         transport.addItem("KMBox A - official DLL", "kmbox-a")
         transport.setCurrentIndex(max(0, transport.findData(self.settings.output_transport)))
         transport.currentIndexChanged.connect(lambda index: self.change("output_transport", str(transport.itemData(index))))
-        transport_row = QWidget()
-        transport_row_layout = QHBoxLayout(transport_row)
-        transport_row_layout.setContentsMargins(0, 0, 0, 0)
-        transport_row_layout.addWidget(transport, 1)
+        transport_settings.addWidget(desk_label("Choose where movement is sent. Device settings appear below.",
+                                          "deskCardSubtitle", wrap=True))
+        devices = choice_buttons(transport, (
+            ("mouse", "Mouse movement", "Standard Windows input"),
+            ("virtual-xbox", "Virtual Xbox controller", "Xbox One output"),
+            ("makcu-v1", "MAKCU · Legacy", "Serial protocol"),
+            ("makcu-v2", "MAKCU · Binary", "Binary protocol"),
+            ("serial-hid-bridge", "USB / Serial HID Bridge", "Arduino, RP2350 & Teensy"),
+            ("kmbox-net", "KMBox Net", "Network adapter"),
+            ("kmbox-a", "KMBox A", "Official DLL adapter"),
+            ("virtual-mouse", "Virtual mouse", "Virtual mouse device"),
+        ), tiled=True)
+        transport_settings.addWidget(self._tuning_lock.wrap(devices))
+        transport_row = QHBoxLayout()
+        transport_row.setSpacing(10)
         self.mouse_elevation_button = QPushButton("Admin mouse")
         self.mouse_elevation_button.setToolTip("Ask Windows for administrator approval for relative mouse output in the next Control session.")
         self.mouse_elevation_button.clicked.connect(self.toggle_relative_mouse_elevation)
-        transport_row_layout.addWidget(self.mouse_elevation_button)
-        self.setting(transport_settings, "Output device", "Choose where VaporLock sends movement.", transport_row)
         self.output_transport_status = QLabel()
         self.output_transport_status.setObjectName("detail")
         self.output_transport_status.setWordWrap(True)
-        transport_settings.addWidget(self.output_transport_status)
+        transport_row.addWidget(self.output_transport_status, 1)
+        transport_row.addWidget(self._tuning_lock.wrap(self.mouse_elevation_button))
+        transport_settings.addLayout(transport_row)
+        for panel in (xbox_options, mouse_options, hardware_card):
+            transport_settings.addWidget(panel)
+        def reveal_device_options():
+            key = transport.currentData()
+            xbox_options.toggle_button.setChecked(key == "virtual-xbox")
+            mouse_options.toggle_button.setChecked(key == "virtual-mouse")
+            hardware_card.toggle_button.setChecked(key not in {"mouse", "virtual-xbox", "virtual-mouse"})
+        transport.currentIndexChanged.connect(reveal_device_options)
+        reveal_device_options()
+
         virtual_mouse_opt_in = QCheckBox("Enable virtual mouse transport")
         self.virtual_mouse_opt_in_checkbox = virtual_mouse_opt_in
         virtual_mouse_opt_in.setChecked(self.settings.virtual_mouse_opt_in)
         virtual_mouse_opt_in.toggled.connect(lambda state: self.change("virtual_mouse_opt_in", state))
-        self.setting(transport_settings, "Virtual mouse opt-in", "Disabled by default. This route uses an administrator-installed local input driver so compatible software receives driver-level relative movement instead of Windows synthetic input.", virtual_mouse_opt_in)
+        self.setting(mouse_options.body, "Virtual mouse opt-in", "Disabled by default. This route uses an administrator-installed local input driver so compatible software receives driver-level relative movement instead of Windows synthetic input.", virtual_mouse_opt_in)
         self.virtual_mouse_install_button = QPushButton("Install virtual mouse component")
         self.virtual_mouse_install_button.clicked.connect(self.install_virtual_mouse_component)
-        self.setting(transport_settings, "Virtual mouse component", "Installs the bundled local driver after a Windows administrator prompt. A Windows restart is required before the virtual mouse transport can start.", self.virtual_mouse_install_button)
+        self.setting(mouse_options.body, "Virtual mouse component", "Installs the bundled local driver after a Windows administrator prompt. A Windows restart is required before the virtual mouse transport can start.", self.virtual_mouse_install_button)
         self.virtual_mouse_remove_button = QPushButton("Remove")
         self.virtual_mouse_remove_button.setAccessibleName(self.t("Remove virtual mouse component"))
         self.virtual_mouse_remove_button.setObjectName("dangerButton")
         self.virtual_mouse_remove_button.clicked.connect(self.remove_virtual_mouse_component)
-        self.setting(transport_settings, "Virtual mouse component removal", "Removes the shared Interception mouse and keyboard driver. Other applications using it will be affected. Administrator approval and a Windows restart are required.", self.virtual_mouse_remove_button)
+        self.setting(mouse_options.body, "Virtual mouse component removal", "Removes the shared Interception mouse and keyboard driver. Other applications using it will be affected. Administrator approval and a Windows restart are required.", self.virtual_mouse_remove_button)
         self.virtual_mouse_removal_status = QLabel("")
         self.virtual_mouse_removal_status.setWordWrap(True)
-        transport_settings.addWidget(self.virtual_mouse_removal_status)
+        mouse_options.body.addWidget(self.virtual_mouse_removal_status)
         controller_opt_in = QCheckBox("Enable Xbox-compatible controller output")
         controller_opt_in.setChecked(self.settings.controller_output_opt_in)
         controller_opt_in.toggled.connect(lambda state: self.change("controller_output_opt_in", state))
-        self.setting(transport_settings, "Controller output opt-in", "Enable virtual controller output after approving controller setup for this Windows account.", controller_opt_in)
+        self.setting(xbox_options.body, "Controller output opt-in", "Enable virtual controller output after approving controller setup for this Windows account.", controller_opt_in)
         controller_mode = QComboBox()
         controller_mode.addItem("Mirror my controller", "slot0-proxy")
         controller_mode.addItem("New virtual controller", "separate")
         controller_mode.setCurrentIndex(max(0, controller_mode.findData(self.settings.virtual_controller_mode)))
         controller_mode.currentIndexChanged.connect(lambda index: self.change("virtual_controller_mode", str(controller_mode.itemData(index))))
-        self.setting(transport_settings, "Controller route", "Mirror my controller combines your physical input and VaporLock movement. New virtual controller sends movement to a separate device.", controller_mode)
+        self.setting(xbox_options.body, "Controller route", "Mirror my controller combines your physical input and VaporLock movement. New virtual controller sends movement to a separate device.", controller_mode)
         controller_stick = QComboBox()
         controller_stick.addItem("Right stick", "right")
         controller_stick.addItem("Left stick", "left")
         controller_stick.setCurrentIndex(max(0, controller_stick.findData(self.settings.virtual_controller_stick)))
         controller_stick.currentIndexChanged.connect(lambda index: self.change("virtual_controller_stick", str(controller_stick.itemData(index))))
         self._discrete_registry.register('discrete.virtual_controller_stick.1', 'virtual_controller_stick', controller_stick)
-        self.setting(transport_settings, "Controller output stick", "Stick that receives relative movement while the selected target is active.", controller_stick)
-        self.setting(transport_settings, "Controller output strength", "Scale the relative movement signal before it is written to the selected controller stick.", self.range("virtual_controller_strength", 0.0, 4.0, 2))
-        self.setting(transport_settings, "Controller output dead-zone compensation", "Normalized stick radius, from 0 to 0.5. 0 is off. Boosts only authorized nonzero virtual-controller output; neutral stays neutral. Distinct from capture-pixel dead zone and trigger thresholds. Start low to avoid excessive movement.", batch3_spin(self, 'controller_output_deadzone'))
+        self.setting(xbox_options.body, "Controller output stick", "Stick that receives relative movement while the selected target is active.", controller_stick)
+        self.setting(xbox_options.body, "Controller output strength", "Scale the relative movement signal before it is written to the selected controller stick.", self.range("virtual_controller_strength", 0.0, 4.0, 2))
+        self.setting(xbox_options.body, "Controller output dead-zone compensation", "Normalized stick radius, from 0 to 0.5. 0 is off. Boosts only authorized nonzero virtual-controller output; neutral stays neutral. Distinct from capture-pixel dead zone and trigger thresholds. Start low to avoid excessive movement.", batch3_spin(self, 'controller_output_deadzone'))
         self.controller_deadzone_status = QLabel()
         self.controller_deadzone_status.setObjectName('detail'); self.controller_deadzone_status.setWordWrap(True)
         self.controller_deadzone_status.setProperty('_vaporlock_i18n_skip', True)
-        transport_settings.addWidget(self.controller_deadzone_status)
+        xbox_options.body.addWidget(self.controller_deadzone_status)
         manual_priority = QCheckBox("Physical stick takes priority")
         manual_priority.setChecked(self.settings.virtual_controller_manual_priority)
         manual_priority.toggled.connect(lambda state: self.change("virtual_controller_manual_priority", state))
         self._discrete_registry.register('discrete.virtual_controller_manual_priority.1', 'virtual_controller_manual_priority', manual_priority)
-        self.setting(transport_settings, "Manual stick priority", "When you deliberately move the selected physical stick, its input wins until you release it.", manual_priority)
+        self.setting(xbox_options.body, "Manual stick priority", "When you deliberately move the selected physical stick, its input wins until you release it.", manual_priority)
         self.controller_install_button = QPushButton("Install controller support")
         self.controller_install_button.clicked.connect(self.install_controller_bridge)
-        self.setting(transport_settings, "Controller setup", "Install or repair the driver needed for the virtual controller. Windows asks for administrator approval.", self.controller_install_button)
+        self.setting(xbox_options.body, "Controller setup", "Install or repair the driver needed for the virtual controller. Windows asks for administrator approval.", self.controller_install_button)
         self.controller_repair_button = QPushButton("Repair leftover setup")
         self.controller_repair_button.clicked.connect(self.repair_controller_leftover)
-        self.setting(transport_settings, "Old controller setup", "Back up an old setup marker that blocks installation. Windows asks for administrator approval.", self.controller_repair_button)
+        self.setting(xbox_options.body, "Old controller setup", "Back up an old setup marker that blocks installation. Windows asks for administrator approval.", self.controller_repair_button)
         self.controller_uninstall_button = QPushButton("Remove controller component")
         self.controller_uninstall_button.setObjectName("dangerButton")
         self.controller_uninstall_button.clicked.connect(self.uninstall_controller_bridge)
-        self.setting(transport_settings, "Controller component removal", "Removes only positively identified VaporLock-managed devices, packages and trust added by setup. Preexisting, foreign or uncertain components are preserved. Administrator approval or a restart may be required.", self.controller_uninstall_button)
+        self.setting(xbox_options.body, "Controller component removal", "Removes only positively identified VaporLock-managed devices, packages and trust added by setup. Preexisting, foreign or uncertain components are preserved. Administrator approval or a restart may be required.", self.controller_uninstall_button)
         self.controller_test_button = QPushButton("Open Windows controller test")
         self.controller_test_button.clicked.connect(self.open_controller_test)
-        self.setting(transport_settings, "Controller test", "Inspect the connected controller's buttons and sticks.", self.controller_test_button)
+        self.setting(xbox_options.body, "Controller test", "Inspect the connected controller's buttons and sticks.", self.controller_test_button)
         self.refresh_controller_bridge_controls()
         self.section(hardware_settings, "Hardware movement adapters")
         serial_port = QLineEdit(self.settings.hardware_serial_port)
@@ -6002,17 +5797,26 @@ class ControlCenter(QMainWindow):
         return page
 
     def _build_movement_response(self, safeguards: QVBoxLayout) -> None:
-        self.section(safeguards, "Motion safeguards")
-        self.setting(safeguards, "Aim strength", "Fraction corrected at the 60 Hz reference rate. Actual elapsed time normalizes response at other rates.", self.range("gain", 0.0, 4.0, 2))
+        from control_desk_ui import DeskGrid
+        from mission_layout import TaskDetails
+
+        values = DeskGrid()
+        safeguards.addWidget(values)
+        for args in (
+            ("Aim strength", "Fraction corrected at the 60 Hz reference rate.", "gain", 0.0, 4.0, 2),
+            ("Max move per update", "Maximum movement sent in one update.", "max_step", 1, 500, 0, " units"),
+            ("Output smoothing", "Retained fraction at a 60 Hz reference. Higher values add delay.", "movement_smoothing", 0.0, 0.95, 2),
+            ("Ignore movements under", "Ignore corrections smaller than this many pixels.", "deadzone", 0, 500, 0, " px"),
+            ("Maximum speed", "Radial input-unit limit per second.", "max_speed", 0, 6000, 1, " units/s"),
+            ("Maximum output rate", "Maximum relative movement events sent each second.", "output_rate", 1, 120, 0, " Hz"),
+        ):
+            values.add(self._desk_number(*args)[0])
+        advanced = TaskDetails("Advanced movement · response and calibration")
+        safeguards.addWidget(advanced)
+        safeguards = advanced.body
         for title, field in (("Horizontal target assistance", "assistance_x"), ("Vertical target assistance", "assistance_y")):
-            self.setting(safeguards, title, "Multiplies assistance gain on this axis. 1 preserves the current response; 0 disables target assistance on this axis. Motion compensation and physical input are separate.", batch3_spin(self, field))
-        self.setting(safeguards, "Max move per update", "Maximum movement sent in one update.", self.range("max_step", 1, 500, 0, " units"))
-        self.setting(safeguards, "Ignore movements under", "Ignore corrections smaller than this many pixels around the aiming reference.", self.range("deadzone", 0, 500, 0, " px"))
-        self.setting(safeguards, "Settle zone", "Holds the aim point steady when it is this close to the aiming reference.", self.range("anchor_settle_radius", 0.0, 50.0, 2, " px"))
-        self.setting(safeguards, "Output smoothing", "Retained fraction at a 60 Hz reference, normalized by elapsed time. Higher values add delay.", self.range("movement_smoothing", 0.0, 0.95, 2))
-        self.setting(safeguards, "Maximum output rate", "Hard cap for relative movement events sent each second. Enter a larger exact value for expert tuning.", self.range("output_rate", 1, 120, 0, " Hz"))
-        self.setting(safeguards, "Maximum speed", "Radial input-unit limit per second, independent of output report rate. Maximum step remains a separate per-report cap.", self.range("max_speed", 0, 6000, 1, " units/s"))
-        self.setting(safeguards, "Observation expiry", "Stop target assistance when the original capture is older than this limit, including inference latency. Repeated stale results cannot renew it. Maximum 2000 ms.", self.range("output_max_observation_age_ms", 1, 500, 0, " ms"))
+            self.setting(safeguards, title, "Multiplies assistance gain on this axis. 1 preserves the current response; 0 disables target assistance on this axis.", batch3_spin(self, field))
+        self.setting(safeguards, "Observation expiry", "Stop target assistance when the original capture is older than this limit.", self.range("output_max_observation_age_ms", 1, 500, 0, " ms"))
         self.section(safeguards, "Aiming reference and calibration")
         reference = QComboBox()
         reference.addItem("Screen centre", "capture-center")
@@ -6473,8 +6277,29 @@ class ControlCenter(QMainWindow):
         page, layout = self.new_page("Training Data", "Collect source frames, create reviewable labels, build a YOLO dataset, and optionally train a local model without leaving Vapor Lock.")
         tabs = self.settings_tabs(layout, "Collection", "Annotation Suite", "Ultralytics", "Review", minimum_height=360,
                                   owner_attribute="training_data_tabs")
-        from mission_layout import TaskColumns,TaskCard
-        collection_columns = TaskColumns(proportions=(62,38))
+        from control_desk_ui import card as desk_card, label as desk_label, link
+        from mission_layout import ActionFlow, TaskColumns, TaskCard
+        workflows = QGridLayout()
+        workflows.setSpacing(12)
+        layout.insertLayout(1, workflows)
+        for index, (title, summary, action, callback) in enumerate((
+            ("Collection", "Configure when the session saves source images.", "Configure collection →",
+             lambda: self.reveal_setting("dataset", self.dataset_capture_qualification_checkbox)),
+            ("Review", "Inspect captured images and their labels.", "Open review queue →",
+             lambda: self.training_data_tabs.setCurrentIndex(self.training_data_tabs.index_of("Review"))),
+            ("Build dataset", "Check dataset health and prepare a training archive.", "Dataset health →",
+             self.open_training_data_health),
+        )):
+            workflow = desk_card(title)
+            workflow.body.addWidget(desk_label(summary, "deskCardSubtitle", wrap=True))
+            actions = ActionFlow()
+            workflow.body.addLayout(actions)
+            actions.addWidget(link(action, callback))
+            if title == "Build dataset":
+                actions.addWidget(self._tuning_lock.wrap(link("Build dataset ZIP →", self.package_dataset)))
+            workflows.addWidget(workflow, 0, index)
+            workflows.setColumnStretch(index, 1)
+        collection_columns = TaskColumns(proportions=(44,56))
         for panel in (collection_columns.left,collection_columns.right):panel.setObjectName('missionTaskColumn')
         tabs['Collection'].addWidget(collection_columns,1)
         capture_card=TaskCard('Capture settings','display')
@@ -6983,17 +6808,28 @@ class ControlCenter(QMainWindow):
         open_editor(self)
 
     def profiles_page(self) -> QWidget:
-        page, layout = self.new_page("Profiles", "Save and restore complete native-engine configurations as readable JSON files.")
+        page, layout = self.new_page("Models & Profiles", "Save, restore and compare local tuning profiles.")
+        self._add_section_navigation(layout, "profiles", self.model_pages)
         from profile_cards_ui import add_profile_cards
-        from mission_layout import TaskColumns,TaskCard
-        columns = TaskColumns(proportions=(44,56))
+        from mission_layout import ActionFlow, TaskColumns, TaskCard
+        columns = TaskColumns(proportions=(62,38))
         for panel in (columns.left,columns.right):panel.setObjectName('missionTaskColumn')
         layout.addWidget(columns)
-        library_card=TaskCard('Profile library','profiles')
-        active_card=TaskCard('Active profile','profiles')
+        library_card=TaskCard('Saved profiles')
+        active_card=TaskCard('Current profile')
         columns.left_layout.addWidget(library_card)
         columns.right_layout.addWidget(active_card)
         add_profile_cards(self, library_card.body)
+        actions = ActionFlow()
+        library_card.body.addLayout(actions)
+        for title, callback in (("Import JSON…", self.open_profile), ("Save a copy…", self.save_profile_as),
+                                ("Save changes", self.save_profile)):
+            button = QPushButton(title)
+            if callback == self.save_profile:
+                button.setObjectName("saveActiveProfile")
+                button.setProperty("missionPrimary", True)
+            button.clicked.connect(callback)
+            actions.addWidget(self._tuning_lock.wrap(button))
         card_note=QLabel('Editing a card does not select that profile.')
         card_note.setWordWrap(True);card_note.setObjectName('detail');library_card.body.addWidget(card_note)
         columns.left_layout.addStretch(1)
@@ -7002,20 +6838,6 @@ class ControlCenter(QMainWindow):
         name = QLineEdit(self.settings.profile_name)
         name.editingFinished.connect(lambda: self.change("profile_name", name.text().strip() or "Untitled"))
         self.setting(layout, "Profile name", "Name stored inside the profile file.", name)
-        save = QPushButton("Save active profile")
-        save.setObjectName('saveActiveProfile')
-        save.setProperty('missionPrimary',True)
-        save.setProperty('missionIcon', 'save')
-        save.clicked.connect(self.save_profile)
-        self.setting(layout, "Save active profile", "Save the active configuration. Editing a card does not select that profile.", save)
-        open_button = QPushButton("Open profile…")
-        open_button.setProperty('missionIcon', 'folder')
-        open_button.clicked.connect(self.open_profile)
-        self.setting(layout, "Open another profile", "Replace current settings with a local JSON profile.", open_button)
-        save_as = QPushButton("Save profile as…")
-        save_as.setProperty('missionIcon', 'save')
-        save_as.clicked.connect(self.save_profile_as)
-        self.setting(layout, "Save a copy", "Write the complete configuration to a new JSON file.", save_as)
         compare = QPushButton("Compare profiles…")
         compare.setProperty('missionIcon','search')
         compare.clicked.connect(self.compare_profiles)
@@ -7139,9 +6961,32 @@ class ControlCenter(QMainWindow):
         return page
 
     def diagnostics_page(self) -> QWidget:
-        page, layout = self.new_page("Status & Diagnostics", "Review lightweight telemetry emitted by the native engine.")
-        layout.setSpacing(6)
-        from mission_layout import MetricGrid,TaskColumns,TaskCard,ActionFlow
+        from control_desk_ui import card, columns, label
+        from mission_layout import MetricGrid, TaskColumns, TaskCard, ActionFlow, TaskDetails
+
+        page, layout = self.new_page("Status & Diagnostics",
+            "Check capture, detections, target selection, aim input and output.")
+        live = columns((56, 44))
+        layout.addWidget(live)
+        pipeline = card("Pipeline status")
+        live.left_layout.addWidget(pipeline)
+        self._desk_pipeline_status = {}
+        for key, caption in (("capture", "Capture"), ("detection", "Detection"), ("output", "Output device")):
+            row = QHBoxLayout()
+            row.addWidget(label(caption, "deskFieldLabel"), 1)
+            value = label("—", "deskStatusValue", dynamic=True, wrap=True)
+            value.setAlignment(Qt.AlignmentFlag.AlignRight)
+            row.addWidget(value, 1)
+            pipeline.body.addLayout(row)
+            self._desk_pipeline_status[key] = value
+        status = card("Live state")
+        live.right_layout.addWidget(status)
+        self._desk_diagnostics_status = {}
+        status.body.addLayout(self._desk_overview.status_row(self._desk_diagnostics_status))
+        live.left_layout.addStretch(1)
+        live.right_layout.addStretch(1)
+        advanced = TaskDetails("Performance metrics")
+        layout.addWidget(advanced)
         state, self.diag_state = self.metric_card("Session state",'power')
         fps, self.diag_fps = self.metric_card("Processing rate",'pulse')
         latency, self.diag_latency = self.metric_card("Detection time",'clock')
@@ -7150,7 +6995,7 @@ class ControlCenter(QMainWindow):
         model, self.diag_model = self.metric_card("Model execution",'chip')
         target, self.diag_target = self.metric_card("Current lock",'lock')
         freshness,self.diag_freshness=self.metric_card('Selected observation age','clock')
-        layout.addWidget(MetricGrid((state,fps,latency,tracks,preprocess,model,target,freshness)))
+        advanced.body.addWidget(MetricGrid((state, fps, latency, tracks, preprocess, model, target, freshness)))
         page_layout=layout
         columns=TaskColumns(proportions=(1,1))
         for panel in (columns.left,columns.right):panel.setObjectName('missionTaskColumn')
@@ -7171,9 +7016,10 @@ class ControlCenter(QMainWindow):
         self.pipeline_diagnostics.setWordWrap(True)
         self.pipeline_diagnostics.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.pipeline_diagnostics)
-        pipeline_help = QLabel(self.t('For output state and stop reasons, open the native workspace → Movement → Output diagnostics.'))
-        pipeline_help.setWordWrap(True)
-        layout.addWidget(pipeline_help)
+        output_details = QPushButton("Open output details →")
+        output_details.setObjectName("deskLink")
+        output_details.clicked.connect(lambda: self.reveal_setting("output", self._desk_output_diagnostic.toggle_button))
+        layout.addWidget(output_details, alignment=Qt.AlignmentFlag.AlignLeft)
         layout=history.body
         self.performance_chart = PerformanceChart(self.performance_history)
         layout.addWidget(self.performance_chart)
@@ -7206,16 +7052,19 @@ class ControlCenter(QMainWindow):
         clear = QPushButton("Clear log")
         clear.setProperty('missionIcon','trash')
         clear.clicked.connect(self.log_view.clear)
-        row.addWidget(copy)
         row.addWidget(report)
         row.addWidget(support)
         row.addWidget(clear)
+        page_layout.itemAt(0).widget().layout().addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
         page_layout.addWidget(controls)
         page_layout.addStretch(1)
         return page
 
     def range(self, field: str, low: float, high: float, decimals: int = 0, suffix: str = "") -> RangeControl:
-        expert_range = (1, MAX_FRAME_RATE) if field in FRAME_RATE_FIELDS else None
+        expert_range = None
+        if field in FRAME_RATE_FIELDS:
+            minimum = SOURCE_CAPTURE_RATE if field == "capture_fps" else 1
+            expert_range = (minimum, MAX_FRAME_RATE)
         control = RangeControl(low, high, float(getattr(self.settings, field)), decimals, suffix,
                                expert_range=expert_range)
         if field.startswith('cloud_'):
@@ -7307,8 +7156,8 @@ class ControlCenter(QMainWindow):
 
     @tuning_guard
     def change(self, field: str, value: object) -> None:
-        if field in FRAME_RATE_FIELDS and not valid_frame_rate(value):
-            raise ValueError("Capture and inference rates must be positive native integers.")
+        if field in FRAME_RATE_FIELDS and not valid_frame_rate(value, allow_source_rate=field == 'capture_fps'):
+            raise ValueError("Capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
         if field.startswith('cloud_'):
             from cloud_settings import validate as validate_cloud
             validate_cloud({**vars(self.settings),field:value})
@@ -7412,7 +7261,7 @@ class ControlCenter(QMainWindow):
                 self._last_edit = (field, now)
                 self.undo_button.setEnabled(True)
             setattr(self.settings, field, value)
-            if field == "capture_privacy_masks":
+            if field == "capture_privacy_masks" or (field == "preview_enabled" and not value):
                 self.clear_preview()
             if field in VIDEO_FIELDS and hasattr(self, "capture_input"):
                 self.capture_input.sync()
@@ -7524,10 +7373,11 @@ class ControlCenter(QMainWindow):
         ]
 
     def refresh_local_api_snapshot(self) -> None:
-        from api_jobs import fingerprint
-        self._api_job_stamp=fingerprint(self)
-        if not hasattr(self, "local_api") or False or not self.settings.local_api_enabled:
+        if not hasattr(self, "local_api") or not self.settings.local_api_enabled:
+            self._api_job_stamp = None
             return
+        from api_jobs import fingerprint
+        self._api_job_stamp = fingerprint(self)
         status = {
             "edition": EDITION,
             "version": PRODUCT_VERSION,
@@ -7883,7 +7733,7 @@ class ControlCenter(QMainWindow):
 
     def coerce_remote_setting(self, field: str, value: object) -> object | None:
         if field in FRAME_RATE_FIELDS:
-            return value if valid_frame_rate(value) else None
+            return value if valid_frame_rate(value, allow_source_rate=field == 'capture_fps') else None
         if field in BATCH3_FIELDS:
             try: validate_batch3({field: value})
             except ValueError: return None
@@ -8711,6 +8561,7 @@ class ControlCenter(QMainWindow):
     def show_page(self, key: str) -> None:
         if self._live_coordinator is not None:
             self._live_coordinator.show_native_page()
+        key = "selection" if key == "detection" else key
         self.current_page = key
         panel_name = {"games": "game_cards", "profiles": "profile_cards"}.get(key)
         if panel_name and hasattr(self, panel_name):
@@ -8721,20 +8572,27 @@ class ControlCenter(QMainWindow):
 
     def _select_navigation(self, route: str) -> None:
         self.current_route = route
+        active_page = {"detection": "selection", "profiles": "model", "games": "model"}.get(route, route)
         for name, button in self.nav.items():
-            button.setChecked(name == route)
-        more_active = isinstance(self.nav.get(route), QAction)
+            button.setChecked(name == active_page)
+        if route in {"profiles", "model", "games"}:
+            for button in self.pages[route].findChildren(QPushButton, "monitoringTab"):
+                if button.property("deskPage") == route:
+                    button.setChecked(True)
+        more_active = active_page in ADVANCED_PAGES
+        if more_active:
+            self.desk_advanced_toggle.setChecked(True)
         if self.more_tabs_button.property("hiddenPageActive") != more_active:
             self.more_tabs_button.setProperty("hiddenPageActive", more_active)
             self.more_tabs_button.style().unpolish(self.more_tabs_button)
             self.more_tabs_button.style().polish(self.more_tabs_button)
         if hasattr(self, "header_page"):
-            self.header_page.setText(self.t(PAGE_TITLES.get(route, "Control Center")))
+            self.header_page.setText(self.t(PAGE_TITLES.get(active_page, "Control Center")))
 
     def settings_search_targets(self) -> list[tuple[str, str, QWidget]]:
         """Index visible setting labels without maintaining a second schema."""
         targets = [(self.t(PAGE_TITLES["interface"]), self.t("Display language"), self.language_choice)]
-        searchable_objects = {"fieldTitle", "policyControlLabel", "policyCardTitle", "pageTitle"}
+        searchable_objects = {"fieldTitle", "deskFieldLabel", "policyControlLabel", "policyCardTitle", "pageTitle"}
         for page_key, page in self.pages.items():
             page_title = self.t(PAGE_TITLES.get(page_key, page_key.title()))
             seen: set[str] = set()
@@ -9263,35 +9121,12 @@ class ControlCenter(QMainWindow):
             self.diag_freshness.setText('—' if age is None else f'{age:.1f} ms')
         self._refresh_monitoring_metrics()
 
-    def _refresh_monitoring_metrics(self):
-        if not hasattr(self, "_monitoring_metrics"):
-            return
-        from pipeline_tools import finite
-
-        sample = self.pipeline_display_metrics()
-        active = any(sample[key] is not None for key in ("capture", "inference", "inference_ms"))
-        data = (self._last_output_data or {}) if active else {}
-
-        def formatted(value, unit):
-            return f"{value:.1f} {unit}" if finite(value) else "-"
-
-        track_count = data.get("tracks")
-        output = (self.t("Observe only") if data.get("observe_only") is True else
-                  self.t("Active") if data.get("output_active") is True else self.t("Idle"))
-        values = {
-            "capture": formatted(sample["capture"], "fps"),
-            "inference": formatted(sample["inference_ms"], "ms"),
-            "tracks": str(track_count) if type(track_count) is int and track_count >= 0 else "-",
-            "output": output if active else "-",
-        }
-        for key, value in values.items():
-            label = self._monitoring_metrics[key]
-            if label.text() != value:
-                label.setText(value)
-        for key, label in self._monitoring_timing.items():
-            value = formatted(data.get(key), "ms")
-            if label.text() != value:
-                label.setText(value)
+    def _refresh_monitoring_metrics(self) -> None:
+        if hasattr(self, "_desk_overview"):
+            sample = self.pipeline_display_metrics()
+            has_sample = any(sample[key] is not None for key in ("capture", "inference", "inference_ms"))
+            data = (self._last_output_data or {}) if has_sample else {}
+            self._desk_overview.update_live(data, sample)
 
     def refresh_pipeline_diagnostics(self):
         if hasattr(self, 'policy_preview_status'):
@@ -9322,7 +9157,9 @@ class ControlCenter(QMainWindow):
         lines = [summary]
         capture_cap = data.get('configured_capture_fps')
         inference_cap = data.get('configured_inference_fps')
-        if all(type(rate) is int and rate > 0 for rate in (capture_cap, inference_cap)):
+        if type(capture_cap) is int and capture_cap == SOURCE_CAPTURE_RATE and valid_frame_rate(inference_cap):
+            lines.append(self.tf('Source-rate capture · {inference} detection fps cap', inference=inference_cap))
+        elif valid_frame_rate(capture_cap) and valid_frame_rate(inference_cap):
             lines.append(self.tf('Configured limits: {capture} capture fps · {inference} inference fps',
                 capture=capture_cap, inference=inference_cap))
         capture_size = data.get('capture_width'), data.get('capture_height')
@@ -9691,9 +9528,9 @@ class ControlCenter(QMainWindow):
         if self.dataset_review_preview.has_draft():
             self.dataset_review_preview.notice('Finish or cancel the current polygon edit first.')
             return
+        previous_records = getattr(self, "dataset_review_records", [])
         if selected_image is None:
             previous_row = self.dataset_review_list.currentRow()
-            previous_records = getattr(self, "dataset_review_records", [])
             if 0 <= previous_row < len(previous_records):
                 selected_image = previous_records[previous_row]
         root = self.dataset_root_for_tools()
@@ -9710,22 +9547,42 @@ class ControlCenter(QMainWindow):
         if priorities:
             self.dataset_review_records.sort(key=lambda image: review_order(
                 self.dataset_review_decisions.get(self.dataset_review_key(image), ""), signals[image]))
-        reasons = {"disagreement": "Models disagree", "uncertain": "Near confidence threshold",
-                   "rare": "Rare class", "unreadable": "Image could not be read"}
+        reasons = {key: self.t(value) for key, value in {
+            "disagreement": "Models disagree", "uncertain": "Near confidence threshold",
+            "rare": "Rare class", "unreadable": "Image could not be read",
+        }.items()}
+        markers = {key: self.t(value) for key, value in {
+            "accepted": "Accepted", "rejected": "Excluded", "": "Needs review",
+        }.items()}
         self.populate_dataset_review_classes()
-        self.dataset_review_list.blockSignals(True)
-        self.dataset_review_list.clear()
-        for image in self.dataset_review_records:
+        review_list = self.dataset_review_list
+        same_order = previous_records == self.dataset_review_records and review_list.count() == len(previous_records)
+        review_list.blockSignals(True)
+        if not same_order:
+            review_list.clear()
+        for row, image in enumerate(self.dataset_review_records):
             decision = self.dataset_review_decisions.get(self.dataset_review_key(image), "")
-            marker = "Accepted" if decision == "accepted" else "Excluded" if decision == "rejected" else "Needs review"
-            details = [self.t(reasons[signal]) for signal in signals.get(image, ())] if not decision else []
-            item = QListWidgetItem(" · ".join([self.t(marker), image.name, *details]))
-            if details:
-                item.setToolTip(" · ".join(details))
-            item.setData(Qt.ItemDataRole.UserRole, str(image))
-            item.setData(DatasetReviewQueueDelegate.decision_role, decision)
-            self.dataset_review_list.addItem(item)
-        self.dataset_review_list.blockSignals(False)
+            details = [reasons[signal] for signal in signals.get(image, ())] if not decision else []
+            label = " · ".join([markers.get(decision, markers[""]), image.name, *details])
+            tooltip = " · ".join(details)
+            if same_order:
+                item = review_list.item(row)
+                if item.text() != label:
+                    item.setText(label)
+                if item.toolTip() != tooltip:
+                    item.setToolTip(tooltip)
+                if item.data(Qt.ItemDataRole.UserRole) != str(image):
+                    item.setData(Qt.ItemDataRole.UserRole, str(image))
+                if item.data(DatasetReviewQueueDelegate.decision_role) != decision:
+                    item.setData(DatasetReviewQueueDelegate.decision_role, decision)
+            else:
+                item = QListWidgetItem(label)
+                if tooltip:
+                    item.setToolTip(tooltip)
+                item.setData(Qt.ItemDataRole.UserRole, str(image))
+                item.setData(DatasetReviewQueueDelegate.decision_role, decision)
+                review_list.addItem(item)
+        review_list.blockSignals(False)
         accepted = sum(value == "accepted" for value in self.dataset_review_decisions.values())
         rejected = sum(value == "rejected" for value in self.dataset_review_decisions.values())
         self.dataset_review_summary.setText(
@@ -9734,7 +9591,10 @@ class ControlCenter(QMainWindow):
         )
         if self.dataset_review_records:
             row = self.dataset_review_records.index(selected_image) if selected_image in self.dataset_review_records else 0
-            self.dataset_review_list.setCurrentRow(row)
+            if same_order and review_list.currentRow() == row:
+                self.show_dataset_review_item(row)
+            else:
+                review_list.setCurrentRow(row)
         else:
             self._review_document = None
             self.dataset_review_preview.set_review_image(QImage(), [])
@@ -10864,7 +10724,8 @@ class ControlCenter(QMainWindow):
 
     def refresh_readiness(self) -> None:
         provider = self.engine.provider_label(self.settings.provider)
-        if self.settings.model_path and resolve_product_path(self.settings.model_path).is_file():
+        self._desk_model_available = bool(self.settings.model_path and resolve_product_path(self.settings.model_path).is_file())
+        if self._desk_model_available:
             self.readiness.setText(self.tf("Model selected: {model} · {provider}", model=Path(self.settings.model_path).name, provider=provider))
             model_name = Path(self.settings.model_path).name
         elif self.settings.model_path:
@@ -10873,76 +10734,19 @@ class ControlCenter(QMainWindow):
         else:
             self.readiness.setText(self.t("Test signal mode: no ONNX model selected"))
             model_name = self.t("Test signal").upper()
-        if hasattr(self, "overview_provider"):
-            self.overview_provider.setText(provider.upper())
-        if hasattr(self, "overview_model"):
-            self.overview_model.setText(model_name)
-        if hasattr(self, "header_model"):
-            self.header_model.setText(self.t("Model") + ": " + model_name)
-            self.header_model.setToolTip(self.settings.model_path or model_name)
-            self.header_model.hide()
         if hasattr(self,'model_library') and hasattr(self,'model_quick_switch'):
             self.model_quick_switch.blockSignals(True)
             self.model_quick_switch.setCurrentIndex(self.model_library.currentIndex())
             self.model_quick_switch.setToolTip(self.settings.model_path or model_name)
             self.model_quick_switch.blockSignals(False)
-        if hasattr(self,'detection_context'):
-            self.detection_context.setText(self.t('Model')+': '+model_name+' · '+self.t('Backend')+': '+provider+' · '+self.t('Session mode')+': '+self.t('Observe only' if self.session_mode=='observe' else 'Control'))
-        if hasattr(self,'overview_configuration'):
-            values=(('Profile',self.settings.profile_name),('Model',model_name),('Backend',provider),
-                    ('Session mode',self.t('Observe only' if self.session_mode=='observe' else 'Control')),
-                    ('Confidence threshold',f'{self.settings.confidence:.2f}'),
-                    ('NMS overlap threshold',f'{self.settings.nms_iou:.2f}' if self.settings.nms_enabled else self.t('Off')),
-                    ('Grab range',f'{self.settings.acquisition_radius} px'),
-                    ('Drop range',f'{self.settings.retention_radius} px'))
-            readouts = [f"{self.t(label)}: {value}" for label, value in values]
-            self.overview_configuration.setText("\n".join(
-                "  |  ".join(readouts[index:index + 2]) for index in range(0, len(readouts), 2)
-            ))
+        if hasattr(self, "_desk_exclusion_count"):
+            self._desk_exclusion_count.setText(self.tf("Configured regions · {count}", count=len(self.settings.exclusion_zones)))
         self.refresh_session_cockpit()
 
     def refresh_session_cockpit(self) -> None:
-        if not hasattr(self, "session_cockpit"):
-            return
-        palette = appearance_palette(self.ui_appearance, True)
-
-        def display(key: str, text: str, color_role: str) -> None:
-            label, _button = self.session_cockpit[key]
-            label.setText(text)
-            label.setStyleSheet(f"color:{palette.get(color_role, DEFAULT_UI_COLORS[color_role])};")
-
-        model = resolve_product_path(self.settings.model_path) if self.settings.model_path else None
-        provider = self.engine.provider_label(self.settings.provider).upper()
-        if model is not None and model.is_file():
-            display("pipeline", f"{self.t('READY')} / {provider}", "ice")
-            self.session_cockpit["pipeline"][0].setToolTip(model.name)
-        elif model is not None:
-            display("pipeline", self.t("REVIEW / MODEL MISSING"), "pink")
-            self.session_cockpit["pipeline"][0].setToolTip(model.name)
-        else:
-            display("pipeline", f"{self.t('TEST SIGNAL')} / {provider}", "highlight")
-            self.session_cockpit["pipeline"][0].setToolTip("")
-
-        width, height = self.settings.region_width, self.settings.region_height
-        monitor = self.t("Virtual desktop").upper() if self.settings.monitor == 0 else self.tf("Display {number}", number=self.settings.monitor).upper()
-        if width > 0 and height > 0:
-            display("frame", f"{width} x {height} / {monitor}", "baby")
-        else:
-            display("frame", self.t("REVIEW / INVALID REGION"), "pink")
-
-        if self.session_mode == "observe":
-            display("output", self.t("OBSERVE / OUTPUT BLOCKED"), "ultraviolet")
-        elif self.settings.movement_enabled or (
-            not False and (self.settings.event_action_enabled or self.settings.motion_compensation_enabled)
-        ):
-            display("output", self.t("CONTROL / CONFIGURED"), "highlight")
-        else:
-            display("output", self.t("CONTROL / OUTPUT OFF"), "steel")
-
-        if initialization_complete() and self.settings.hotkey_calibration.strip():
-            display("setup", self.t("READY / BINDING CONFIRMED"), "ice")
-        else:
-            display("setup", self.t("ACTION REQUIRED"), "pink")
+        if hasattr(self, "_desk_overview"):
+            self._desk_overview.refresh()
+            self._refresh_monitoring_metrics()
 
     def profile_comparison_payload(self, path: str) -> dict[str, object]:
         if not path:
@@ -11149,7 +10953,7 @@ class ControlCenter(QMainWindow):
                     "nms_enabled": raw.get("detection", {}).get("nmsEnabled", True), "nms_class_agnostic": raw.get("detection", {}).get("classAgnosticNms", False),
                     "model_output_format": model.get("outputFormat", "auto"), "max_detections": raw.get("detection", {}).get("maxDetections", 300), "resize_mode": model.get("resizeMode", "letterbox"),
                     "require_native_pixels": model.get("requireNativePixels", False),
-                    "monitor": capture.get("monitor", 0 if capture.get("surface") == "all" else 1), "region_x": region[0], "region_y": region[1], "region_width": region[2], "region_height": region[3], "capture_fps": capture.get("fps", 30),
+                    "monitor": capture.get("monitor", 0 if capture.get("surface") == "all" else 1), "region_x": region[0], "region_y": region[1], "region_width": region[2], "region_height": region[3], "capture_fps": capture.get("fps", SOURCE_CAPTURE_RATE),
                     "inference_fps": performance.get("inferenceFps", 30), "frame_skip": performance.get("frameSkipping", 0), "ort_intra_op_threads": performance.get("ortIntraOpThreads", 0), "ort_inter_op_threads": performance.get("ortInterOpThreads", 0), "cuda_graph_replay": performance.get("cudaGraphReplay", True), "cuda_preprocess": performance.get("cudaPreprocess", True),
                     "match_iou": tracking.get("matchIou", 0.30), "max_missed": tracking.get("maxLostFrames", 18), "smoothing": tracking.get("smoothing", 0.35), "box_smoothing": tracking.get("boxSmoothing", 0.25), "anchor_smoothing": tracking.get("anchorSmoothing", 0.65), "anchor_settle_radius": tracking.get("anchorSettleRadius", 2.0), "predict_lost": tracking.get("predictLost", tracking.get("predictionSeconds", 0.05) > 0), "prediction_lead_ms": tracking.get("predictionLeadMs", 50), "prediction_limit_ms": tracking.get("predictionLimitMs", 500), "occlusion_handling": tracking.get("occlusionHandling", True), "occlusion_grace_frames": tracking.get("occlusionGraceFrames", 12), "occlusion_reacquire_radius": tracking.get("occlusionReacquireRadius", 180),
                     "strategy": strategy_names.get(selection.get("strategy", "center"), 0), "acquisition_radius": selection.get("acquisitionRadius", 420),
@@ -11194,8 +10998,9 @@ class ControlCenter(QMainWindow):
             if (not 1<=replacement.ultralytics_annotation_passes<=10 or not 1<=replacement.ultralytics_image_limit<=10000
                     or not .01<=replacement.ultralytics_annotation_confidence<=.99 or not .05<=replacement.ultralytics_annotation_iou<=.99):
                 raise ValueError('Invalid Ultralytics profile settings.')
-            if not (valid_frame_rate(replacement.capture_fps) and valid_frame_rate(replacement.inference_fps)):
-                raise ValueError("Profile capture and inference rates must be positive native integers.")
+            if not (valid_frame_rate(replacement.capture_fps, allow_source_rate=True)
+                    and valid_frame_rate(replacement.inference_fps)):
+                raise ValueError("Profile capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
             validated_native_settings(asdict(replacement), tuple((name, str(spec.type))
                 for name, spec in Settings.__dataclass_fields__.items()))
             return replacement
@@ -11323,13 +11128,10 @@ class ControlCenter(QMainWindow):
             self.hud_output.setText(self.t("Idle").upper())
             # These cards describe the current session, unlike the retained
             # report cache and history. A stopped session has no live sample.
-            for label in (self.metric_fps, self.diag_fps, self.diag_latency,
-                          self.diag_preprocess, self.diag_model, self.diag_freshness):
+            for label in (self.diag_fps, self.diag_latency, self.diag_preprocess, self.diag_model, self.diag_freshness):
                 label.setText("—")
-            for label in (self.metric_tracks, self.diag_tracks):
-                label.setText("0")
-            for label in (self.metric_target, self.diag_target):
-                label.setText(self.t("No lock"))
+            self.diag_tracks.setText("0")
+            self.diag_target.setText(self.t("No lock"))
         if state == "Stopped":
             self._last_output_data = None
             self.output_diagnostic_label.setText(output_diagnostics(None))
@@ -11384,10 +11186,7 @@ class ControlCenter(QMainWindow):
         preprocess = f"{float(data.get('preprocess_ms', 0.0)):.1f} ms"
         model = f"{float(data.get('model_ms', 0.0)):.1f} ms"
         running_state = f"{self.t('Running')} - {self.engine.provider_label(self.engine.active_provider)}"
-        self.metric_state.setText(running_state)
-        self.metric_fps.setText(fps)
-        self.metric_tracks.setText(tracks)
-        self.metric_target.setText(selected)
+        self.metric_state.setText(self.t("Running"))
         self.hud_rate.setText(fps)
         self.hud_inference.setText(inference)
         self.hud_tracks.setText(tracks)
@@ -11494,7 +11293,9 @@ class ControlCenter(QMainWindow):
         if not hasattr(self, 'policy_preview_status'):
             return
         caption = 'Live annotated preview'
-        if not self.engine.active or self.engine.intentional_stop:
+        if not self.settings.preview_enabled:
+            text = 'Preview off'
+        elif not self.engine.active or self.engine.intentional_stop:
             text = 'Stopped'
         elif not self.engine.session_running or self._last_preview_frame.isNull():
             text = 'Waiting for fresh frames' if getattr(self, '_preview_stale', False) else 'Waiting for capture'
@@ -11522,7 +11323,7 @@ class ControlCenter(QMainWindow):
                 remaining = min(grace,native_budget)-age
             self._preview_expiry_timer.start(max(1, math.ceil(remaining*1000)))
         if self._last_preview_frame.isNull():
-            placeholder = text if self.engine.active and not self.engine.intentional_stop else 'Start capture to receive the live annotated preview'
+            placeholder = text if self.engine.active or not self.settings.preview_enabled else 'Start capture to receive the live annotated preview'
             for attribute in ('preview_view', 'policy_preview_view'):
                 view = getattr(self, attribute, None)
                 if view is not None and view.text() != self.t(placeholder):view.setText(self.t(placeholder))
@@ -11557,7 +11358,7 @@ class ControlCenter(QMainWindow):
         self._show_preview(image, "PNG" if encoded.startswith(b"\x89PNG\r\n\x1a\n") else "JPEG")
 
     def _show_preview(self, image: QImage, pixel_format: str) -> None:
-        if image.isNull():
+        if image.isNull() or not self.settings.preview_enabled:
             return
         width, height = image.width(), image.height()
         dimensions_changed = self._last_preview_frame.size() != image.size()
@@ -11648,24 +11449,6 @@ class ControlCenter(QMainWindow):
         if not hasattr(self, "log_view"):
             return
         self.log_view.appendPlainText(f"{level:<6} {message}")
-        self._refresh_monitoring_activity()
-
-    def _refresh_monitoring_activity(self):
-        activity = getattr(self, "_monitoring_activity", None)
-        if activity is None:
-            return
-        lines = []
-        if hasattr(self, "log_view"):
-            block = self.log_view.document().lastBlock()
-            for _ in range(3):
-                if not block.isValid():
-                    break
-                if block.text():
-                    lines.append(block.text())
-                block = block.previous()
-        recent = "\n".join(reversed(lines)) if lines else self.t("No session activity yet.")
-        if activity.text() != recent:
-            activity.setText(recent)
 
     @disposable_deny('clipboard')
     def copy_diagnostics(self) -> None:

@@ -19,4 +19,5 @@ IDI_VAPORLOCK_ICON ICON "..\\assets\\VaporLock.ico"
 
 #if defined(VAPORLOCK_CAPTURE_CONTROLS) && VAPORLOCK_CAPTURE_CONTROLS
 203 RCDATA { 1 }
+204 RCDATA { 1 } // Source-rate capture (capture FPS zero)
 #endif

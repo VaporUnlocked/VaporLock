@@ -105,7 +105,8 @@ def validated_native_settings(settings, field_specs):
     require(type(settings['provider']) is str and settings['provider'] in _PROVIDERS)
     require(type(settings['dataset_annotation_provider']) is str
             and settings['dataset_annotation_provider'] in _ANNOTATION_PROVIDERS)
-    require(all(valid_frame_rate(settings[field]) for field in FRAME_RATE_FIELDS))
+    require(all(valid_frame_rate(settings[field], allow_source_rate=field == 'capture_fps')
+                for field in FRAME_RATE_FIELDS))
     for name in ('dataset_annotation_nms_iou','ultralytics_annotation_nms_iou'):
         require(.01 <= settings[name] <= .99)
     from controller_thresholds import validate_thresholds

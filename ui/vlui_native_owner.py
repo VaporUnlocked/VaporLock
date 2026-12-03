@@ -239,7 +239,8 @@ class NativeLiveOwner(QObject):
              'coordinates': self._label(center.t(settings['model_coordinate_units']), 'Unknown')},
             {'source': self._label(center.t('Configured monitor'), 'Unknown'),
              'region': f"{settings['region_width']} × {settings['region_height']}",
-             'frameRate': f"{settings['capture_fps']} fps"},
+             'frameRate': (center.t('Source rate') if settings['capture_fps'] == 0
+                           else f"{settings['capture_fps']} fps")},
             {'configuration': center.t('Current configuration'), 'input': center.t('Input settings'),
              'capture': center.t('Capture settings')})
 
@@ -358,43 +359,20 @@ class NativeLiveOwner(QObject):
             return True
         self._effect(command, transaction, lane, apply)
 
-    def _appearance(self, command, transaction, lane, change):
-        def apply():
-            replacement = deepcopy(self._center.ui_appearance)
-            change(replacement)
-            if not self._native.save_ui_appearance(replacement): return False
-            self._center.ui_appearance = replacement
-            self._center.apply_ui_appearance(save=False)
-            return True
-        self._effect(command, transaction, lane, apply)
-
     def set_interface(self, command, transaction, lane):
-        if command.payload['mode'] != 'smoky':
+        if command.payload['mode'] == 'smoky':
+            self._effect(command, transaction, lane, lambda: True)
+        else:
             lane.finish(transaction, status='rejected', code='DENIED')
-            return
-        def change(appearance):
-            appearance.custom_palettes[appearance.layout] = {'colors': dict(appearance.colors), 'opacities': dict(appearance.opacities)}
-            saved = appearance.custom_palettes.get('smoky', {})
-            appearance.layout = 'smoky'
-            appearance.colors = {role: self._native.normalized_ui_color(saved.get('colors', {}).get(role), fallback)
-                for role, fallback in self._native.theme_for('smoky').palette().items()}
-            appearance.opacities = {role: self._native.normalized_ui_opacity(saved.get('opacities', {}).get(role), 100)
-                for role in self._native.DEFAULT_UI_OPACITIES}
-        self._appearance(command, transaction, lane, change)
 
     def set_color(self, command, transaction, lane):
-        self._appearance(command, transaction, lane,
-            lambda value: value.colors.__setitem__(command.payload['role'], command.payload['color']))
+        lane.finish(transaction, status='rejected', code='DENIED')
 
     def set_opacity(self, command, transaction, lane):
-        self._appearance(command, transaction, lane,
-            lambda value: value.opacities.__setitem__(command.payload['role'], command.payload['opacity']))
+        lane.finish(transaction, status='rejected', code='DENIED')
 
     def reset_palette(self, command, transaction, lane):
-        def change(appearance):
-            appearance.colors = self._native.theme_for(appearance.layout).palette()
-            appearance.opacities = dict(self._native.DEFAULT_UI_OPACITIES)
-        self._appearance(command, transaction, lane, change)
+        lane.finish(transaction, status='rejected', code='DENIED')
 
     def set_profile_name(self, command, transaction, lane):
         def apply():

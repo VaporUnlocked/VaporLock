@@ -141,13 +141,29 @@ internal static class Program
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, ControllerFrameReader.Magic);
         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), ControllerFrameReader.Version);
         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(6), 0x1000);
-        using var input = new MemoryStream(bytes);
+        using var input = new FrameTestStream(bytes, bytes.Length);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(24), ControllerFrameReader.CurrentTick());
         var submitted = new List<ControllerFrame>();
         var neutralized = 0;
         await ControllerFrameReader.ConsumeAsync(input, submitted.Add, () => neutralized++, CancellationToken.None);
-        if (submitted.Count != 1 || submitted[0].Buttons != 0x1000 || neutralized != 1)
-            throw new InvalidDataException("Controller stream failed to forward the frame and release input at EOF.");
+        if (submitted.Count != 1 || submitted[0].Buttons != 0x1000 || neutralized != 1 || input.Reads != 2)
+            throw new InvalidDataException("Controller stream failed to read the available frame at once and release input at EOF.");
+
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(24), ControllerFrameReader.CurrentTick());
+        using var fragmented = new FrameTestStream(bytes, 3);
+        await ControllerFrameReader.ConsumeAsync(fragmented, submitted.Add, () => neutralized++, CancellationToken.None);
+        if (submitted.Count != 2 || submitted[0] != submitted[1] || neutralized != 2)
+            throw new InvalidDataException("Controller stream changed a fragmented frame.");
+
+        using var truncated = new FrameTestStream(bytes[..7], 3);
+        try
+        {
+            await ControllerFrameReader.ConsumeAsync(truncated, submitted.Add, () => neutralized++, CancellationToken.None);
+            throw new InvalidDataException("Controller stream accepted a partial frame.");
+        }
+        catch (EndOfStreamException) when (submitted.Count == 2 && neutralized == 3)
+        {
+        }
 
         bytes[4] = 0;
         input.Position = 0;
@@ -155,11 +171,22 @@ internal static class Program
         {
             await ControllerFrameReader.ConsumeAsync(input, submitted.Add, () => neutralized++, CancellationToken.None);
         }
-        catch (InvalidDataException) when (submitted.Count == 1 && neutralized == 2)
+        catch (InvalidDataException) when (submitted.Count == 2 && neutralized == 4)
         {
             return;
         }
         throw new InvalidDataException("Controller stream accepted an incompatible frame.");
+    }
+
+    private sealed class FrameTestStream(byte[] data, int maxRead) : MemoryStream(data)
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            ++Reads;
+            return base.ReadAsync(buffer[..Math.Min(maxRead, buffer.Length)], token);
+        }
     }
 
     private static async Task<int> RunAsync(Options options)

@@ -29,7 +29,7 @@ A noncommercial label cannot remove AGPL obligations.
   capture, image and video imports, YOLO label drafts, optional SAM mask
   assistance, S1/S2 training recipes, checkpoints, and model evaluation.
 - Tracking, target selection, exclusion zones, movement/output configuration,
-  overlays, diagnostics, themes, games and personal profile workflows.
+  overlays, diagnostics, and personal profile workflows in the Glass Control Desk.
 - Local annotation/training and explicit optional Ultralytics integration.
 
 Hardware and backend dependencies determine what can run. The client ZIP
@@ -121,6 +121,13 @@ and SHA-256, and never loads the downloaded checkpoint.
 The refresh command regenerates local safety inventories. No original publisher key or
 historical official-build authorization is required for your changes.
 
+## Capture rate
+
+Open **Capture & Preview > Source & rate** and enter **0** to follow the
+source. New profiles use Source rate. Enter a positive FPS value for a
+manual cap. The capture and detection boxes accept typed values above the
+slider range. Detection rate is under **Performance**.
+
 ## Optional components
 
 From a source checkout, run `.\tools\build_controller_host.ps1` to build the
@@ -129,7 +136,7 @@ HIDMaestro releases and validates the bundled USB transport against its
 Microsoft-signed driver catalog. The release packager includes the verified
 host from `build/controller-host` when present.
 
-In **Movement > Output device**, select the Xbox-compatible controller and
+In **Aim & Output > Output device**, select the Xbox-compatible controller and
 choose **Install controller support**. Approve the Windows prompt once for
 your account. The signed Xbox One transport needs no SDK, Driver Kit, or
 signing certificate from you. The controller service starts on demand from

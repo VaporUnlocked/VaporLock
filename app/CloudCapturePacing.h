@@ -1,4 +1,5 @@
 #pragma once
+#include "FrameRate.h"
 #include <algorithm>
 #include <chrono>
 
@@ -21,12 +22,18 @@ public:
     }
     bool hasFresh() const noexcept { return m_valid; }
     Time next(int fps) const noexcept {
-        if (!m_valid) return Time::min();
+        if (!m_valid || fps == kSourceCaptureRate) return Time::min();
         return m_fps == fps ? m_next : m_last + period(fps);
     }
     bool commit(Time acquired,int fps) noexcept {
         const auto due = next(fps);
         if (acquired < due) return false;
+        if (fps == kSourceCaptureRate) {
+            m_last = acquired;
+            m_fps = fps;
+            m_valid = true;
+            return true;
+        }
         const auto interval = period(fps);
         // Keep the rate phase across ordinary timer and source jitter. Never
         // bank a whole missed slot or bring two fresh captures closer than

@@ -153,7 +153,7 @@ class CardLibrary(QWidget):
     def resizeEvent(self,event):
         super().resizeEvent(event);self.arrange()
     def arrange(self):
-        columns=max(1,min(3,self.width()//300))
+        columns=max(1,min(3,self.width()//300)) if self.games else 1
         if columns==self.columns:return
         self.columns=columns
         for card in self.cards:self.grid.removeWidget(card)
@@ -184,30 +184,56 @@ class CardLibrary(QWidget):
         self.previous.setEnabled(self.page>0);self.next.setEnabled((self.page+1)*self.PAGE_SIZE<count)
         self.previous.setVisible(count>self.PAGE_SIZE);self.next.setVisible(count>self.PAGE_SIZE)
     def card(self,item,meta):
-        c=self.center;frame=QFrame();frame.setObjectName('settingsCard');frame.setMinimumWidth(270)
-        frame.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Minimum)
-        layout=QVBoxLayout(frame);layout.setContentsMargins(14,14,14,14);layout.setSpacing(9)
-        image=QLabel();image.setAlignment(Qt.AlignmentFlag.AlignCenter);image.setFixedHeight(150)
-        image.setMinimumWidth(1);image.setText('')
-        image.setObjectName('libraryCardImage');layout.addWidget(image)
+        c = self.center
+        frame = QFrame()
+        frame.setObjectName('settingsCard' if self.games else 'deskProfileItem')
+        frame.setMinimumWidth(260)
+        frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(7)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        copy = QVBoxLayout()
+        copy.setSpacing(4)
+        image = QLabel()
+        image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image.setObjectName('libraryCardImage')
+        if self.games:
+            image.setFixedHeight(150)
+            row.addWidget(image, 1)
+            layout.addLayout(copy)
+        else:
+            image.setFixedSize(72, 54)
+            row.addWidget(image)
+            row.addLayout(copy, 1)
         image_data=b'';invalid=False
         try:
             if self.games:image_data=item['image']
             elif meta['image']:image_data=library().image_bytes(meta['image'])
             if image_data:
                 normalized=normalize_image(image_data);picture=QImage.fromData(normalized,'PNG')
-                image.setPixmap(QPixmap.fromImage(picture).scaled(240,150,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+                image.setPixmap(QPixmap.fromImage(picture).scaled(240 if self.games else 72, 150 if self.games else 54, Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
         except (OSError,ValueError):invalid=True
         if not image_data or invalid:
             image.hide()
-        title=item['name'] if self.games else item.name
-        heading=label(title);heading.setObjectName('missionCardHeading');heading.setStyleSheet('font-size:20px; font-weight:600;');layout.addWidget(heading)
-        if self.games:layout.addWidget(label(c.t('Official defaults')))
+        title = item['name'] if self.games else item.stem
+        heading = label(title)
+        heading.setObjectName('deskCheckTitle')
+        copy.addWidget(heading)
+        if self.games:copy.addWidget(label(c.t('Official defaults')))
         if not self.games:
             active=c._active_profile_path is not None and Path(c._active_profile_path).absolute()==item.absolute()
-            badge=label(c.t('Active profile' if active else 'Saved profile'));layout.addWidget(badge)
-        detail=label(item['description'] if self.games else meta['description']);layout.addWidget(detail)
-        if not self.games and meta['tags']:layout.addWidget(label(' · '.join(meta['tags'])))
+            frame.setProperty('selected', active)
+            badge = label(c.t('Active profile' if active else 'Saved profile'))
+            badge.setObjectName('detail')
+            copy.addWidget(badge)
+        description = item['description'] if self.games else meta['description']
+        if description:
+            detail = label(description)
+            detail.setObjectName('detail')
+            copy.addWidget(detail)
+        if not self.games and meta['tags']:copy.addWidget(label(' · '.join(meta['tags'])))
         if invalid:layout.addWidget(label(c.t('Card artwork is unavailable.')))
         if not self.games:
             try:
@@ -235,7 +261,8 @@ class CardLibrary(QWidget):
             edit.setProperty('missionIcon','edit')
             edit.setAccessibleName(c.tf('Edit card: {name}',name=item.name))
             edit.clicked.connect(lambda _=False,p=item:edit_card(c,p))
-            layout.addWidget(c._tuning_lock.wrap(action));layout.addWidget(c._tuning_lock.wrap(edit))
+            row.addWidget(c._tuning_lock.wrap(action))
+            row.addWidget(c._tuning_lock.wrap(edit))
         from mission_icons import apply as apply_icon
         from vapor_lock_gui import appearance_palette
         for button in frame.findChildren(QPushButton):
@@ -300,7 +327,8 @@ def create_game_profile(center,entry):
 
 
 def games_page(center):
-    page,layout=center.new_page('Games','Official game defaults. Create your own profile before customizing.')
+    page,layout=center.new_page('Models & Profiles','Choose a model, load a saved profile, or keep separate settings for each game and input method.')
+    center._add_section_navigation(layout, 'games', center.model_pages)
     center.game_cards=CardLibrary(center,games=True);layout.addWidget(center.game_cards)
     from mission_layout import ActionFlow
     actions=ActionFlow();layout.addLayout(actions)

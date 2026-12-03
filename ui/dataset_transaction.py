@@ -151,17 +151,40 @@ class HeldFile:
             # reading to real EOF, copying only bytes returned by ReadFile.
             yield ctypes.string_at(buffer, count.value)
 
-    def snapshot(self):
+    def _snapshot_metadata(self):
         info = self.info()
         size = (info.size_high << 32) | info.size_low
         if size > MAX_FILE:
             raise ValueError('Dataset transaction file exceeds the supported size.')
+        return {'volume': info.volume, 'index': (info.index_high << 32) | info.index_low,
+                'size': size, 'written': (info.written.dwHighDateTime << 32) | info.written.dwLowDateTime}
+
+    def snapshot(self):
+        snapshot = self._snapshot_metadata()
         digest = hashlib.sha256()
         for block in self.blocks():
             digest.update(block)
-        return {'volume': info.volume, 'index': (info.index_high << 32) | info.index_low,
-                'size': size, 'written': (info.written.dwHighDateTime << 32) | info.written.dwLowDateTime,
-                'sha256': digest.hexdigest()}
+        snapshot['sha256'] = digest.hexdigest()
+        return snapshot
+
+    def snapshot_with_bytes(self, maximum):
+        snapshot = self._snapshot_metadata()
+        expected = snapshot['size']
+        if expected > maximum:
+            raise ValueError('Annotation input exceeds the supported size.')
+        digest = hashlib.sha256()
+        blocks = []
+        length = 0
+        for block in self.blocks():
+            length += len(block)
+            if length > expected:
+                raise RecoveryConflict('Annotation input changed while being read.')
+            digest.update(block)
+            blocks.append(block)
+        if length != expected or self._snapshot_metadata() != snapshot:
+            raise RecoveryConflict('Annotation input changed while being read.')
+        snapshot['sha256'] = digest.hexdigest()
+        return snapshot, b''.join(blocks)
 
     def rename(self, destination):
         destination = Path(destination)
@@ -315,14 +338,7 @@ def snapshot_bytes(path, *, maximum=MAX_FILE):
     with ExitStack() as stack:
         for parent in reversed(path.parents):
             stack.enter_context(HeldFile(parent, directory=True))
-        held = stack.enter_context(HeldFile(path))
-        snapshot = held.snapshot()
-        if snapshot['size'] > maximum:
-            raise ValueError('Annotation input exceeds the supported size.')
-        data = b''.join(held.blocks())
-        if hashlib.sha256(data).hexdigest() != snapshot['sha256']:
-            raise RecoveryConflict('Annotation input changed while being read.')
-        return snapshot, data
+        return stack.enter_context(HeldFile(path)).snapshot_with_bytes(maximum)
 
 
 def _relative(root, name, kind):

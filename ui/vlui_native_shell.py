@@ -118,7 +118,11 @@ class NativeLiveCoordinator:
         self._layout = root.layout()
         self.deck = center.command_bar
         self.navigation = center.navigation_deck
-        self._layout.insertWidget(0, self.navigation)
+        workspace_index = 1
+        if self._html_workspace_enabled:
+            self._layout.insertWidget(0, self.navigation)
+            center.update_navigation_density()
+            workspace_index = 2
         self.deck.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.start = center.start_button  # original callback and Start gates
         old_stop = center.stop_button
@@ -126,7 +130,7 @@ class NativeLiveCoordinator:
         self.stop.setObjectName(old_stop.objectName())
         self.stop.setIcon(old_stop.icon())
         self.stop.setToolTip(center.t('Stop') + ' · Ctrl+Shift+F12')
-        self.deck.layout().replaceWidget(old_stop, self.stop)
+        old_stop.parentWidget().layout().replaceWidget(old_stop, self.stop)
         center.stop_button = self.stop
         old_stop.hide()
         old_stop.deleteLater()
@@ -139,92 +143,46 @@ class NativeLiveCoordinator:
         legacy_layout = QVBoxLayout(self._legacy)
         legacy_layout.setContentsMargins(0, 0, 0, 0)
         legacy_layout.setSpacing(0)
-        while self._layout.count() > 3:
-            item = self._layout.takeAt(2)
+        while self._layout.count() > workspace_index:
+            item = self._layout.takeAt(workspace_index)
             widget = item.widget()
             if widget is None:
                 raise RuntimeError('NATIVE_WORKSPACE_LAYOUT_REQUIRED')
             legacy_layout.addWidget(widget, 1 if widget.objectName() == 'workspaceShell' else 0)
         self._stack = QStackedWidget(root)
         self._stack.addWidget(self._legacy)
-        self._layout.insertWidget(2, self._stack, 1)
-
-        # Overflow scrolls within the existing row. Start, Stop and recovery
-        # stay pinned at the right at compact widths and 200% text size.
-        header_layout = self.deck.layout()
-        metadata = QWidget(self.deck)
-        metadata.setObjectName('commandMetadata')
-        from mission_layout import ActionFlow
-        metadata_layout = ActionFlow(metadata)
-        metadata_layout.setContentsMargins(0, 0, 0, 0)
-        metadata_layout.setSpacing(header_layout.spacing())
-        while header_layout.count() > 3:
-            item = header_layout.takeAt(0)
-            if item.widget() is not None:
-                metadata_layout.addWidget(item.widget())
-            elif item.layout() is not None:
-                nested = item.layout()
-                nested.setParent(None)
-                group=QWidget(metadata)
-                group.setProperty('headerBreadcrumb',nested.indexOf(center.header_page)>=0)
-                group.setLayout(nested)
-                metadata_layout.addWidget(group)
-        self._header_scroll = QScrollArea(self.deck)
-        self._header_scroll.setWidgetResizable(True)
-        self._header_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._header_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._header_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._header_scroll.setMinimumWidth(0)
-        self._header_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._header_scroll.setStyleSheet('QScrollArea {background:transparent; border:0;}')
-        self._header_scroll.viewport().setAutoFillBackground(False)
-        self._header_scroll.setWidget(metadata)
-        # setWidget enables the content's palette fill; turn it off afterwards
-        # so this section shares the command bar's glass background.
-        metadata.setAutoFillBackground(False)
-        header_layout.insertWidget(0, self._header_scroll, 1)
+        self._layout.insertWidget(workspace_index, self._stack, 1)
 
         self.menu_button = QToolButton(self.deck)
-        self.menu_button.setIcon(center.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
+        self.menu_button.setText("⋯")
+        self.menu_button.setObjectName("deskCommandMenu")
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.menu = QMenu(self.menu_button)
-        self.search_settings=self.menu.addAction(center.t('Search settings'),center.settings_search_button.click)
-        self.undo_tuning=self.menu.addAction(center.t('Undo last tuning change'),center.undo_button.click)
+        self.search_settings = self.menu.addAction(center.t('Search settings'), center.settings_search_button.click)
+        self.undo_tuning = self.menu.addAction(center.t('Undo last tuning change'), center.undo_button.click)
+        self.save_profile = self.menu.addAction(center.t('Save profile'), center.save_button.click)
+        tuning_button = center._tuning_lock.button()
+        self.tuning_lock = self.menu.addAction(center.t('Tuning lock'), tuning_button.click)
         self.workspace = self.menu.addAction(center.t('Open native workspace'), self.open_native)
         self.return_live = self.menu.addAction(center.t('Return to live interface'), self.open_live)
         self.retry = self.menu.addAction(center.t('Reload interface'), self._request_reload)
         for action in (self.workspace, self.return_live, self.retry):
             action.setVisible(self._html_workspace_enabled)
+        self.menu.addAction(center.t('Activity & tools'), lambda: center.show_page('misc'))
         self.menu.addSeparator()
         self.details_action = self.menu.addAction(center.t('Session details'), self.show_details)
         self.menu_button.setMenu(self.menu)
         self.menu.aboutToShow.connect(self._size_command_row)
-        header_layout.addWidget(self.menu_button)
-        self._command_actions = QWidget(self.deck)
-        self._command_actions.setObjectName('commandActions')
-        actions = ActionFlow(self._command_actions)
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
-        metadata_layout.removeWidget(center.save_button)
-        actions.addWidget(center.save_button)
-        # At this point the original tuning lock precedes Start and Stop.
-        lock = header_layout.itemAt(1).widget()
-        for control in (lock, self.start, self.stop, self.menu_button):
-            actions.addWidget(control)
-        header_layout.addWidget(self._command_actions)
+        center.desk_session_actions.layout().addWidget(self.menu_button)
         self._header_fit = HeaderGeometryObserver(self._size_command_row, self.deck)
-        for widget in (self.deck, self._header_scroll.viewport(), center.profile_quick_switch,
-                       center.session_mode_choice, center.model_quick_switch, metadata, self._command_actions):
-            widget.installEventFilter(self._header_fit)
-        for control in (self.start, self.stop, self.menu_button):
-            header_layout.setAlignment(control, Qt.AlignmentFlag.AlignVCenter)
+        self.deck.installEventFilter(self._header_fit)
 
         self.notice = QLabel(root)
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setContentsMargins(16, 6, 16, 6)
-        self._layout.insertWidget(3, self.notice)
+        self._layout.insertWidget(workspace_index + 1, self.notice)
         self.notice.hide()
         self._details = QDialog(center)
         self._details.setObjectName('nativeSessionDetails')
@@ -315,7 +273,7 @@ class NativeLiveCoordinator:
         self.profile.setAccessibleName(profile_text)
         center.profile_quick_switch.setToolTip(profile_text)
         center.profile_quick_switch.setAccessibleDescription(profile_text)
-        self.start.setText(center.t('Start'))
+        self.start.setText(center.t('Start session'))
         self.stop.setText(center.t('Stop'))
         self.stop.setToolTip(center.t('Stop') + ' · Ctrl+Shift+F12')
         self.stop.setAccessibleDescription('Ctrl+Shift+F12')
@@ -345,72 +303,18 @@ class NativeLiveCoordinator:
         self._size_command_row()
 
     def _size_command_row(self):
-        """Reflow complete command groups; no horizontal toolbar scrolling."""
-        if self._closing: return
-        scroll = self._header_scroll
-        center=self._center
-        from control_fit import header_combo_size
-        for combo, captions, bounded in (
-                (center.profile_quick_switch, (center.t('Profile name'), center.t('No saved profiles')), True),
-                (center.model_quick_switch, (center.model_quick_switch.itemText(0),), True),
-                (center.session_mode_choice, (), False)):
-            desired = header_combo_size(combo, captions, bounded_name=bounded)
-            combo.setFixedWidth(desired.width())
-            combo.setMinimumHeight(desired.height())
-            combo.view().setMinimumWidth(desired.width())
-        compact = center.width() < 960 * float(self._owner._scale)
-        center.settings_search_button.setVisible(not compact)
-        center.undo_button.setVisible(not compact)
-        self.search_settings.setText(center.t('Search settings'))
+        if self._closing:
+            return
+        center = self._center
+        scale = float(self._owner._scale)
+        for combo, width in ((center.profile_quick_switch, 142), (center.model_quick_switch, 150)):
+            combo.setFixedWidth(round(width * scale))
+            combo.view().setMinimumWidth(round(width * scale))
+        self.search_settings.setText(center.t("Search settings"))
         self.search_settings.setEnabled(center.settings_search_button.isEnabled())
-        self.undo_tuning.setText(center.t('Undo last tuning change'))
+        self.undo_tuning.setText(center.t("Undo last tuning change"))
         self.undo_tuning.setEnabled(center.undo_button.isEnabled())
-        self.search_settings.setVisible(compact)
-        self.undo_tuning.setVisible(compact)
-        center.save_button.ensurePolished()
-        center.save_button.setMinimumWidth(center.save_button.sizeHint().width())
-        content = scroll.widget()
-        for widget in content.findChildren(QWidget):
-            # Selected navigation and the model selector already name this
-            # context. Owner's no-duplicate-intro directive applies to all themes.
-            if widget.property('headerBreadcrumb'):widget.setVisible(False)
-        controls = content.findChildren(QWidget) + [self.start, self.stop, self.menu_button]
-        for widget in controls:
-            widget.ensurePolished()
-        # Include recovery's popup indicator and styled padding.
-        self.menu_button.setFixedWidth(max(round(32 * float(self._owner._scale)), self.menu_button.sizeHint().width()))
-        margins = self.deck.layout().contentsMargins()
-        available=max(1,self.deck.width()-margins.left()-margins.right())
-        flow=content.layout()
-        natural=flow.naturalWidth()
-        action_flow=self._command_actions.layout()
-        actions_width=action_flow.naturalWidth()
-        stacked=natural+actions_width+self.deck.layout().spacing()>available
-        self.deck.layout().setDirection(QHBoxLayout.Direction.TopToBottom if stacked else QHBoxLayout.Direction.LeftToRight)
-        # Commit the direction before measuring the viewport. The old estimate
-        # could reserve a different number of wrapped rows than Qt actually laid
-        # out, clipping the last row at portrait work areas and larger fonts.
-        self._command_actions.setFixedWidth(min(available,actions_width))
-        self.deck.layout().activate()
-        viewport_width=max(1,scroll.viewport().width())
-        scroll_height=flow.heightForWidth(viewport_width)+2*scroll.frameWidth()
-        scroll.setFixedHeight(scroll_height)
-        base = round((78 if self._center.ui_appearance.layout == 'contrast' else 72) * float(self._owner._scale))
-        action_width=min(available,actions_width)
-        self._command_actions.setFixedWidth(action_width)
-        actions_height=action_flow.heightForWidth(action_width)
-        self._command_actions.setFixedHeight(actions_height)
-        content_height = scroll_height + actions_height + self.deck.layout().spacing() if stacked else max(actions_height, scroll_height)
-        height = max(base, margins.top() + margins.bottom() + content_height)
-        if self.deck.height() != height:
-            self.deck.setFixedHeight(height)
-        signature = (height, scroll_height, actions_height, actions_width, stacked, viewport_width)
-        if signature != getattr(self, '_header_geometry_signature', None):
-            self._header_geometry_signature = signature
-            # QWidgetItem caches height-for-width independently of this widget's
-            # fixed height. Invalidate the parent when the settled child rows
-            # change, including transitions that leave the fixed height equal.
-            self.deck.updateGeometry()
+        self.save_profile.setEnabled(center.save_button.isEnabled())
 
     def show_details(self):
         self.refresh_native()
@@ -518,8 +422,7 @@ class NativeLiveCoordinator:
                 return
         except RuntimeError:
             self._last_focus = None
-        self._center.header_page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._center.header_page.setFocus()
+        self.start.setFocus()
 
     def show_native_page(self):
         if self._stack.currentWidget() is not self._legacy:
@@ -527,7 +430,7 @@ class NativeLiveCoordinator:
 
     def _native_focus_changed(self, _old, current):
         if not self._closing and current is not None:
-            for viewport in (self._header_scroll, self._details_scroll):
+            for viewport in (self._details_scroll,):
                 content = viewport.widget()
                 if content is not None and (content is current or content.isAncestorOf(current)):
                     viewport.ensureWidgetVisible(current, 8, 8)
@@ -537,17 +440,6 @@ class NativeLiveCoordinator:
     def open_live(self):
         if self._closing or self._session is None or self._failed or not self._session.commands_current():
             return
-        if self._center.ui_appearance.layout != 'smoky':
-            session, stamp = self._session, self._owner.stamp()
-            answer = QMessageBox.question(self._center, self._center.t('Return to live interface'),
-                self._center.t('Use Smokey Glass for the live interface? Your saved palette remains available.'),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-            if self._session is not session or self._owner.stamp() != stamp:
-                return
-            index = self._center.interface_layout_choice.findData('smoky')
-            self._center.appearance_layout_changed(index)
         if self._session is not None and self._session.commands_current():
             focus = self._center.focusWidget()
             if focus is not None and self._legacy.isAncestorOf(focus):
@@ -568,7 +460,7 @@ class NativeLiveCoordinator:
     def apply_scale(self, scale):
         factor = {'1': 1.0, '1.5': 1.5, '2': 2.0}[scale]
         # The original theme owns the original bar's appearance and height.
-        self._center.apply_ui_appearance(save=False)
+        self._center.apply_ui_appearance()
         font = QFont(self._center.font())
         font.setPointSizeF(10 * factor)
         self._legacy.setFont(font)
