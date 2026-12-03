@@ -1,6 +1,8 @@
 """Collection budgets are exact bounded integers, never estimates of free disk."""
 FIELDS = ('dataset_max_images', 'dataset_max_mib')
 MAXIMUM = 1_000_000
+SAMPLE_SIZE_FIELDS = ('dataset_capture_width', 'dataset_capture_height')
+MAX_SAMPLE_DIMENSION = 16_384
 
 
 def validate_limits(settings):
@@ -8,6 +10,13 @@ def validate_limits(settings):
         value = settings.get(name, 0)
         if type(value) is not int or not 0 <= value <= MAXIMUM:
             raise ValueError('Invalid collection limit')
+
+
+def validate_sample_size(settings):
+    for name in SAMPLE_SIZE_FIELDS:
+        value = settings.get(name, 0)
+        if type(value) is not int or not 0 <= value <= MAX_SAMPLE_DIMENSION:
+            raise ValueError('Training sample dimensions must be integers from 0 to 16384 pixels.')
 
 
 def add_controls(center, layout):

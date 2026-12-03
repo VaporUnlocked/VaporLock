@@ -117,7 +117,6 @@ class Jobs:
         text=c.t('An authenticated API client requested a local job. Start using the current settings?')+'\n'+c.t('Annotation' if kind=='annotation' else 'Local training')
         if kind=='annotation':
             text+='\n'+c.t('Existing labels')+': '+c.t('Additive' if s.dataset_annotation_additive else 'Replace' if s.dataset_annotation_replace else 'Create new')
-            text+='\n'+c.t('Delete unannotated images')+': '+str(s.dataset_annotation_delete_unannotated)
             text+='\n'+c.t('Image effects')+': '+str(s.dataset_effects_enabled)
         else:text+='\n'+c.t('Epochs')+': '+str(s.training_epochs)
         # Local-only display may show paths; public status never includes these.

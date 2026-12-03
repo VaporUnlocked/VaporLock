@@ -24,7 +24,8 @@ A noncommercial label cannot remove AGPL obligations.
 
 ## Included capabilities
 
-- DXGI/GDI capture; ONNX CPU, DirectML and CUDA backend source; TensorRT RTX source.
+- DXGI desktop capture, Windows Graphics Capture for selected windows, and GDI desktop fallback.
+- ONNX CPU, DirectML, CUDA and TensorRT RTX backend source.
 - Local `.cloud` inference and a dedicated **.cloud Studio** tab for desktop
   capture, image and video imports, YOLO label drafts, optional SAM mask
   assistance, S1/S2 training recipes, checkpoints, and model evaluation.
@@ -40,6 +41,24 @@ Download it from [VaporLock Models](https://github.com/VaporUnlocked/VaporLock/r
 and place it in the `models` folder beside `VaporLock.exe` in the portable build
 or `RunGui.bat` in a source checkout. The default annotation
 configuration also references `models\nanoparticle-003.onnx` from the same release.
+
+## Collect training images
+
+Open **Training Data → Collection** and enable **Source capture**. Set
+**Sample width** and **Sample height** in pixels, then start capture. Use
+**Match detection** (0) for either dimension to take that dimension from the
+detection area. For example, a 640 × 640 detection area can trigger a
+1024 × 1024 sample when the source provides enough pixels.
+
+The sample uses native pixels from the same frame as the detection. It is
+centered on the detection area and shifts inward at source edges. If the
+requested size cannot fit the source or exceeds the supported image size,
+collection skips the sample and reports the reason.
+
+When you enable **Detection condition**, VaporLock checks the live detection
+feed against **Minimum capture confidence** before saving a sample. Privacy
+masks keep their positions in the source frame. Check the wider area for
+sensitive content when enlarging samples.
 
 ## Build from source
 
@@ -66,10 +85,29 @@ shows the configured limits, fresh captures, completed inferences, and desktop
 updates reported by DXGI. The source, model, and hardware determine the actual
 rate.
 
+**Capture & Preview → Keep capture on GPU** lets DirectML and TensorRT RTX
+receive a native-size image crop in video memory. Select one display or a
+window and start a new session. The capture and inference devices must be
+compatible, and the model must accept a matching-size float32 NCHW input.
+Hidden screen areas and desktop crosshair matching use the standard pixel
+path. Preview and training collection can read their own frames while
+inference continues on the GPU. **Status & Diagnostics** reports which input
+path the last inference used. The option defaults to off.
+
 CUDA Graph replay uses persistent GPU buffers for compatible ONNX models.
 The engine can use standard CUDA inference when replay is unavailable, and
 the CUDA Graph replay setting controls whether the engine attempts replay.
 Preparing replay can add model startup time.
+
+TensorRT RTX has a separate native replay option. Use **Models & Profiles → Model
+library** to enable it for the next TensorRT RTX session. **Status & Diagnostics**
+shows when the native engine has enabled the runtime-managed replay strategy.
+The runtime can fall back on individual models or shapes.
+
+For a live `.cloud` session, the performance details include the native
+detector round trip, worker preprocessing, model and postprocessing, result and
+mask preparation, native decoding, and the remaining pipe and scheduling work.
+Older workers report the round trip, worker stages, and native decoding.
 
 `-CloudDML` installs the `.cloud` Python worker. `-NativeDirectML` also builds
 `build/windows-release/Release/dml/VaporLockDml.exe` from the pinned

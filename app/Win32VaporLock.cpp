@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include "app/DesktopTextureFrame.h"
 #include "app/HardwareOutput.h"
 #include "app/CrosshairReference.h"
 #include "app/BoundedWindowsWrite.h"
@@ -26,6 +27,7 @@
 #include "app/CaptureRecovery.h"
 #include "app/VideoInput.h"
 #include "app/WindowCapture.h"
+#include "app/WindowCaptureWorker.h"
 #include "app/CapturePrivacy.h"
 #include "app/MouseOutputHost.h"
 #include "app/ControllerTrigger.h"
@@ -41,9 +43,13 @@
 #endif
 #if VAPORLOCK_FORCE_DML
 #include "app/DmlAdapter.h"
+#include "app/DmlTextureInput.h"
 #endif
 #if VAPORLOCK_FORCE_TENSORRT_RTX
 #include "app/TensorRtRtxRuntime.h"
+#if VAPORLOCK_HAS_CUDA_PREPROCESS
+#include "app/TrtTextureInput.h"
+#endif
 #endif
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
 #include "detection/CudaPreprocess.h"
@@ -148,6 +154,7 @@ struct Detection {
     int segmentationInputWidth = 0;
     int segmentationInputHeight = 0;
 };
+#include "app/InferenceBenchmarkTrace.h"
 struct Track {
     int id = 0;
     Detection detection;
@@ -252,6 +259,9 @@ struct AppConfig {
     int maxDetections = 300;
     bool letterbox = true;
     bool requireNativePixels = false;
+    bool trtNativeGraph = false;
+    bool gpuCapture = false; // User request, checked against live capabilities.
+    bool captureTextureSnapshot = false; // Set only on the eligible worker request.
     // Monitor is one-based. Zero means the virtual desktop and uses the GDI
     // compatibility path; physical monitors use DXGI Desktop Duplication.
     int captureMonitor = 1;
@@ -428,6 +438,12 @@ struct AppConfig {
     int previewQuality = 80;
     bool previewLossless = false;
     bool datasetEnabled = false;
+    vaporlock::collection::SampleSize datasetCaptureSize{};
+    AimTime datasetSampleNotBefore{};
+    vaporlock::collection::SampleRequest captureSampleRequest() const {
+        return datasetEnabled ? vaporlock::collection::SampleRequest{datasetCaptureSize, datasetSampleNotBefore}
+                              : vaporlock::collection::SampleRequest{};
+    }
     bool datasetCaptureConfidenceEnabled = false;
     bool requiresDatasetQualification() const { return datasetEnabled && datasetCaptureConfidenceEnabled; }
     std::wstring datasetDirectory;
@@ -1024,6 +1040,8 @@ public:
         std::uint64_t probes = 0, transitions = 0, timeouts = 0, dxgiImages = 0, dxgiCombined = 0;
         double captureMs = 0, acquireMs = 0, readbackMs = 0, cpuCopyMs = 0;
         std::vector<unsigned char> pixels;
+        std::shared_ptr<vaporlock::capture::TextureFrame> texture;
+        vaporlock::collection::SamplePixels sample;
 
         int width() const { return frameWidth; }
         int height() const { return frameHeight; }
@@ -1032,7 +1050,7 @@ public:
         int videoWidth() const { return sourceWidth; }
         int videoHeight() const { return sourceHeight; }
         bool freshFrame() const { return fresh; }
-        bool hasCommittedFrame() const { return observed != AimTime{} && !pixels.empty(); }
+        bool hasCommittedFrame() const { return observed != AimTime{} && (texture || !pixels.empty()); }
         AimTime observedAt() const { return observed; }
         std::int64_t capturedAtMs() const { return capturedAt; }
         const std::vector<unsigned char>& bgra() const { return pixels; }
@@ -1071,6 +1089,7 @@ public:
     void restartSession() {
         resetDxgi();
         m_bgra.clear();
+        m_sample = {};
         m_observedAt = {}; m_presentedAt = {}; m_capturedAtMs = 0;
         m_frameUpdated = false; m_captureMs = 0.0;
         m_nextDxgiAttempt = {}; m_requestedMonitor = 0;
@@ -1092,6 +1111,7 @@ public:
     bool capture(const AppConfig& config,unsigned waitMs,Cancelled cancelled) {
         const auto started = std::chrono::steady_clock::now();
         m_frameUpdated = false;
+        m_frameTexture.reset();
         m_presentedAt = {}; m_acquiredAt = {}; m_acquisitionMs = 0;
         m_dxgiReadbackMs = m_dxgiCpuCopyMs = 0.0;
         m_dxgiAttempted = false;
@@ -1178,7 +1198,11 @@ public:
         frame.acquireMs = m_acquisitionMs;
         frame.readbackMs = dxgiReadbackMilliseconds();
         frame.cpuCopyMs = dxgiCpuCopyMilliseconds();
-        if (m_frameUpdated) frame.pixels.swap(m_bgra);
+        if (m_frameUpdated) {
+            frame.texture = std::move(m_frameTexture);
+            frame.pixels.swap(m_bgra);
+            std::swap(frame.sample, m_sample);
+        }
     }
 
 private:
@@ -1246,15 +1270,26 @@ private:
         if (desktopWidth <= 0 || desktopHeight <= 0) { ReleaseDC(nullptr, screen); return false; }
         const int width = std::clamp(config.captureRegion.width, 1, desktopWidth);
         const int height = std::clamp(config.captureRegion.height, 1, desktopHeight);
-        const int x = desktopX + std::clamp((desktopWidth - width) / 2 + config.captureRegion.xOffset, 0, desktopWidth - width);
-        const int y = desktopY + std::clamp((desktopHeight - height) / 2 + config.captureRegion.yOffset, 0, desktopHeight - height);
-        if (!m_memory || width != m_gdiWidth || height != m_gdiHeight) {
+        const vaporlock::collection::CropRect detection{
+            std::clamp((desktopWidth - width) / 2 + config.captureRegion.xOffset, 0, desktopWidth - width),
+            std::clamp((desktopHeight - height) / 2 + config.captureRegion.yOffset, 0, desktopHeight - height),
+            width, height
+        };
+        const auto request = config.captureSampleRequest();
+        const bool sampleRequested = request.due(acquisitionStarted);
+        const auto sample = sampleRequested ? vaporlock::collection::sampleCrop(desktopWidth, desktopHeight, detection, request.size)
+                                            : vaporlock::collection::CropRect{};
+        const auto readback = vaporlock::collection::enclosingCrop(detection, sample);
+        const bool needsBitmap = request.size.custom()
+            ? m_gdiWidth < readback.width || m_gdiHeight < readback.height
+            : m_gdiWidth != readback.width || m_gdiHeight != readback.height;
+        if (!m_memory || needsBitmap) {
             if (m_memory) { SelectObject(m_memory, m_oldBitmap); DeleteDC(m_memory); m_memory = nullptr; }
             if (m_bitmap) { DeleteObject(m_bitmap); m_bitmap = nullptr; }
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = width;
-            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biWidth = readback.width;
+            info.bmiHeader.biHeight = -readback.height;
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
             info.bmiHeader.biCompression = BI_RGB;
@@ -1267,22 +1302,41 @@ private:
                 return false;
             }
             m_oldBitmap = SelectObject(m_memory, m_bitmap);
-            m_gdiWidth = width; m_gdiHeight = height;
+            m_gdiWidth = readback.width; m_gdiHeight = readback.height;
         }
-        const BOOL copied = BitBlt(m_memory, 0, 0, width, height, screen, x, y, SRCCOPY | CAPTUREBLT);
+        const BOOL copied = BitBlt(m_memory, 0, 0, readback.width, readback.height, screen,
+                                   desktopX + readback.left, desktopY + readback.top, SRCCOPY | CAPTUREBLT);
         GdiFlush();
         ReleaseDC(nullptr, screen);
         if (!copied) return false;
-        m_width = width;
-        m_height = height;
-        m_bgra.resize(static_cast<std::size_t>(width) * height * 4U);
-        memcpy(m_bgra.data(), m_gdiPixels, m_bgra.size());
-        m_left = x;
-        m_top = y;
+        const auto* pixels = static_cast<const unsigned char*>(m_gdiPixels);
+        const auto copy = [&](auto area, auto& result) {
+            vaporlock::collection::copyCropRows(pixels, m_gdiWidth * 4, readback, area, result);
+        };
+        copyCaptureRegions(detection, sample, desktopX, desktopY, sampleRequested, copy);
         m_frameUpdated = true;
         m_presentedAt = acquisitionStarted; m_acquiredAt = acquisitionStarted;
         m_acquiredBackend = 2;
         return true;
+    }
+
+    template<class Copy>
+    void copyCaptureRegions(vaporlock::collection::CropRect detection, vaporlock::collection::CropRect sample,
+                            int sourceLeft, int sourceTop, bool sampleRequested, Copy copy) {
+        m_width = detection.width;
+        m_height = detection.height;
+        m_left = sourceLeft + detection.left;
+        m_top = sourceTop + detection.top;
+        copy(detection, m_bgra);
+        if (sample.empty() || sample == detection) m_sample.bgra.clear();
+        else copy(sample, m_sample.bgra);
+        m_sample.area = sample;
+        m_sample.texture.reset();
+        m_sample.requested = sampleRequested;
+        if (!sample.empty()) {
+            m_sample.area.left += sourceLeft;
+            m_sample.area.top += sourceTop;
+        }
     }
 
     bool recoverGdi(const AppConfig& config, const char* reason, bool unavailable = false) {
@@ -1307,6 +1361,7 @@ private:
         // A probe is provisional. Do not replace the committed pixels,
         // geometry, identity or clock until actual GDI progression is verified.
         auto retained = std::move(m_bgra);
+        auto retainedSample = std::move(m_sample);
         const auto geometry = std::make_tuple(m_width, m_height, m_left, m_top);
         const auto presented = m_presentedAt;
         const auto acquiredBackend = m_acquiredBackend;
@@ -1324,6 +1379,7 @@ private:
             return true;
         }
         m_bgra = std::move(retained);
+        m_sample = std::move(retainedSample);
         std::tie(m_width, m_height, m_left, m_top) = geometry;
         m_presentedAt = presented; m_acquiredBackend = acquiredBackend;
         m_frameUpdated = false;
@@ -1426,40 +1482,40 @@ private:
         const int height = std::clamp(region.height, 1, logicalHeight);
         const int left = std::clamp((logicalWidth - width) / 2 + region.xOffset, 0, logicalWidth - width);
         const int top = std::clamp((logicalHeight - height) / 2 + region.yOffset, 0, logicalHeight - height);
-        const auto [x0, y0] = captureSourcePoint(left, top, source.Width, source.Height, rotation);
-        const auto [x1, y1] = captureSourcePoint(left + width - 1, top + height - 1, source.Width, source.Height, rotation);
+        const vaporlock::collection::CropRect detection{left, top, width, height};
+        const auto request = config.captureSampleRequest();
+        const bool sampleRequested = request.due(m_presentedAt);
+        const auto sample = sampleRequested ? vaporlock::collection::sampleCrop(logicalWidth, logicalHeight, detection, request.size)
+                                            : vaporlock::collection::CropRect{};
+        const auto readback = vaporlock::collection::enclosingCrop(detection, sample);
+        const auto [x0, y0] = captureSourcePoint(readback.left, readback.top, source.Width, source.Height, rotation);
+        const auto [x1, y1] = captureSourcePoint(readback.left + readback.width - 1, readback.top + readback.height - 1,
+                                                 source.Width, source.Height, rotation);
         const int cropLeft = std::min(x0, x1), cropTop = std::min(y0, y1);
         const int cropWidth = std::abs(x1 - x0) + 1, cropHeight = std::abs(y1 - y0) + 1;
         const D3D11_BOX crop{static_cast<UINT>(cropLeft), static_cast<UINT>(cropTop), 0,
             static_cast<UINT>(cropLeft + cropWidth), static_cast<UINT>(cropTop + cropHeight), 1};
-        if (!ensureStagingSurface(source, cropWidth, cropHeight)) { release(); return false; }
-        m_context->CopySubresourceRegion(m_staging.Get(), 0, 0, 0, 0, desktopTexture.Get(), 0, &crop);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        const auto mapStarted = AimClock::now();
-        const HRESULT mappedResult = m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-        const auto mapFinished = AimClock::now();
-        m_dxgiReadbackMs = std::chrono::duration<double, std::milli>(mapFinished - mapStarted).count();
-        if (FAILED(mappedResult)) { release(); return false; }
-        m_width = width;
-        m_height = height;
-        m_left = outputDescription.DesktopCoordinates.left + left;
-        m_top = outputDescription.DesktopCoordinates.top + top;
-        m_bgra.resize(static_cast<std::size_t>(m_width) * m_height * 4U);
-        const auto* pixels = static_cast<const unsigned char*>(mapped.pData);
-        const std::size_t rowBytes = static_cast<std::size_t>(m_width) * 4U;
-        for (int row = 0; row < m_height; ++row) {
-            if (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED) {
-                memcpy(m_bgra.data() + static_cast<std::size_t>(row) * rowBytes, pixels + static_cast<std::size_t>(row) * mapped.RowPitch, rowBytes);
-            } else {
-                for (int column = 0; column < m_width; ++column) {
-                    const auto [sx, sy] = captureSourcePoint(left + column, top + row, source.Width, source.Height, rotation);
-                    memcpy(m_bgra.data() + static_cast<std::size_t>(row) * rowBytes + column * 4U,
-                        pixels + static_cast<std::size_t>(sy - cropTop) * mapped.RowPitch + (sx - cropLeft) * 4U, 4U);
-                }
-            }
+        if (config.captureTextureSnapshot && source.Format == DXGI_FORMAT_B8G8R8A8_UNORM
+            && (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED)
+            && width == region.width && height == region.height) {
+            m_frameTexture = m_textures.snapshot(m_device.Get(), m_context.Get(), desktopTexture.Get(), detection,
+                                                 sample, sampleRequested, m_sample, false);
         }
-        m_dxgiCpuCopyMs = std::chrono::duration<double, std::milli>(AimClock::now() - mapFinished).count();
-        m_context->Unmap(m_staging.Get(), 0);
+        if (m_frameTexture) {
+            m_width = width;
+            m_height = height;
+            m_left = outputDescription.DesktopCoordinates.left + left;
+            m_top = outputDescription.DesktopCoordinates.top + top;
+            m_bgra.clear();
+            if (!m_sample.area.empty()) {
+                m_sample.area.left += outputDescription.DesktopCoordinates.left;
+                m_sample.area.top += outputDescription.DesktopCoordinates.top;
+            }
+        } else if (!readDxgiPixels(source, desktopTexture.Get(), crop, rotation, request.size.custom(),
+                       readback, detection, sample, sampleRequested, outputDescription.DesktopCoordinates)) {
+            release();
+            return false;
+        }
         m_frameUpdated = true;
         m_acquiredBackend = 1;
         m_maskedContent = frameInfo.ProtectedContentMaskedOut != FALSE;
@@ -1467,6 +1523,42 @@ private:
         if (frameInfo.AccumulatedFrames > 1) m_dxgiCoalescedFrames += frameInfo.AccumulatedFrames - 1;
         m_recovery.presented(AimClock::now());
         m_recoveryReason = "none";
+        return true;
+    }
+
+    bool readDxgiPixels(const D3D11_TEXTURE2D_DESC& source, ID3D11Texture2D* desktopTexture, const D3D11_BOX& crop,
+                        DXGI_MODE_ROTATION rotation, bool custom, vaporlock::collection::CropRect readback,
+                        vaporlock::collection::CropRect detection, vaporlock::collection::CropRect sample,
+                        bool sampleRequested, RECT desktop) {
+        const int cropLeft = static_cast<int>(crop.left), cropTop = static_cast<int>(crop.top);
+        if (!ensureStagingSurface(source, crop.right-crop.left, crop.bottom-crop.top, custom)) return false;
+        m_context->CopySubresourceRegion(m_staging.Get(), 0, 0, 0, 0, desktopTexture, 0, &crop);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const auto mapStarted = AimClock::now();
+        const HRESULT mappedResult = m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        const auto mapFinished = AimClock::now();
+        m_dxgiReadbackMs = std::chrono::duration<double, std::milli>(mapFinished - mapStarted).count();
+        if (FAILED(mappedResult)) return false;
+        const auto* pixels = static_cast<const unsigned char*>(mapped.pData);
+        const auto copy = [&](auto area, auto& result) {
+            if (rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED) {
+                vaporlock::collection::copyCropRows(pixels, mapped.RowPitch, readback, area, result);
+            } else {
+                const auto rowBytes = static_cast<std::size_t>(area.width) * 4U;
+                result.resize(rowBytes * area.height);
+                for (int row = 0; row < area.height; ++row) {
+                    auto* target = result.data() + static_cast<std::size_t>(row) * rowBytes;
+                    for (int column = 0; column < area.width; ++column) {
+                        const auto [sx, sy] = captureSourcePoint(area.left + column, area.top + row, source.Width, source.Height, rotation);
+                        memcpy(target + column * 4U,
+                               pixels + static_cast<std::size_t>(sy - cropTop) * mapped.RowPitch + (sx - cropLeft) * 4U, 4U);
+                    }
+                }
+            }
+        };
+        copyCaptureRegions(detection, sample, desktop.left, desktop.top, sampleRequested, copy);
+        m_dxgiCpuCopyMs = std::chrono::duration<double, std::milli>(AimClock::now() - mapFinished).count();
+        m_context->Unmap(m_staging.Get(), 0);
         return true;
     }
 
@@ -1517,8 +1609,10 @@ private:
         return monitor > 0 && static_cast<std::size_t>(monitor) <= monitors.size() ? monitors[static_cast<std::size_t>(monitor - 1)] : nullptr;
     }
 
-    bool ensureStagingSurface(const D3D11_TEXTURE2D_DESC& source, int width, int height) {
-        if (m_staging && static_cast<UINT>(width) == m_stagingWidth && static_cast<UINT>(height) == m_stagingHeight && source.Format == m_stagingFormat) return true;
+    bool ensureStagingSurface(const D3D11_TEXTURE2D_DESC& source, int width, int height, bool retainLarger = false) {
+        const bool fits = retainLarger ? static_cast<UINT>(width) <= m_stagingWidth && static_cast<UINT>(height) <= m_stagingHeight
+                                      : static_cast<UINT>(width) == m_stagingWidth && static_cast<UINT>(height) == m_stagingHeight;
+        if (m_staging && fits && source.Format == m_stagingFormat) return true;
         m_staging.Reset();
         D3D11_TEXTURE2D_DESC staging{};
         staging.Width = static_cast<UINT>(width);
@@ -1545,6 +1639,7 @@ private:
     void resetDxgi() {
         releaseOwnedFrame();
         m_staging.Reset();
+        m_textures = {};
         m_duplication.Reset();
         m_context.Reset();
         m_device.Reset();
@@ -1555,6 +1650,8 @@ private:
         m_captureMonitor = 0;
     }
 
+    vaporlock::capture::CaptureTexturePools m_textures;
+    std::shared_ptr<vaporlock::capture::TextureFrame> m_frameTexture;
     HBITMAP m_bitmap = nullptr;
     HDC m_memory = nullptr;
     HGDIOBJ m_oldBitmap = nullptr;
@@ -1575,6 +1672,7 @@ private:
     std::uint64_t m_dxgiTimeouts = 0, m_dxgiFrames = 0, m_dxgiCoalescedFrames = 0;
     const char* m_recoveryReason = "none";
     std::vector<unsigned char> m_bgra;
+    vaporlock::collection::SamplePixels m_sample;
     Microsoft::WRL::ComPtr<IDXGIAdapter1> m_adapter;
     Microsoft::WRL::ComPtr<IDXGIOutput1> m_output;
     Microsoft::WRL::ComPtr<ID3D11Device> m_device;
@@ -1659,12 +1757,26 @@ void validateNativeFrameSize(const AppConfig& config, std::pair<int, int> frameS
             + std::to_string(inputHeight) + ". Match the capture size to the model input.");
 }
 
+// A window or media source in full-frame mode has no selected inference crop.
+// Preserve its normal resize behavior unless native pixels were requested.
+std::pair<int, int> preferredModelSize(const AppConfig& config, std::pair<int, int> frameSize) {
+    if (config.hasVideoSource() && config.videoFullFrame && !config.requireNativePixels)
+        return {640, 640};
+    return frameSize;
+}
+
 class OnnxDetector {
 public:
     ~OnnxDetector() { clearModel(); }
 
     void clearModel() {
         m_cloud.reset();
+#if VAPORLOCK_FORCE_DML
+        m_dmlTexture.reset();
+#endif
+#if VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS
+        m_trtTexture.reset();
+#endif
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
         if(m_usingCudaDevice) vaporlock::cuda::activateDevice(m_inferenceDevice);
 #endif
@@ -1673,6 +1785,7 @@ public:
         m_deviceName.clear();
 #if VAPORLOCK_HAS_ONNXRUNTIME
 #if VAPORLOCK_FORCE_TENSORRT_RTX
+        m_tensorRtViews.clear();
         m_tensorRt.reset();
 #endif
         m_runtime.reset();
@@ -1680,6 +1793,8 @@ public:
         m_inputName.clear();
         m_outputNames.clear();
         m_inputNhwc = false;
+        m_dynamicAxes = {};
+        m_resizeFallbackFor.reset();
         m_modelClassCount = -1;
         m_modelEndToEnd = false;
         m_modelLabels.clear();
@@ -1696,7 +1811,21 @@ public:
 #endif
     }
 
-    bool loadModel(const std::wstring& path, InferenceProvider requestedProvider, int intraOpThreads, int interOpThreads, bool cudaGraphReplay, bool cudaPreprocess, std::wstring& error, int deviceIndex = -1, const std::wstring& cpuSets = L"", const std::wstring& cloudPipe = L"", DWORD cloudWorkerPid = 0) {
+    bool loadConfiguredModel(const std::wstring& path, const AppConfig& config,
+                             std::pair<int, int> frameSize, std::wstring& error) {
+        const auto requested = preferredModelSize(config, frameSize);
+        if (loadModel(path, config.provider, config.ortIntraOpThreads, config.ortInterOpThreads,
+            config.cudaGraphReplay, config.cudaPreprocess, error, config.inferenceDevice, config.cpuSets,
+            config.cloudPipe, config.cloudWorkerPid, config.gpuCapture, config.trtNativeGraph, requested))
+            return true;
+#if VAPORLOCK_HAS_ONNXRUNTIME
+        return tryResizeFallback(path, config, requested, error);
+#else
+        return false;
+#endif
+    }
+
+    bool loadModel(const std::wstring& path, InferenceProvider requestedProvider, int intraOpThreads, int interOpThreads, bool cudaGraphReplay, bool cudaPreprocess, std::wstring& error, int deviceIndex = -1, const std::wstring& cpuSets = L"", const std::wstring& cloudPipe = L"", DWORD cloudWorkerPid = 0, [[maybe_unused]] bool gpuCapture = false, [[maybe_unused]] bool trtNativeGraph = false, [[maybe_unused]] std::pair<int, int> preferredSize = {640, 640}) {
         if(deviceIndex < -1 || deviceIndex >= 64) { error=L"Invalid inference GPU index."; return false; }
         if (path.empty()) { clearModel(); return true; }
         if (!std::filesystem::exists(path)) { error = L"The selected model file no longer exists."; return false; }
@@ -1757,6 +1886,15 @@ public:
             const auto dmlAdapter = vaporlock::inference::chooseDmlAdapter(deviceIndex);
             m_inferenceDevice = static_cast<int>(dmlAdapter.legacyIndex);
             Ort::ThrowOnError(dmlApi->SessionOptionsAppendExecutionProvider_DML(options, dmlAdapter.legacyIndex));
+            if (gpuCapture) {
+                try {
+                    auto bridge = std::make_unique<vaporlock::inference::DmlTextureInput>();
+                    bridge->attach(dmlApi, options);
+                    m_dmlTexture = std::move(bridge);
+                } catch (const std::exception& ex) {
+                    std::cerr << "DirectML GPU capture unavailable: " << ex.what() << '\n';
+                }
+            }
             const std::wstring providerName = L"DirectML";
 #else
             std::wstring providerName = L"CPU";
@@ -1795,10 +1933,19 @@ public:
 #endif
 #endif
 #endif
-            constexpr int defaultImageSize = 640;
+            const auto [preferredWidth, preferredHeight] = preferredSize;
 #if VAPORLOCK_FORCE_DML
             auto session = std::make_unique<Ort::Session>(
-                vaporlock::inference::openSpecializedImageSession(*environment, path.c_str(), options, defaultImageSize));
+                vaporlock::inference::openSpecializedImageSession(*environment, path.c_str(), options,
+                    preferredWidth, preferredHeight, &m_dynamicAxes));
+            if (m_dmlTexture) {
+                try {
+                    m_dmlTexture->bindSession(*session);
+                } catch (const std::exception& ex) {
+                    std::cerr << "DirectML GPU capture unavailable: " << ex.what() << '\n';
+                    m_dmlTexture.reset();
+                }
+            }
 #else
             std::unique_ptr<Ort::Session> session;
 #if VAPORLOCK_HAS_CUDA
@@ -1809,7 +1956,8 @@ public:
                     try {
                         auto graphOptions = options.Clone();
 #if ORT_API_VERSION >= 22 && !defined(ORT_MINIMAL_BUILD)
-                        vaporlock::inference::specializeImageInput(*environment, path.c_str(), defaultImageSize, graphOptions);
+                        vaporlock::inference::specializeImageInput(*environment, path.c_str(),
+                            preferredWidth, preferredHeight, graphOptions, &m_dynamicAxes);
 #endif
                         vaporlock::inference::appendCudaProvider(graphOptions, m_inferenceDevice, true);
                         session = std::make_unique<Ort::Session>(*environment, path.c_str(), graphOptions);
@@ -1819,7 +1967,7 @@ public:
                 }
                 if (!session) {
                     session = std::make_unique<Ort::Session>(vaporlock::inference::openSpecializedImageSession(
-                        *environment, path.c_str(), regularOptions, defaultImageSize));
+                        *environment, path.c_str(), regularOptions, preferredWidth, preferredHeight, &m_dynamicAxes));
                     if (cudaGraphReplay) providerName += L" (graph replay unavailable for this model)";
                 }
             }
@@ -1929,14 +2077,18 @@ public:
             } catch (const std::exception&) {
                 // End-to-end metadata is optional; the value probe remains available.
             }
-            const bool nchw = shape.size() == 4 && shape[1] == 3;
+            const bool channelsFirstCandidate = shape.size() == 4 && shape[1] == 3;
             try {
                 auto units = session->GetModelMetadata().LookupCustomMetadataMapAllocated("coordinate_units", allocator);
                 if (units && units.get()) modelNormalizedCoordinates = std::string(units.get()) == "normalized";
             } catch (const std::exception&) {
                 // Standard YOLO exports use pixels when no unit metadata exists.
             }
-            const bool nhwc = shape.size() == 4 && shape[3] == 3;
+            // A specialized spatial axis can also equal three. Use the original
+            // model layout to distinguish it from the channel dimension.
+            const bool nhwc = shape.size() == 4 && shape[3] == 3 &&
+                (!channelsFirstCandidate || m_dynamicAxes.channelsLast);
+            const bool nchw = channelsFirstCandidate && !nhwc;
             if (!nchw && !nhwc) {
                 error = L"This detector needs one four-dimensional NCHW or NHWC, three-channel image input; found shape "
                         + shapeDescription + L".";
@@ -1946,8 +2098,15 @@ public:
                 error = L"This detector supports float or uint8 image inputs. This model uses an unsupported input type.";
                 return false;
             }
-            const int inputHeight = static_cast<int>((nchw ? shape[2] : shape[1]) > 0 ? (nchw ? shape[2] : shape[1]) : defaultImageSize);
-            const int inputWidth = static_cast<int>((nchw ? shape[3] : shape[2]) > 0 ? (nchw ? shape[3] : shape[2]) : defaultImageSize);
+            const auto rawAxes = vaporlock::inference::dynamicImageAxes(shape);
+            m_dynamicAxes.width |= rawAxes.width;
+            m_dynamicAxes.height |= rawAxes.height;
+            const auto declaredWidth = shape[nchw ? 3 : 2], declaredHeight = shape[nchw ? 2 : 1];
+            const auto width = declaredWidth > 0 ? declaredWidth : preferredWidth;
+            const auto height = declaredHeight > 0 ? declaredHeight : preferredHeight;
+            if (width > INT_MAX || height > INT_MAX)
+                throw std::invalid_argument("Image input dimensions exceed the supported range.");
+            const auto inputWidth = static_cast<int>(width), inputHeight = static_cast<int>(height);
             if (inputWidth <= 0 || inputHeight <= 0) {
                 error = L"The model input dimensions could not be resolved.";
                 return false;
@@ -1960,6 +2119,7 @@ public:
             m_inputNhwc = nhwc;
             m_inputShape = nhwc ? std::array<int64_t, 4>{1, m_inputHeight, m_inputWidth, 3}
                                 : std::array<int64_t, 4>{1, 3, m_inputHeight, m_inputWidth};
+            vaporlock::inference::checkedTensorElements(m_inputShape.data(), m_inputShape.size());
             m_inputType = inputType;
             m_modelClassCount = modelClassCount;
             m_modelEndToEnd = modelEndToEnd;
@@ -1977,8 +2137,19 @@ public:
                     return false;
                 }
                 auto tensorRt = std::make_unique<vaporlock::tensorrt_rtx::Runtime>();
-                if (!tensorRt->load(std::filesystem::path(path), m_inputName, m_outputNames, m_inputShape, error,m_inferenceDevice)) return false;
+                if (!tensorRt->load(std::filesystem::path(path), m_inputName, m_outputNames, m_inputShape, error, m_inferenceDevice, trtNativeGraph)) return false;
                 m_tensorRt = std::move(tensorRt);
+                auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+                m_tensorRtViews.reserve(m_outputNames.size());
+                for (std::size_t i = 0; i < m_outputNames.size(); ++i) {
+                    const auto output = m_tensorRt->outputBuffer(i);
+                    m_tensorRtViews.emplace_back(Ort::Value::CreateTensor<float>(memory, output.values.data(), output.values.size(),
+                                                                                 output.shape.data(), output.shape.size()));
+                }
+#if VAPORLOCK_HAS_CUDA_PREPROCESS
+                if (gpuCapture && cudaPreprocess)
+                    m_trtTexture = std::make_unique<vaporlock::cuda::TrtTextureInput>(m_tensorRt->stream());
+#endif
             }
 #endif
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
@@ -1993,9 +2164,11 @@ public:
             if (requestedProvider == InferenceProvider::Cuda && cudaPreprocess)
                 providerName += L" + CPU preprocess (GPU preprocessing not included in this engine)";
 #endif
+            const bool deferCpuInput = gpuCapture && !m_inputNhwc && inputType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+                && (requestedProvider == InferenceProvider::DirectMl || requestedProvider == InferenceProvider::TensorRtRtx);
             m_runtime = std::make_unique<vaporlock::inference::Runtime>(
                 std::move(environment), std::move(session), m_inputName,
-                m_outputNames, m_inputShape, m_inputType,&m_cpuPlacement);
+                m_outputNames, m_inputShape, m_inputType, &m_cpuPlacement, deferCpuInput);
 #if VAPORLOCK_HAS_CUDA
             if (tryCudaReplay) {
                 try {
@@ -2003,7 +2176,8 @@ public:
                 } catch (const std::exception&) {
                     // Unsupported graph capture must not block ordinary CUDA.
                     if (!loadModel(path, requestedProvider, intraOpThreads, interOpThreads,
-                                   false, cudaPreprocess, error, deviceIndex, cpuSets, cloudPipe, cloudWorkerPid))
+                                   false, cudaPreprocess, error, deviceIndex, cpuSets, cloudPipe, cloudWorkerPid,
+                                   gpuCapture, trtNativeGraph, preferredSize))
                         return false;
                     m_providerName += L" (graph replay unavailable for this model)";
                     return true;
@@ -2037,6 +2211,41 @@ public:
 #endif
     }
 
+    bool supportsCaptureTexture([[maybe_unused]] const AppConfig& config, [[maybe_unused]] int width,
+                                [[maybe_unused]] int height) const {
+#if VAPORLOCK_FORCE_DML || (VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS)
+        return config.gpuCapture && (config.captureWindow || (!config.hasVideoSource() && config.captureMonitor > 0))
+            && (config.captureWindow || !config.crosshairEnabled)
+            && config.capturePrivacyMasks.empty() && !m_inputNhwc && m_inputType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+            && width == m_inputWidth && height == m_inputHeight
+#if VAPORLOCK_FORCE_DML
+            && m_dmlTexture;
+#else
+            && m_trtTexture;
+#endif
+#else
+        return false;
+#endif
+    }
+
+    DetectionBatch<Detection> detectTexture([[maybe_unused]] const DesktopCapture::Frame& frame, [[maybe_unused]] const AppConfig& config,
+                                            [[maybe_unused]] CaptureFrameIdentity identity) {
+#if VAPORLOCK_FORCE_DML || (VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS)
+        if (!frame.texture || !supportsCaptureTexture(config, frame.width(), frame.height()))
+            throw std::runtime_error("GPU capture settings changed before inference.");
+        validateNativeInput(frame.width(), frame.height(), config);
+        DetectionBatch<Detection> batch;
+        batch.capture.identity = identity;
+        m_feedObserved = false;
+        batch.targeting = detectOnnx(frame.width(), frame.height(), frame.bgra(), config, nullptr, frame.texture->texture.Get());
+        if (config.requiresDatasetQualification())
+            batch.capture.observeFeed(batch.targeting, config.datasetMinConfidence, m_feedObserved);
+        return batch;
+#else
+        throw std::runtime_error("GPU capture unavailable in this engine.");
+#endif
+    }
+
     DetectionBatch<Detection> detectBatch(int width, int height, const std::vector<unsigned char>& bgra,
                                          const AppConfig& config, CaptureFrameIdentity identity) {
         DetectionBatch<Detection> batch;
@@ -2064,7 +2273,7 @@ public:
             captureQualification->observed = captureQualification->qualifies = false;
             if (!config.requiresDatasetQualification()) captureQualification = nullptr;
         }
-        validateNativeInput(width, height, config);
+        prepareFrameInput(width, height, config);
         if(m_cloud) {
             auto result=m_cloud->detect(width,height,bgra,config,m_cloudIdentity);
             m_preprocessMs=m_cloud->last.preprocess;m_modelMs=m_cloud->last.model;m_postprocessMs=m_cloud->last.postprocess;
@@ -2072,7 +2281,17 @@ public:
         }
 #if VAPORLOCK_HAS_ONNXRUNTIME
         if (m_runtime && !bgra.empty()) {
-            return detectOnnx(width, height, bgra, config, captureQualification);
+            try {
+                return detectOnnx(width, height, bgra, config, captureQualification);
+            } catch (const std::exception& ex) {
+                // Some dynamic graphs only discover incompatible spatial dimensions at Run.
+                const auto path = m_modelPath;
+                auto error = narrowToWide(ex.what());
+                if (!tryResizeFallback(path, config, preferredModelSize(config, {width, height}), error))
+                    throw std::runtime_error(wideToUtf8(error));
+                if (captureQualification) *captureQualification = {};
+                return detectOnnx(width, height, bgra, config, captureQualification);
+            }
         }
 #else
         (void)bgra;
@@ -2111,6 +2330,9 @@ public:
     double preprocessMilliseconds() const { return m_preprocessMs; }
     double modelMilliseconds() const { return m_modelMs; }
     double postprocessMilliseconds() const { return m_postprocessMs; }
+    const cloud_native::FrameTiming* cloudFrameTiming() const noexcept {
+        return m_cloud ? &m_cloud->lastTiming : nullptr;
+    }
     const std::wstring& deviceName() const noexcept { return m_deviceName; }
     int deviceIndex() const noexcept { return m_inferenceDevice; }
     std::pair<int, int> onnxInputSize() const noexcept {
@@ -2123,12 +2345,62 @@ public:
         if (!config.requireNativePixels || m_modelPath.empty()) return;
         validateNativeFrameSize(config, {width, height}, onnxInputSize());
     }
+
+    void prepareFrameInput(int width, int height, const AppConfig& config) {
+#if VAPORLOCK_HAS_ONNXRUNTIME
+        const auto desired = preferredModelSize(config, {width, height});
+        if ((config.requireNativePixels || m_resizeFallbackFor != desired) &&
+            ((m_dynamicAxes.width && desired.first != m_inputWidth) ||
+             (m_dynamicAxes.height && desired.second != m_inputHeight))) {
+            const auto path = m_modelPath; // Reload clears the currently loaded model.
+            std::wstring error;
+            if (!loadConfiguredModel(path, config, {width, height}, error))
+                throw std::runtime_error(wideToUtf8(error));
+        }
+#endif
+        validateNativeInput(width, height, config);
+    }
+
+#if VAPORLOCK_HAS_ONNXRUNTIME
+    bool tryResizeFallback(const std::wstring& path, const AppConfig& config,
+                           std::pair<int, int> requested, std::wstring& error) {
+        // The previous runtime used 640 on each free axis. Keep that working option
+        // for resize-enabled crops a backend cannot compile or run at their own size.
+        if (config.requireNativePixels || m_resizeFallbackFor == requested ||
+            ((!m_dynamicAxes.width || requested.first == 640) &&
+             (!m_dynamicAxes.height || requested.second == 640))) return false;
+        std::wstring fallbackError;
+        if (!loadConfiguredModel(path, config, {640, 640}, fallbackError)) {
+            error += L" Resize fallback also failed: " + fallbackError;
+            return false;
+        }
+        m_resizeFallbackFor = requested;
+        std::cerr << "Model could not use " << requested.first << " x " << requested.second
+                  << ". Resizing to " << m_inputWidth << " x " << m_inputHeight << ". "
+                  << wideToUtf8(error) << '\n';
+        error.clear();
+        return true;
+    }
+#endif
     bool cudaGraphActive() const noexcept {
 #if VAPORLOCK_HAS_ONNXRUNTIME && VAPORLOCK_HAS_CUDA
         return m_runtime && m_runtime->cudaGraphActive();
 #else
         return false;
 #endif
+    }
+    bool trtStreamCapturable() const noexcept {
+#if VAPORLOCK_FORCE_TENSORRT_RTX
+        return m_tensorRt && m_tensorRt->graphCapturable();
+#else
+        return false;
+#endif
+    }
+    const char* trtNativeReplayStatus() const noexcept {
+#if VAPORLOCK_FORCE_TENSORRT_RTX
+        if (m_tensorRt) return m_tensorRt->nativeReplayStatus();
+#endif
+        return "off";
     }
     int cpuPlacementCount() const noexcept {
 #if VAPORLOCK_HAS_ONNXRUNTIME
@@ -2159,19 +2431,33 @@ private:
 
 #if VAPORLOCK_HAS_ONNXRUNTIME
     std::vector<Detection> detectOnnx(int width, int height, const std::vector<unsigned char>& bgra, const AppConfig& config,
-                                      CaptureQualification* captureQualification) {
+                                      CaptureQualification* captureQualification, ID3D11Texture2D* texture = nullptr) {
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
         if(m_usingCudaDevice && !vaporlock::cuda::activateDevice(m_inferenceDevice))
             throw std::runtime_error("The selected CUDA GPU is no longer available.");
 #endif
-        if (width <= 0 || height <= 0 || bgra.size() != static_cast<std::size_t>(width) * height * 4U) {
+        if (width <= 0 || height <= 0 || (!texture && bgra.size() != static_cast<std::size_t>(width) * height * 4U)) {
             throw std::runtime_error("Desktop capture returned an invalid frame.");
         }
         const auto started = std::chrono::steady_clock::now();
         const Transform transform = makeTransform(width, height, config.letterbox);
+#if VAPORLOCK_FORCE_DML
+        const Ort::Value* dmlInput = nullptr;
+        if (texture) {
+            const D3D11_BOX crop{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
+            dmlInput = &m_dmlTexture->prepare(texture, crop);
+        }
+#endif
+#if VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS
+        if (texture) {
+            std::wstring error;
+            if (!m_trtTexture->prepare(texture, 0, 0, width, height, m_inferenceDevice, error))
+                throw std::runtime_error(wideToUtf8(error));
+        }
+#endif
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
         // Strict mode uses the exact RGB copy path, including with a CUDA model.
-        const bool useCudaPreprocess = m_cudaPreprocessEnabled && !config.requireNativePixels;
+        const bool useCudaPreprocess = !texture && m_cudaPreprocessEnabled && !config.requireNativePixels;
         if (useCudaPreprocess && (!vaporlock::cuda::ensureBuffers(m_cudaBgra, m_cudaBgraCapacity, m_cudaChw, m_cudaChwCapacity, width, height, m_inputWidth, m_inputHeight) ||
                                   !vaporlock::cuda::preprocessBgra(bgra.data(), m_cudaBgra, m_cudaChw, width, height, m_inputWidth, m_inputHeight, config.letterbox))) {
             throw std::runtime_error("CUDA preprocessing failed. Disable CUDA preprocessing to use the CPU image-preprocessing path.");
@@ -2179,28 +2465,26 @@ private:
 #else
         const bool useCudaPreprocess = false;
 #endif
-        if (!useCudaPreprocess) preprocess(width, height, bgra, transform);
+        if (!texture && !useCudaPreprocess) preprocess(width, height, bgra, transform);
         const auto afterPreprocess = std::chrono::steady_clock::now();
         const std::vector<Ort::Value>* outputValues = nullptr;
 #if VAPORLOCK_FORCE_TENSORRT_RTX
-        std::vector<vaporlock::tensorrt_rtx::Output> tensorRtOutputs;
-        std::vector<Ort::Value> tensorRtViews;
         if (m_tensorRt) {
             std::wstring tensorRtError;
             float* tensorRtInput = nullptr;
             std::size_t tensorRtCapacity = 0;
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
-            if (useCudaPreprocess) { tensorRtInput = m_cudaChw; tensorRtCapacity = m_cudaChwCapacity; }
+            if (texture) { tensorRtInput = m_trtTexture->data(); tensorRtCapacity = m_trtTexture->elements(); }
+            else if (useCudaPreprocess) { tensorRtInput = m_cudaChw; tensorRtCapacity = m_cudaChwCapacity; }
 #endif
-            if (!m_tensorRt->run(m_runtime->floats(), tensorRtOutputs, tensorRtError, tensorRtInput, tensorRtCapacity))
+            if (!m_tensorRt->run(m_runtime->preparedFloats(), tensorRtError, tensorRtInput, tensorRtCapacity))
                 throw std::runtime_error(wideToUtf8(tensorRtError));
-            auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-            tensorRtViews.reserve(tensorRtOutputs.size());
-            for (auto& output : tensorRtOutputs)
-                tensorRtViews.emplace_back(Ort::Value::CreateTensor<float>(memory, output.values.data(), output.values.size(),
-                                                                         output.shape.data(), output.shape.size()));
-            outputValues = &tensorRtViews;
+            outputValues = &m_tensorRtViews;
         } else
+#endif
+#if VAPORLOCK_FORCE_DML
+        if (dmlInput) outputValues = &m_runtime->runGpuInput(*dmlInput);
+        else
 #endif
         if (useCudaPreprocess) {
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
@@ -2566,12 +2850,20 @@ private:
                 transform.scaleX, transform.scaleY, transform.padX, transform.padY, m_inputNhwc);
     }
 
+#if VAPORLOCK_FORCE_DML
+    std::unique_ptr<vaporlock::inference::DmlTextureInput> m_dmlTexture;
+#endif
+#if VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS
+    std::unique_ptr<vaporlock::cuda::TrtTextureInput> m_trtTexture;
+#endif
     vaporlock::image::BgraTensorResize m_resize;
     vaporlock::inference::CpuPlacement m_cpuPlacement;
     std::unique_ptr<vaporlock::inference::Runtime> m_runtime;
     std::string m_inputName;
     std::vector<std::string> m_outputNames;
     int m_inputWidth = 640, m_inputHeight = 640;
+    vaporlock::inference::DynamicImageAxes m_dynamicAxes;
+    std::optional<std::pair<int, int>> m_resizeFallbackFor;
     ONNXTensorElementDataType m_inputType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
     std::array<int64_t, 4> m_inputShape{};
     bool m_inputNhwc = false;
@@ -2587,6 +2879,7 @@ private:
 
 #if VAPORLOCK_FORCE_TENSORRT_RTX
     std::unique_ptr<vaporlock::tensorrt_rtx::Runtime> m_tensorRt;
+    std::vector<Ort::Value> m_tensorRtViews;
 #endif
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
     bool m_cudaPreprocessEnabled = false;
@@ -4270,6 +4563,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
 #else
                   << "false"
 #endif
+#if VAPORLOCK_FORCE_TENSORRT_RTX
+                  << ",\"trt_native_graph_replay\":true"
+#endif
                   << "}" << std::endl;
         return 0;
     }
@@ -4277,12 +4573,15 @@ int runHeadless(int argc, wchar_t* argv[]) {
     std::wstring previewSharedToken;
     bool inspectModel = false;
     bool running = true;
+    bool graphReplaySpecified = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
         auto next = [&]() -> std::wstring { return ++index < argc ? argv[index] : L""; };
         if (argument == L"--preview-shared") { previewSharedToken = next(); continue; }
         if(argument==L"--cloud-pipe"){config.cloudPipe=next();continue;}
         if(argument==L"--cloud-worker-pid"){config.cloudWorkerPid=static_cast<DWORD>(_wcstoui64(next().c_str(),nullptr,10));continue;}
+        if (argument == L"--trt-native-graph") { config.trtNativeGraph = true; continue; }
+        if (argument == L"--gpu-capture") { config.gpuCapture = true; continue; }
         if (argument == L"--require-native-pixels") { config.requireNativePixels = true; continue; }
         if (argument == L"--assistance-x" || argument == L"--assistance-y"
             || argument == L"--controller-output-deadzone" || argument == L"--acquire-confidence"
@@ -4453,6 +4752,13 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 }
             }
             else if (argument == L"--dataset-requires-activation") config.datasetCaptureRequiresActivation = true;
+            else if (argument == L"--dataset-capture-width" || argument == L"--dataset-capture-height") {
+                auto& size = argument == L"--dataset-capture-width" ? config.datasetCaptureSize.width : config.datasetCaptureSize.height;
+                if (!vaporlock::collection::integer(next(), 0, vaporlock::collection::kSampleAxisLimit, size)) {
+                    std::cout << "{\"type\":\"error\",\"message\":\"Invalid training capture dimension\"}" << std::endl;
+                    return 2;
+                }
+            }
             else if (argument == L"--dataset-max-images" || argument == L"--dataset-max-mib") {
                 auto& limit = argument == L"--dataset-max-images" ? config.datasetMaxImages : config.datasetMaxMiB;
                 if (!vaporlock::collection::integer(next(), 0, 1000000, limit)) {
@@ -4540,8 +4846,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
         else if (argument == L"--cpu-sets") { config.cpuSets=next(); if(config.cpuSets.size()>768)return 2; }
         else if (argument == L"--ort-intra-op-threads") config.ortIntraOpThreads = std::clamp(_wtoi(next().c_str()), 0, 64);
         else if (argument == L"--ort-inter-op-threads") config.ortInterOpThreads = std::clamp(_wtoi(next().c_str()), 0, 32);
-        else if (argument == L"--cuda-graph-replay") config.cudaGraphReplay = true;
-        else if (argument == L"--no-cuda-graph-replay") config.cudaGraphReplay = false;
+        else if (argument == L"--cuda-graph-replay" || argument == L"--no-cuda-graph-replay") {
+            graphReplaySpecified = true;
+            config.cudaGraphReplay = argument == L"--cuda-graph-replay";
+        }
         else if (argument == L"--cuda-preprocess") config.cudaPreprocess = true;
         else if (argument == L"--no-cuda-preprocess") config.cudaPreprocess = false;
         else if (argument == L"--match-iou") config.matchIou = std::clamp(wcstod(next().c_str(), nullptr), 0.01, 1.0);
@@ -4689,6 +4997,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
 
     if (!vaporlock::validTriggerThresholds(config.controllerTriggerPress, config.controllerTriggerRelease)) return 2;
 
+    if (config.provider == InferenceProvider::TensorRtRtx && graphReplaySpecified)
+        config.trtNativeGraph = config.cudaGraphReplay;
     if (!config.videoFile.empty()) config.observeOnly = true;
     applySessionSafety(config);
 
@@ -4697,6 +5007,21 @@ int runHeadless(int argc, wchar_t* argv[]) {
         return 2;
     }
 
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::optional<vaporlock::video::Input> video;
+    std::optional<vaporlock::video::WindowInput> window;
+    auto openExternalSource = [&] {
+        if (config.captureWindow) {
+            window.emplace();
+            if (window->open(config.captureWindow, config.captureWindowPid, config.captureFps)) return true;
+            std::cout << R"({"type":"error","message":"Windows could not capture the selected window. Choose an open window with graphics capture support."})" << std::endl;
+        } else {
+            video.emplace();
+            if (video->open(config.videoDevice, config.videoFile, config.captureFps)) return true;
+            std::cout << R"({"type":"error","message":"Could not open the video source. Check that the device is available or that Windows can decode the file."})" << std::endl;
+        }
+        return false;
+    };
     OnnxDetector detector;
     if (!config.modelPath.empty()) {
         const bool requestedCudaGraph = config.provider == InferenceProvider::Cuda && config.cudaGraphReplay
@@ -4704,7 +5029,12 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if (requestedCudaGraph && !inspectModel)
             std::cout << "{\"type\":\"notice\",\"message\":\"Preparing CUDA Graph replay for this model.\"}" << std::endl;
         std::wstring error;
-        if (!detector.loadModel(config.modelPath, config.provider, config.ortIntraOpThreads, config.ortInterOpThreads, config.cudaGraphReplay, config.cudaPreprocess, error, config.inferenceDevice, config.cpuSets, config.cloudPipe, config.cloudWorkerPid)) {
+        std::pair<int, int> inputSize{config.captureRegion.width, config.captureRegion.height};
+        if (!inspectModel && config.hasVideoSource() && config.videoFullFrame && config.requireNativePixels) {
+            if (!openExternalSource()) return 1;
+            inputSize = window ? window->sourceSize() : video->sourceSize();
+        }
+        if (!detector.loadConfiguredModel(config.modelPath, config, inputSize, error)) {
             std::cout << "{\"type\":\"error\",\"message\":\"" << wideToUtf8(jsonEscape(error)) << "\"}" << std::endl;
             return 1;
         }
@@ -4776,25 +5106,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
         std::cout << "{\"type\":\"output\",\"transport\":\"virtual-xbox\",\"message\":\"Controller bridge is preparing.\"}" << std::endl;
     }
 
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DesktopCapture desktopCapture;
     DesktopCapture::Frame capture;
-    std::optional<vaporlock::video::Input> video;
-    std::optional<vaporlock::video::WindowInput> window;
     vaporlock::video::Frame videoFrame;
-    if (config.captureWindow) {
-        window.emplace();
-        if (!window->open(config.captureWindow, config.captureWindowPid)) {
-            std::cout << R"({"type":"error","message":"Windows could not capture the selected window. Choose an open window with graphics capture support."})" << std::endl;
-            return 1;
-        }
-    } else if (config.hasVideoSource()) {
-        video.emplace();
-        if (!video->open(config.videoDevice, config.videoFile, config.captureFps)) {
-            std::cout << R"({"type":"error","message":"Could not open the video source. Check that the device is available or that Windows can decode the file."})" << std::endl;
-            return 1;
-        }
-    }
+    if (config.hasVideoSource() && !video && !window && !openExternalSource()) return 1;
     IoUTracker tracker;
     TargetSelector selector;
     MotionCompensationState motionCompensation;
@@ -4817,9 +5132,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
     struct RateSample {
         AimTime time;
         long long captures, inferences;
-        std::uint64_t outputs, sourceGeneration, dxgiFrames, dxgiCoalesced;
+        std::uint64_t outputs, sourceGeneration, dxgiFrames, dxgiCoalesced, windowAcquisitions;
     };
-    std::deque<RateSample> rateSamples{{started, 0, 0, 0, 0, 0, 0}};
+    std::deque<RateSample> rateSamples{{started, 0, 0, 0, 0, 0, 0, 0}};
     double inferenceWorkMs = 0.0, modelWorkMs = 0.0;
     double captureMs = 0.0;
     std::optional<bool> lastModelInputResized;
@@ -4928,23 +5243,30 @@ int runHeadless(int argc, wchar_t* argv[]) {
         }, &sharedPreview);
     const bool cloudCapturePaced = !config.cloudPipe.empty();
     std::optional<DesktopCaptureWorker> captureWorker;
-    if (!video && !window && !cloudCapturePaced && !config.modelPath.empty())
+    using WindowWorker = vaporlock::video::WindowCaptureWorker;
+    std::optional<WindowWorker> windowWorker;
+    WindowWorker::Packet windowPacket;
+    const auto retireSource = [&](CaptureFrameIdentity identity) {
+        // The encoder acquires the config lock when publishing.
+        previewWorker.configure(false);
+        telemetry.clear(Telemetry::Kind::Preview);
+        liveConfig.withCurrent(identity.configRevision, [&] {
+            output.observeSource(identity, identity.configRevision);
+            datasetWriter.observeSource(identity);
+        });
+    };
+    if (window) windowWorker.emplace(*window, retireSource);
+    else if (!video && !cloudCapturePaced && !config.modelPath.empty())
         captureWorker.emplace([&](std::uint64_t revision) {
             return telemetry.failed() || !liveConfig.current(revision);
-        }, [&](CaptureFrameIdentity identity) {
-            // The encoder acquires the config lock when publishing.
-            previewWorker.configure(false);
-            telemetry.clear(Telemetry::Kind::Preview);
-            liveConfig.withCurrent(identity.configRevision, [&] {
-                output.observeSource(identity, identity.configRevision);
-                datasetWriter.observeSource(identity);
-            });
-        });
+        }, retireSource);
 
+    InferenceBenchmarkTrace benchTrace(config.observeOnly);
     output.start();
     const auto fail = [&](std::string line, int code) {
         output.stop();
         if (captureWorker) captureWorker->stop();
+        if (windowWorker) windowWorker->stop();
         if (!datasetWriter.stop()) {
             telemetry.publish(Telemetry::Kind::Notice, "{\"type\":\"notice\",\"message\":\"Collection is still finishing cleanup.\"}");
             while (!datasetWriter.stop()) {} // remain closing; no freed graph/detach
@@ -4964,6 +5286,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
     std::optional<std::uint64_t> appliedConfigGeneration;
     DesktopCaptureWorker::Progress captureProgress;
     vaporlock::privacy::Redactor privacyRedactor;
+    vaporlock::privacy::Redactor sampleRedactor;
+    bool retireGpuCapture = false;
+    std::uint64_t gpuCaptureFrames = 0;
+    bool lastInferenceUsedGpuCapture = false;
     while (running) {
         if (telemetry.failed()) return fail("{\"type\":\"error\",\"message\":\"The control center connection was closed.\"}", 1);
         const auto frameStarted = std::chrono::steady_clock::now();
@@ -4989,7 +5315,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if(trackingGeneration==outputGeneration)config.frameReference=previousReference;
         const bool desktopModelCapture = captureWorker && config.captureMonitor > 0;
         const bool sourceRateCapture = config.captureFps == vaporlock::pipeline::kSourceCaptureRate;
-        const bool freshCapturePaced = (!window && cloudCapturePaced) || desktopModelCapture || sourceRateCapture;
+        const bool freshCapturePaced = windowWorker || cloudCapturePaced || desktopModelCapture || sourceRateCapture;
         auto frameDeadline = freshCapturePaced || config.hasVideoSource()
             ? frameStarted : frameSchedule.begin(frameStarted, config.captureFps);
         if (!video && !window && cloudCapturePaced && !sourceRateCapture && cloudCaptureSchedule.hasFresh()) {
@@ -5005,42 +5331,64 @@ int runHeadless(int argc, wchar_t* argv[]) {
         };
         bool captureOk = true;
         bool rateViolation = false;
+        if (config.datasetEnabled && config.datasetCaptureSize.custom())
+            config.datasetSampleNotBefore = datasetWriter.nextSampleAt(outputGeneration, config.datasetIntervalMs);
+        const auto sampleRequest = config.captureSampleRequest();
         const DesktopCaptureWorker::Request captureRequest{config.captureMonitor, config.captureRegion,
-            config.captureFps, outputGeneration};
+            config.captureFps, outputGeneration, sampleRequest, !retireGpuCapture && detector.supportsCaptureTexture(
+                config, config.captureRegion.width, config.captureRegion.height)};
         capture.fresh = capture.attempted = false;
         if (video || window) {
             const auto& region = config.captureRegion;
             using Result = vaporlock::video::Input::Result;
             const vaporlock::video::Crop crop{region.xOffset, region.yOffset, region.width, region.height,
-                                               config.videoFullFrame};
-            const auto result = window ? window->poll(crop, videoFrame) : video->poll(crop, config.captureFps, videoFrame);
+                                               config.videoFullFrame, sampleRequest};
+            Result result;
+            if (windowWorker) {
+                auto inputSize = detector.onnxInputSize();
+                if (retireGpuCapture || !detector.supportsCaptureTexture(config, inputSize.first, inputSize.second)) inputSize = {};
+                result = windowWorker->take({crop, config.captureFps, outputGeneration, inputSize},
+                                            windowPacket, std::chrono::milliseconds(8));
+            } else {
+                result = video->poll(crop, config.captureFps, videoFrame);
+            }
             if (result == Result::Finished)
                 return fail(window ? R"({"type":"notice","message":"The selected window closed. Capture stopped."})"
                                    : R"({"type":"notice","message":"Video playback finished."})", 0);
             if (result == Result::Failed)
                 return fail(R"({"type":"error","message":"Video input stopped or returned an unsupported frame."})", 1);
             if (result == Result::Ready) {
-                const auto geometry = std::tie(videoFrame.left, videoFrame.top, videoFrame.width, videoFrame.height,
-                                               videoFrame.sourceWidth, videoFrame.sourceHeight);
-                if (geometry != std::tie(capture.frameLeft, capture.frameTop, capture.frameWidth, capture.frameHeight,
-                                         capture.sourceWidth, capture.sourceHeight)) ++capture.identity.sourceGeneration;
-                capture.identity.session = 1;
-                ++capture.identity.frameId;
-                capture.identity.configRevision = outputGeneration;
-                capture.frameWidth = videoFrame.width;
-                capture.frameHeight = videoFrame.height;
-                capture.frameLeft = videoFrame.left;
-                capture.frameTop = videoFrame.top;
-                capture.sourceWidth = videoFrame.sourceWidth;
-                capture.sourceHeight = videoFrame.sourceHeight;
-                capture.sourceBackend = window ? 5 : config.videoFile.empty() ? 3 : 4;
-                capture.observed = videoFrame.observed;
-                capture.acquired = AimClock::now();
-                capture.captureMs = std::chrono::duration<double, std::milli>(capture.acquired - captureStarted).count();
-                capture.capturedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
+                auto& frame = windowWorker ? windowPacket.frame : videoFrame;
+                if (windowWorker) {
+                    capture.identity = windowPacket.identity;
+                    capture.acquired = windowPacket.acquired;
+                    capture.captureMs = windowPacket.captureMs;
+                    capture.capturedAt = windowPacket.capturedAtMs;
+                } else {
+                    if (std::tie(frame.left, frame.top, frame.width, frame.height, frame.sourceWidth, frame.sourceHeight)
+                            != std::tie(capture.frameLeft, capture.frameTop, capture.frameWidth, capture.frameHeight,
+                                        capture.sourceWidth, capture.sourceHeight)) ++capture.identity.sourceGeneration;
+                    capture.identity.session = 1;
+                    ++capture.identity.frameId;
+                    capture.identity.configRevision = outputGeneration;
+                    capture.acquired = AimClock::now();
+                    capture.captureMs = std::chrono::duration<double, std::milli>(capture.acquired - captureStarted).count();
+                    capture.capturedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                }
+                capture.frameWidth = frame.width;
+                capture.frameHeight = frame.height;
+                capture.frameLeft = frame.left;
+                capture.frameTop = frame.top;
+                capture.sourceWidth = frame.sourceWidth;
+                capture.sourceHeight = frame.sourceHeight;
+                capture.sourceBackend = windowWorker ? 5 : config.videoFile.empty() ? 3 : 4;
+                capture.observed = frame.observed;
                 capture.fresh = true;
-                capture.pixels.swap(videoFrame.bgra);
+                capture.texture = std::move(windowPacket.texture);
+                capture.pixels.swap(frame.bgra);
+                std::swap(capture.sample, frame.sample);
+                frame.sample.texture.reset();
             }
         } else if (captureWorker) {
             captureWorker->submit(captureRequest);
@@ -5066,6 +5414,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
             || trackingGeneration != outputGeneration);
         if (sourceChanged) {
             lastModelInputResized.reset();
+            lastInferenceUsedGpuCapture = false;
             // Invalidate queued encoding outside the config lock (the encoder
             // publishes under that lock). Then retire the source before inference.
             previewWorker.configure(false);
@@ -5086,6 +5435,16 @@ int runHeadless(int argc, wchar_t* argv[]) {
             if (timingReady) {
                 pipelineTiming.capture.record(capture.workMilliseconds());
                 pipelineTiming.captureWall.record(capture.captureMs);
+                if (windowWorker) {
+                    const auto& sample = windowPacket.timing;
+                    if (sample.dequeueMs) pipelineTiming.windowDequeue.record(*sample.dequeueMs);
+                    if (sample.readbackMs) pipelineTiming.windowReadback.record(*sample.readbackMs);
+                    if (sample.cpuCopyMs) pipelineTiming.windowCpuCopy.record(*sample.cpuCopyMs);
+                    if (windowPacket.pacingWaitMs > 0) {
+                        pipelineTiming.captureRateWait.record(windowPacket.pacingWaitMs);
+                        pipelineTiming.captureRateOvershoot.record(windowPacket.pacingOvershootMs);
+                    }
+                }
                 if (capture.sourceBackend == 1) {
                     pipelineTiming.captureDxgiReadback.record(capture.readbackMs);
                     pipelineTiming.captureDxgiCpuCopy.record(capture.cpuCopyMs);
@@ -5099,7 +5458,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
             }
             previousObservation = capture.observedAt();
         }
-        if (capture.freshFrame()) datasetWriter.observeSource(capture.frameIdentity(outputGeneration));
+        if (capture.freshFrame()) {
+            const auto identity = capture.frameIdentity(outputGeneration);
+            if (windowWorker) windowWorker->withCurrentSource(identity, [&] { datasetWriter.observeSource(identity); });
+            else datasetWriter.observeSource(identity);
+        }
         if (capture.freshFrame()) ++freshCaptures;
         else if (!captureWorker && !video && !window) ++noFreshFramePolls;
         const bool needsController = config.activationSource != 0
@@ -5137,8 +5500,26 @@ int runHeadless(int argc, wchar_t* argv[]) {
             updateFrameReference(config,capture,crosshairMatcher,outputGeneration);
             output.observeReference(config.frameReference,captureIdentity,outputGeneration);
             if (desktopModelCapture) captureWorker->submit(captureRequest);
+            bool usedGpuCapture = false;
             try {
-                detectionBatch = detector.detectBatch(capture.width(), capture.height(), capture.bgra(), config, captureIdentity);
+                if (capture.texture && !retireGpuCapture) {
+                    // A model shape change must succeed before trying the optional texture transport.
+                    detector.prepareFrameInput(capture.width(), capture.height(), config);
+                    try {
+                        detectionBatch = detector.detectTexture(capture, config, captureIdentity);
+                        usedGpuCapture = true;
+                        ++gpuCaptureFrames;
+                    } catch (const std::exception& ex) {
+                        retireGpuCapture = true;
+                        telemetry.publish(Telemetry::Kind::Notice, "{\"type\":\"notice\",\"message\":\"GPU capture switched to pixel readback: "
+                            + wideToUtf8(jsonEscape(narrowToWide(ex.what()))) + "\"}");
+                    }
+                }
+                if (!usedGpuCapture) {
+                    if (capture.texture && !capture.texture->readback(capture.pixels))
+                        throw std::runtime_error("Could not recover the GPU capture frame for CPU readback.");
+                    detectionBatch = detector.detectBatch(capture.width(), capture.height(), capture.bgra(), config, captureIdentity);
+                }
                 currentDetections = std::move(detectionBatch.targeting);
             } catch (const std::exception& exception) {
                 return fail("{\"type\":\"error\",\"message\":\"Inference failed: " + wideToUtf8(jsonEscape(narrowToWide(exception.what()))) + "\"}", 1);
@@ -5173,6 +5554,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 bool sourceCurrent = true;
                 const bool configCurrent = liveConfig.withCurrent(outputGeneration, [&] {
                     if (captureWorker) sourceCurrent = captureWorker->withCurrentSource(captureIdentity, action);
+                    else if (windowWorker) sourceCurrent = windowWorker->withCurrentSource(captureIdentity, action);
                     else action();
                 });
                 return configCurrent && sourceCurrent;
@@ -5182,6 +5564,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
             else if (const auto [inputWidth, inputHeight] = detector.onnxInputSize(); inputWidth > 0 && inputHeight > 0)
                 lastModelInputResized = capture.width() != inputWidth || capture.height() != inputHeight;
             const auto afterTracking = std::chrono::steady_clock::now();
+            if (accepted) benchTrace.record(captureIdentity.frameId, capture.observedAt(), afterInference, afterTracking,
+                usedGpuCapture, capture.backend(), currentDetections, detector.preprocessMilliseconds(),
+                detector.modelMilliseconds(), detector.postprocessMilliseconds());
             detections = static_cast<int>(currentDetections.size());
             captureWallMs=capture.captureMs;
             captureAcquireMs=capture.acquireMs;
@@ -5191,15 +5576,30 @@ int runHeadless(int argc, wchar_t* argv[]) {
             modelMs = detector.modelMilliseconds();
             postprocessMs = detector.postprocessMilliseconds();
             ++completedInferences;
+            lastInferenceUsedGpuCapture = usedGpuCapture;
             if (config.modelPath.empty()) ++syntheticInferences;
             inferenceWorkMs += inferenceMs;
             modelWorkMs += modelMs;
             trackingMs = std::chrono::duration<double, std::milli>(afterTracking - afterInference).count();
             if (timingReady) {
-                pipelineTiming.preprocess.record(preprocessMs);
-                pipelineTiming.model.record(modelMs);
-                pipelineTiming.postprocess.record(postprocessMs);
+                const auto* cloud = detector.cloudFrameTiming();
+                if (!cloud || accepted) {
+                    pipelineTiming.preprocess.record(preprocessMs);
+                    pipelineTiming.model.record(modelMs);
+                    pipelineTiming.postprocess.record(postprocessMs);
+                }
                 pipelineTiming.tracking.record(trackingMs);
+                if (cloud && accepted) {
+                    pipelineTiming.cloudRoundTrip.record(cloud->roundTrip);
+                    pipelineTiming.cloudNativeDecode.record(cloud->nativeDecode);
+                    if (cloud->worker) {
+                        pipelineTiming.cloudWorkerPrediction.record(cloud->worker->prediction);
+                        pipelineTiming.cloudResultPreparation.record(cloud->worker->preparation);
+                        // The remainder includes pipe I/O, thread scheduling, and native header handling.
+                        pipelineTiming.cloudTransport.record(std::max(0.0, cloud->roundTrip - cloud->nativeDecode
+                            - cloud->worker->prediction - cloud->worker->preparation));
+                    }
+                }
                 pipelineTiming.observationAge.record(std::chrono::duration<double,std::milli>(afterTracking-capture.observedAt()).count());
                 if (previousCompletion >= started + std::chrono::seconds(2))
                     pipelineTiming.completionInterval.record(std::chrono::duration<double,std::milli>(afterTracking-previousCompletion).count());
@@ -5213,15 +5613,26 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 withCurrentCapture([&] { telemetry.publish(Telemetry::Kind::Overlay, std::move(line)); });
             }
 
-            if (accepted && config.datasetEnabled && capture.freshFrame())
-                datasetWriter.admit(capture.width(), capture.height(), capture.bgra(), captureIdentity,
-                    detectionBatch.capture, true, capture.observedAt(), capture.capturedAtMs());
+            if (accepted && config.datasetEnabled && capture.freshFrame() && (!sampleRequest.size.custom() || capture.sample.requested)) {
+                auto& sample = capture.sample;
+                const vaporlock::collection::CropRect detectionArea{capture.left(), capture.top(), capture.width(), capture.height()};
+                if (!sampleRequest.size.custom() || sample.area == detectionArea) {
+                    datasetWriter.admit(capture.width(), capture.height(), capture.bgra(), captureIdentity,
+                        detectionBatch.capture, true, capture.observedAt(), capture.capturedAtMs(), false, capture.texture);
+                } else {
+                    if (!sample.bgra.empty() && !config.capturePrivacyMasks.empty())
+                        sampleRedactor.apply(sample.bgra, sample.area.width, sample.area.height, config.capturePrivacyMasks,
+                            {capture.width(), capture.height(), capture.left() - sample.area.left, capture.top() - sample.area.top});
+                    datasetWriter.admit(sample.area.width, sample.area.height, sample.bgra, captureIdentity,
+                        detectionBatch.capture, true, capture.observedAt(), capture.capturedAtMs(), true, sample.texture);
+                }
+            }
             const int pacedInferenceRate = sourceRateCapture ? config.inferenceFps
                 : std::min(config.captureFps, config.inferenceFps);
             if (config.previewEnabled && previewCadence.evaluate(afterCapture, accepted,
                     pacedInferenceRate, config.previewFps, 0, true) == InferenceDecision::Run) {
                 previewWorker.publish({capture.width(), capture.height(), capture.bgra(), tracks, selected, config, outputGeneration,
-                    captureIdentity, capture.observedAt()});
+                    captureIdentity, capture.observedAt(), capture.pixels.empty() ? capture.texture : nullptr});
             }
         }
 
@@ -5254,8 +5665,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
                                     && controller.connected
                                     && controller.slot != 0;
             std::ostringstream report;
+            const auto windowProgress = windowWorker ? windowWorker->progress() : WindowWorker::Progress{};
             rateSamples.push_back({reportNow, freshCaptures, completedInferences, outputStatus.sent,
-                sourceIdentity.sourceGeneration, capture.dxgiFrames(), capture.dxgiCoalescedFrames()});
+                sourceIdentity.sourceGeneration, capture.dxgiFrames(), capture.dxgiCoalescedFrames(), windowProgress.acquired});
             while (rateSamples.size() > 2 && reportNow - rateSamples[1].time >= std::chrono::seconds(1)) rateSamples.pop_front();
             const auto& previousRate = rateSamples.front();
             const double rateSeconds = std::max(0.001, std::chrono::duration<double>(reportNow - previousRate.time).count());
@@ -5272,12 +5684,17 @@ int runHeadless(int argc, wchar_t* argv[]) {
                       << ",\"inference_obsolete_total\":" << obsoleteInferences
                       << ",\"inference_device\":\"" << wideToUtf8(jsonEscape(detector.deviceName())) << "\""
                       << ",\"inference_device_index\":" << detector.deviceIndex()
+                      << ",\"trt_native_graph_requested\":" << (config.trtNativeGraph ? "true" : "false")
+                      << ",\"trt_native_graph_capturable\":" << (config.trtNativeGraph && detector.trtStreamCapturable() ? "true" : "false")
+                      << ",\"trt_native_graph_status\":\"" << detector.trtNativeReplayStatus() << "\""
                       << ",\"cuda_graph_replay_active\":" << (detector.cudaGraphActive() ? "true" : "false")
                       << ",\"cpu_placement_count\":" << detector.cpuPlacementCount()
-                      << ",\"high_resolution_pacing\":" << ((desktopModelCapture ? captureProgress.highResolutionPacing : frameWait.highResolution()) ? "true" : "false")
+                      << ",\"high_resolution_pacing\":" << ((windowWorker ? windowProgress.highResolutionPacing :
+                          desktopModelCapture ? captureProgress.highResolutionPacing : frameWait.highResolution()) ? "true" : "false")
                       << ",\"inference_explicit_skip_total\":" << explicitSkippedFrames
                       << ",\"inference_rate_limited_total\":" << rateLimitedFrames
-                      << ",\"capture_no_fresh_poll_total\":" << (captureWorker ? captureProgress.noFreshPolls : noFreshFramePolls)
+                      << ",\"capture_no_fresh_poll_total\":" << (windowWorker ? windowProgress.emptyPolls :
+                          captureWorker ? captureProgress.noFreshPolls : noFreshFramePolls)
                       << ",\"uptime_seconds\":" << uptime
                       << ",\"inference_work_ms\":" << inferenceWorkMs
                       << ",\"model_work_ms\":" << modelWorkMs
@@ -5363,6 +5780,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
                    << ",\"reference_inside\":" << (config.frameReference.inside ? "true" : "false")
                    << ",\"reference_x\":" << config.frameReference.x << ",\"reference_y\":" << config.frameReference.y
                    << ",\"capture_width\":" << capture.width() << ",\"capture_height\":" << capture.height()
+                   << ",\"capture_source\":\"" << (window ? "window" : video
+                       ? (config.videoFile.empty() ? "video-device" : "video-file") : "desktop") << "\""
                    << ",\"capture_backend\":\"" << capture.backend() << "\""
                    << ",\"capture_recovery_reason\":\"" << capture.recoveryReason() << "\""
                    << ",\"capture_recovery_probes\":" << capture.recoveryProbes()
@@ -5370,17 +5789,29 @@ int runHeadless(int argc, wchar_t* argv[]) {
                    << ",\"capture_dxgi_timeouts\":" << (captureWorker ? captureProgress.dxgiTimeouts : capture.dxgiTimeouts())
                    << ",\"capture_dxgi_frames\":" << capture.dxgiFrames()
                    << ",\"capture_dxgi_coalesced_frames\":" << capture.dxgiCoalescedFrames();
+            if (windowWorker) {
+                report << ",\"capture_wgc_discarded_frames\":" << windowProgress.poolDiscards
+                       << ",\"capture_wgc_acquired_frames\":" << windowProgress.acquired
+                       << ",\"capture_wgc_replaced_frames\":" << windowProgress.replaced
+                       << ",\"capture_wgc_retired_frames\":" << windowProgress.retired
+                       << ",\"capture_wgc_acquisition_fps\":" << (windowProgress.acquired - previousRate.windowAcquisitions) / rateSeconds;
+                report << ",\"capture_wgc_min_update_interval_ms\":";
+                if (const auto interval = windowProgress.minimumIntervalMs)
+                    report << std::setprecision(4) << *interval << std::setprecision(2);
+                else
+                    report << "null";
+            }
             const auto& currentRate = rateSamples.back();
-            const auto previousSourceRate = std::find_if(rateSamples.begin(), rateSamples.end(), [&](const RateSample& sample) {
-                return sample.sourceGeneration == currentRate.sourceGeneration;
-            });
+            // Compare desktop updates and processing rates over the same sample window.
+            // Suppress DXGI estimates if that window straddled a source change.
             if (capture.hasCommittedFrame() && std::string_view(capture.backend()) == "dxgi"
-                    && previousSourceRate != std::prev(rateSamples.end())) {
-                const double sourceSeconds = std::chrono::duration<double>(reportNow - previousSourceRate->time).count();
-                const auto captured = currentRate.dxgiFrames - previousSourceRate->dxgiFrames;
-                const auto coalesced = currentRate.dxgiCoalesced - previousSourceRate->dxgiCoalesced;
-                report << ",\"capture_dxgi_update_fps\":" << (captured + coalesced) / sourceSeconds
-                       << ",\"capture_dxgi_coalesced_fps\":" << coalesced / sourceSeconds;
+                    && previousRate.sourceGeneration == currentRate.sourceGeneration
+                    && currentRate.dxgiFrames >= previousRate.dxgiFrames
+                    && currentRate.dxgiCoalesced >= previousRate.dxgiCoalesced) {
+                const auto captured = currentRate.dxgiFrames - previousRate.dxgiFrames;
+                const auto coalesced = currentRate.dxgiCoalesced - previousRate.dxgiCoalesced;
+                report << ",\"capture_dxgi_update_fps\":" << (captured + coalesced) / rateSeconds
+                       << ",\"capture_dxgi_coalesced_fps\":" << coalesced / rateSeconds;
             } else {
                 report << ",\"capture_dxgi_update_fps\":null,\"capture_dxgi_coalesced_fps\":null";
             }
@@ -5388,6 +5819,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 report << ",\"model_input_width\":" << inputWidth << ",\"model_input_height\":" << inputHeight;
             if (trackingGeneration == outputGeneration && lastModelInputResized.has_value())
                 report << ",\"model_input_resized\":" << (*lastModelInputResized ? "true" : "false");
+            report << ",\"gpu_capture_frames\":" << gpuCaptureFrames
+                   << ",\"gpu_capture_active\":" << (lastInferenceUsedGpuCapture ? "true" : "false")
+                   << ",\"gpu_capture_requested\":" << (config.gpuCapture ? "true" : "false");
             report << ",\"timing\":";
             pipelineTiming.json(report);
             report << ",\"model\":\"" << (config.modelPath.empty() ? "test signal" : "loaded") << "\"}";
@@ -5399,12 +5833,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
             pipelineTiming.postTrackingWork.record(
                 std::chrono::duration<double, std::milli>(AimClock::now() - previousCompletion).count());
 
-        if (video || window) {
-            if (window && capture.freshFrame())
-                waitForCaptureRate(frameSchedule.begin(frameStarted, config.captureFps));
+        if (windowWorker) continue;
+        if (video) {
             if (!capture.freshFrame())
                 frameWait.until(AimClock::now() + std::chrono::milliseconds(2), liveConfig.changedEvent(),
-                    [&] { return telemetry.failed(); }, window ? window->frameReadyEvent() : nullptr);
+                    [&] { return telemetry.failed(); });
             continue;
         }
         if (desktopModelCapture) continue;
@@ -5431,6 +5864,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
     }
     output.stop();
     if (captureWorker) captureWorker->stop();
+    if (windowWorker) windowWorker->stop();
     if (!datasetWriter.stop()) {
         telemetry.publish(Telemetry::Kind::Notice, "{\"type\":\"notice\",\"message\":\"Collection is still finishing cleanup.\"}");
         while (!datasetWriter.stop()) {} // owner and callbacks remain alive
@@ -5777,7 +6211,7 @@ private:
         const auto path = chooseFile(L"Load ONNX model", L"ONNX Models\0*.onnx\0All Files\0*.*\0", false);
         if (path.empty()) return;
         std::wstring error;
-        if (!m_detector.loadModel(path, m_config.provider, m_config.ortIntraOpThreads, m_config.ortInterOpThreads, m_config.cudaGraphReplay, m_config.cudaPreprocess, error, m_config.inferenceDevice, m_config.cpuSets)) { MessageBoxW(m_hwnd, error.c_str(), L"Could not load model", MB_ICONWARNING); return; }
+        if (!m_detector.loadConfiguredModel(path, m_config, {m_config.captureRegion.width, m_config.captureRegion.height}, error)) { MessageBoxW(m_hwnd, error.c_str(), L"Could not load model", MB_ICONWARNING); return; }
         m_config.modelPath = path;
         pushConfig();
         appendLog(L"Model loaded: " + std::filesystem::path(path).filename().wstring());
@@ -6018,7 +6452,7 @@ private:
         m_config = loaded;
         if (!m_config.modelPath.empty()) {
             std::wstring error;
-            if (!m_detector.loadModel(m_config.modelPath, m_config.provider, m_config.ortIntraOpThreads, m_config.ortInterOpThreads, m_config.cudaGraphReplay, m_config.cudaPreprocess, error, m_config.inferenceDevice, m_config.cpuSets)) {
+            if (!m_detector.loadConfiguredModel(m_config.modelPath, m_config, {m_config.captureRegion.width, m_config.captureRegion.height}, error)) {
                 appendLog(L"Profile model was unavailable: " + error);
                 m_config.modelPath.clear();
             }

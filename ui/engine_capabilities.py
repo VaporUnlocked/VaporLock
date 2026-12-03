@@ -16,6 +16,7 @@ class EngineCapabilities(QObject):
         self._identity = None
         self._status = "unverified"
         self.cuda_graph_replay = None
+        self.trt_native_graph_replay = None
         self._process = None
         self._retired_processes = []
 
@@ -30,9 +31,10 @@ class EngineCapabilities(QObject):
                 or type(data.get("cuda_preprocess")) is not bool):
             return None
         graph = data.get("cuda_graph_replay", False)
-        if type(graph) is not bool:
+        native_graph = data.get("trt_native_graph_replay", False)
+        if type(graph) is not bool or type(native_graph) is not bool:
             return None
-        return data["cuda_preprocess"], graph
+        return data["cuda_preprocess"], graph, native_graph
 
     def request(self, executable: Path | None, environment: QProcessEnvironment) -> str:
         try:
@@ -67,9 +69,10 @@ class EngineCapabilities(QObject):
                 process.kill()
             if result is None:
                 self.cuda_graph_replay = None
+                self.trt_native_graph_replay = None
                 self._status = "unverified"
             else:
-                cuda_preprocess, self.cuda_graph_replay = result
+                cuda_preprocess, self.cuda_graph_replay, self.trt_native_graph_replay = result
                 self._status = "available" if cuda_preprocess else "unavailable"
             self.changed.emit()
 
@@ -114,6 +117,7 @@ class EngineCapabilities(QObject):
         process, self._process = self._process, None
         self._identity, self._status = None, "unverified"
         self.cuda_graph_replay = None
+        self.trt_native_graph_replay = None
         if process is not None:
             if process.state() != QProcess.ProcessState.NotRunning and process not in self._retired_processes:
                 self._retired_processes.append(process)

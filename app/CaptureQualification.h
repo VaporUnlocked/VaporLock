@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "app/TrainingCapture.h"
 
 // Capture eligibility retains only private current-frame facts, never boxes,
 // labels, mask coefficients or later training annotations.
@@ -41,14 +42,12 @@ struct DetectionBatch {
 };
 
 inline bool captureBgraBytes(int width, int height, std::size_t actualBytes, std::size_t& bytes) {
-    constexpr std::size_t maximumPixels = 16777216, maximumBytes = 64U * 1024U * 1024U;
     bytes = 0;
-    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return false;
+    if (width <= 0 || height <= 0
+        || width > vaporlock::collection::kSampleAxisLimit || height > vaporlock::collection::kSampleAxisLimit) return false;
     const auto w = static_cast<std::size_t>(width), h = static_cast<std::size_t>(height);
-    if (w > maximumPixels / h) return false;
-    const auto pixels = w * h;
-    if (pixels > maximumBytes / 4U) return false;
-    bytes = pixels * 4U;
+    if (w > vaporlock::collection::kSamplePixelLimit / h) return false;
+    bytes = w * h * 4U;
     return bytes == actualBytes;
 }
 

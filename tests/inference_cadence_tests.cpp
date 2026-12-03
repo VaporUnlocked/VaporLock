@@ -1,9 +1,11 @@
 #include "app/InferenceCadence.h"
 #include "app/CloudCapturePacing.h"
+#include "app/PipelineTiming.h"
 #include <algorithm>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -214,9 +216,34 @@ static void verifyPreviewPacing() {
     }
 }
 
+static void verifyWindowCaptureTiming() {
+    vaporlock::pipeline::PipelineTiming timing;
+    const auto report = [&] {
+        std::ostringstream out;
+        timing.json(out);
+        return out.str();
+    };
+    require(report().find("capture_wgc_") == std::string::npos, "Idle window timing emitted unused stages");
+    timing.captureWall.record(1.0);
+    timing.windowDequeue.record(0.0);
+    const auto gpu = report();
+    require(gpu.find("\"capture_wgc_dequeue\":{\"count\":1") != std::string::npos &&
+            gpu.find("capture_wgc_readback") == std::string::npos && gpu.find("capture_wgc_cpu_copy") == std::string::npos,
+            "A GPU-only capture sample reported CPU work or lost a completed dequeue");
+    timing.windowDequeue.record(.5);
+    timing.windowReadback.record(1.0);
+    timing.windowCpuCopy.record(.1);
+    const auto mixed = report();
+    require(mixed.find("\"capture_wgc_dequeue\":{\"count\":2") != std::string::npos &&
+            mixed.find("\"capture_wgc_readback\":{\"count\":1") != std::string::npos &&
+            mixed.find("\"capture_wgc_cpu_copy\":{\"count\":1") != std::string::npos,
+            "Mixed capture stages lost their individual sample counts");
+}
+
 int main() {
     try {
         verifySourceRateCapture();
+        verifyWindowCaptureTiming();
         verifyFreshCapturePacing();
         verifyPhaseCapturePacing();
         verifyPreviewPacing();

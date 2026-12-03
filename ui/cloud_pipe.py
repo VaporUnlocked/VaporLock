@@ -5,11 +5,16 @@ import ctypes as C
 from ctypes import wintypes as W
 import os
 import struct
+import time
 
 from cloud_contract import CloudInputError, FRAME, MAX_FRAME_PIXELS, frame_header
 
 IDENTITY = struct.Struct('<QQQQ')
 RESPONSE = struct.Struct('<8sQQIIIIfffffQQQQ')
+RESPONSE_TIMING = struct.Struct('<ff')
+# Existing workers validate and echo the full 64-bit sequence. The high bit
+# advertises support for the timing extension without changing request size.
+DETAILED_TIMING = 1 << 63
 DETECTION = struct.Struct('<fffffIIIIII')
 MAX_BODY = 8 * 1024 * 1024
 
@@ -131,10 +136,13 @@ def serve(server, runtime, read_command):
         if len(frame_pixels) != length:
             frame_pixels = bytearray(length)
         exact(stream, length, buffer=frame_pixels)
+        detailed_timing = bool(sequence & DETAILED_TIMING)
+        prediction_start = time.perf_counter() if detailed_timing else 0.0
         from cloud_native_masks import native_masks
         with native_masks(width,height,maximum) as cache:
             result = predict_bgrx(runtime, width, height, frame_pixels, confidence=confidence,
                                   nms_iou=iou, max_detections=maximum, debug=True, pipe_result=True)
+            preparation_start = time.perf_counter() if detailed_timing else 0.0
             body = bytearray(); mask_pixels = 0
             for item in result['detections']:
                 x1, y1, x2, y2 = item['primary_box']; mask = item.get('mask'); packed = b''
@@ -176,10 +184,14 @@ def serve(server, runtime, read_command):
                 if len(body) > MAX_BODY:
                     raise CloudInputError('The .cloud binary result exceeded its observation budget.')
             timing = result['timing_ms']; maximum_score = result['diagnostics']['max_confidence']
-            response = RESPONSE.pack(b'VLCRES01', sequence, captured_ns, width, height, len(result['detections']), len(body),
+            response = RESPONSE.pack(b'VLCRES02' if detailed_timing else b'VLCRES01', sequence, captured_ns,
+                width, height, len(result['detections']), len(body),
                 timing['preprocess'], timing['inference'], timing['postprocess'], timing['total'],
                 -1 if maximum_score is None else maximum_score, *identity)
 
+        if detailed_timing:
+            response += RESPONSE_TIMING.pack((preparation_start - prediction_start) * 1000,
+                                             (time.perf_counter() - preparation_start) * 1000)
         for part in (response, body):
             view = memoryview(part)
             while view:

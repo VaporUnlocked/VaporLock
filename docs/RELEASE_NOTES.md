@@ -1,5 +1,43 @@
 # VaporLock Community release notes
 
+## Unreleased
+
+- **Local annotation** keeps detections found in later views and flags
+  disagreements for review. It preserves reviewed labels and leaves images
+  with missed detections in the dataset.
+- **Dataset export** includes valid imported positives and current approvals.
+  An approval expires when its image or label changes. Confirm backgrounds
+  explicitly in Review. Stable automatic positives can be included by choice.
+- **TensorRT RTX native replay** is available in the model performance settings.
+  Status & Diagnostics shows the replay state reported by the engine.
+- **TensorRT RTX** now prepares GPU capture input on the inference stream and
+  reuses the model's output buffers across frames. This removes a CPU wait
+  between preprocessing and inference.
+- **Capture diagnostics** show the active source and backend, recovery reason,
+  fresh captures, completed detections, and DXGI desktop updates. Support
+  exports retain the source and backend for windows, devices, and video files.
+- **Selected-window capture** keeps acquiring frames while the model is busy.
+  The next detection uses the newest available frame. Diagnostics still count
+  fresh frames delivered and completed detections. Support exports include
+  frames replaced while waiting and the minimum update interval Windows applied.
+  Source rate and high capture limits request faster updates from Windows.
+- **Keep capture on GPU** in Capture & Preview sends compatible desktop and
+  selected-window crops to DirectML or TensorRT RTX in video memory. It is
+  off by default. Live previews and accepted training samples can still read
+  pixels for display or storage. Status & Diagnostics reports the input path
+  actually used and breaks down Windows window capture timings.
+- **Dynamic ONNX models** use the selected crop for variable input dimensions.
+  Diagnostics shows the actual capture and model sizes. With **Require 1:1
+  model input**, full-frame capture uses the source dimensions.
+- **.cloud session timing** shows the worker's inference stages, result and
+  mask preparation, native decoding, and remaining pipe and scheduling time.
+- **Training collection** can save a custom-size native crop from the same
+  source frame as the detection. Set **Sample width** and **Sample height** in
+  **Training Data → Collection** before starting capture.
+- **Desktop overlay** follows the captured window and hides when it is
+  minimized. For a capture device or video file, the overlay is centered on
+  the selected display and scales down to fit when needed.
+
 ## 2.0.5
 
 - **1:1 full-frame capture** compares the actual window, video file, or capture

@@ -4,8 +4,8 @@ FIELDS=('dataset_annotation_additive','inference_cpu_placement')
 def validate(values):
     if type(values.get('dataset_annotation_additive',False)) is not bool:
         raise ValueError('Invalid annotation mode')
-    if values.get('dataset_annotation_additive') and (values.get('dataset_annotation_replace') or values.get('dataset_annotation_delete_unannotated')):
-        raise ValueError('Additive annotation cannot replace labels or delete images')
+    if values.get('dataset_annotation_additive') and values.get('dataset_annotation_replace'):
+        raise ValueError('Additive annotation cannot replace labels')
     placement=values.get('inference_cpu_placement',{})
     if type(placement) is not dict:raise ValueError('Invalid CPU placement')
     if not placement:return

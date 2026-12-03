@@ -51,9 +51,11 @@ private:
 struct PipelineTiming {
     TimingHistogram captureWall,captureAcquire;
     TimingHistogram captureDxgiReadback, captureDxgiCpuCopy;
+    TimingHistogram windowDequeue, windowReadback, windowCpuCopy;
     TimingHistogram captureRateWait, captureRateOvershoot, postTrackingWork;
     TimingHistogram capture, preprocess, model, postprocess, tracking;
     TimingHistogram loopInterval, observationInterval, completionInterval, observationAge;
+    TimingHistogram cloudRoundTrip, cloudNativeDecode, cloudWorkerPrediction, cloudResultPreparation, cloudTransport;
     void json(std::ostream& stream) const {
         stream << "{\"schema_version\":1,\"scope\":\"session-after-2s\",\"bucket_ms\":0.25"
             << ",\"percentiles\":\"bucket-upper-bound\",\"overflow_from_ms\":127.75";
@@ -62,12 +64,24 @@ struct PipelineTiming {
         };
         emit("capture_wall",captureWall); emit("capture_acquire",captureAcquire);
         emit("capture_dxgi_readback",captureDxgiReadback); emit("capture_dxgi_cpu_copy",captureDxgiCpuCopy);
+        if (windowDequeue.count()) emit("capture_wgc_dequeue", windowDequeue);
+        if (windowReadback.count()) emit("capture_wgc_readback", windowReadback);
+        if (windowCpuCopy.count()) emit("capture_wgc_cpu_copy", windowCpuCopy);
         emit("capture_rate_wait",captureRateWait); emit("capture_rate_overshoot",captureRateOvershoot);
         emit("post_tracking_work",postTrackingWork);
         emit("capture",capture); emit("preprocess",preprocess); emit("model",model);
         emit("postprocess",postprocess); emit("tracking",tracking);
         emit("loop_interval",loopInterval); emit("observation_interval",observationInterval);
         emit("completion_interval",completionInterval); emit("observation_age",observationAge);
+        if (cloudRoundTrip.count()) {
+            emit("cloud_round_trip", cloudRoundTrip);
+            emit("cloud_native_decode", cloudNativeDecode);
+        }
+        if (cloudWorkerPrediction.count()) {
+            emit("cloud_worker_prediction", cloudWorkerPrediction);
+            emit("cloud_result_preparation", cloudResultPreparation);
+            emit("cloud_transport", cloudTransport);
+        }
         stream << '}';
     }
 };

@@ -6,13 +6,20 @@ from pathlib import Path
 import re
 import tempfile
 import zipfile
-from session_diagnostics import METRICS, timing_summary
+from session_diagnostics import (
+    CAPTURE_TEXT_METRICS, METRICS, TRT_NATIVE_REPLAY_LABELS,
+    capture_transport_metrics, is_window_capture, timing_summary,
+)
 
 MAX_BYTES = 131072
-NUMERIC = METRICS - {'output_reason', 'output_transport', 'event_action_reason',
-    'capture_backend', 'capture_recovery_reason'}
+NUMERIC = METRICS - CAPTURE_TEXT_METRICS.keys() - {
+    'output_reason', 'output_transport', 'event_action_reason', 'trt_native_graph_status',
+}
 PROVIDERS = ('cpu', 'dml', 'cuda', 'trt')
-BOOL_METRICS = frozenset(('output_active', 'observe_only', 'motion_compensation_active', 'high_resolution_pacing'))
+BOOL_METRICS = frozenset((
+    'output_active', 'observe_only', 'motion_compensation_active', 'high_resolution_pacing',
+    'cuda_graph_replay_active', 'trt_native_graph_requested',
+))
 README = ('Vapor Lock support bundle\nSaved locally. Nothing was uploaded.\n'
           'Includes only the JSON preview selected by the user.\n'
           'No raw logs, profiles, model names/files, media, credentials or local paths.\n'
@@ -30,7 +37,7 @@ def make_snapshot(product, recorded, *, session=True, components=None, live=Fals
         source = recorded.get('metrics', {}) if type(recorded) is dict else {}
         context = context if type(context) is dict else {}
         source = source if type(source) is dict else {}
-        metrics = {}
+        metrics = capture_transport_metrics(source)
         for key in NUMERIC:
             value = source.get(key)
             if key in BOOL_METRICS and type(value) is bool:
@@ -38,12 +45,13 @@ def make_snapshot(product, recorded, *, session=True, components=None, live=Fals
             elif key not in BOOL_METRICS and type(value) in (int, float) and math.isfinite(value) and -1 <= value <= 2**53-1:
                 metrics[key] = value
         for key, choices in (
-            ('capture_backend', ('gdi', 'dxgi', 'wgc')),
+            *CAPTURE_TEXT_METRICS.items(),
+            ('trt_native_graph_status', TRT_NATIVE_REPLAY_LABELS),
             ('output_transport', ('mouse', 'virtual-mouse', 'virtual-xbox', 'makcu-v1', 'makcu-v2', 'serial-hid-bridge', 'kmbox-net', 'kmbox-a')),
         ):
             if type(source.get(key)) is str and source[key] in choices:
                 metrics[key] = source[key]
-        timing = timing_summary(source.get('timing'))
+        timing = timing_summary(source.get('timing'), window_capture=is_window_capture(source))
         if timing is not None:
             metrics['timing'] = timing
         provider = context.get('provider')

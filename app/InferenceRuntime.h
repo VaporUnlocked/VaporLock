@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 #include "CpuPlacement.h"
+#include "InferenceShape.h"
 #if VAPORLOCK_HAS_CUDA
 #include "CudaGraphReplay.h"
 #endif
@@ -24,25 +26,34 @@ class Runtime final {
 public:
     Runtime(std::unique_ptr<Ort::Env> environment,std::unique_ptr<Ort::Session> session,
             std::string input,std::vector<std::string> outputs,
-            std::array<std::int64_t,4> shape,ONNXTensorElementDataType type,const CpuPlacement* placement=nullptr)
+            std::array<std::int64_t,4> shape,ONNXTensorElementDataType type,const CpuPlacement* placement=nullptr,
+            bool deferCpuInput=false)
         :m_environment(std::move(environment)),m_session(std::move(session)),
          m_inputName(std::move(input)),m_outputNames(std::move(outputs)),m_shape(shape),
-         m_type(type),m_owner(std::this_thread::get_id()),m_placement(placement) {
+         m_type(type),m_inputElements(checkedTensorElements(shape.data(),shape.size())),
+         m_owner(std::this_thread::get_id()),m_placement(placement) {
         if(!m_environment || !m_session || m_inputName.empty() || m_outputNames.empty())
             throw std::invalid_argument("Incomplete inference session.");
-        const auto count=checkedElements(shape.data(),shape.size());
-        if(type==ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) m_floats.resize(count);
-        else if(type==ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8) m_bytes.resize(count);
-        else throw std::invalid_argument("Unsupported image tensor type.");
+        if(type!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && type!=ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8)
+            throw std::invalid_argument("Unsupported image tensor type.");
         for(const auto& name:m_outputNames) m_outputPointers.push_back(name.c_str());
         m_outputs.reserve(m_outputNames.size());
         for(std::size_t index=0;index<m_outputNames.size();++index) m_outputs.emplace_back(nullptr);
-        bindCpuInput();
+        if(!deferCpuInput) bindCpuInput();
     }
     Runtime(const Runtime&)=delete;
     Runtime& operator=(const Runtime&)=delete;
-    std::vector<float>& floats() noexcept { return m_floats; }
-    std::vector<std::uint8_t>& bytes() noexcept { return m_bytes; }
+    std::vector<float>& floats() {
+        if(m_floats.empty() && m_type==ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) m_floats.resize(m_inputElements);
+        return m_floats;
+    }
+    std::vector<std::uint8_t>& bytes() {
+        if(m_bytes.empty() && m_type==ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8) m_bytes.resize(m_inputElements);
+        return m_bytes;
+    }
+    // TensorRT also accepts an external device tensor. Reading this view must
+    // not allocate the host image that CPU preprocessing would otherwise fill.
+    const std::vector<float>& preparedFloats() const noexcept { return m_floats; }
 #if VAPORLOCK_HAS_CUDA
     void enableCudaGraph(HMODULE ortModule, int device) {
         m_options.AddConfigEntry("gpu_graph_id","-1");
@@ -72,8 +83,9 @@ public:
         if (!m_session) throw std::runtime_error("TensorRT metadata session cannot execute CPU inference.");
         if(std::this_thread::get_id()!=m_owner || m_cancelled)
             throw std::runtime_error("Inference session is cancelled or used by another owner.");
-        if(deviceInput && (m_type!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || deviceCapacity<m_floats.size() || deviceId<0 || deviceId>=64))
+        if(deviceInput && (m_type!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || deviceCapacity<m_inputElements || deviceId<0 || deviceId>=64))
             throw std::runtime_error("CUDA image tensor capacity is invalid.");
+        if(!deviceInput && (!m_input || m_boundDevice)) bindCpuInput();
 #if VAPORLOCK_HAS_CUDA
         if(cudaGraphActive()) {
             try {
@@ -91,11 +103,28 @@ public:
         if(deviceInput) {
             if(deviceInput!=m_boundDevice || deviceId!=m_boundDeviceId) {
                 Ort::MemoryInfo memory("Cuda",OrtDeviceAllocator,deviceId,OrtMemTypeDefault);
-                m_input=Ort::Value::CreateTensor<float>(memory,deviceInput,m_floats.size(),m_shape.data(),m_shape.size());
+                m_input=Ort::Value::CreateTensor<float>(memory,deviceInput,m_inputElements,m_shape.data(),m_shape.size());
                 m_boundDevice=deviceInput;
                 m_boundDeviceId=deviceId;
             }
-        } else if(m_boundDevice) bindCpuInput();
+        }
+        return runTensor(*m_input);
+    }
+#if VAPORLOCK_FORCE_DML
+    const std::vector<Ort::Value>& runGpuInput(const Ort::Value& input) {
+        if (!m_session || std::this_thread::get_id() != m_owner || m_cancelled)
+            throw std::runtime_error("DirectML inference session is cancelled or used by another owner.");
+        auto information = input.GetTensorTypeAndShapeInfo();
+        std::array<int64_t,4> shape{};
+        if (information.GetElementType() != m_type || information.GetDimensionsCount() != shape.size())
+            throw std::runtime_error("The DirectML image tensor does not match the model input.");
+        Ort::ThrowOnError(Ort::GetApi().GetDimensions(information, shape.data(), shape.size()));
+        if (shape != m_shape) throw std::runtime_error("The DirectML image size does not match the model input.");
+        return runTensor(input);
+    }
+#endif
+private:
+    const std::vector<Ort::Value>& runTensor(const Ort::Value& tensor) {
         // DirectML mixed-output fixture regression showed stale fixed-shape
         // results when caller allocations were retained. Keep the vector/names,
         // but let ORT provide every result anew; never assume shape proves reuse.
@@ -105,29 +134,16 @@ public:
         // decoded. Never disable synchronization or expose device memory as CPU.
         {
             CpuPlacement::Scope placement(m_placement);
-            m_session->Run(m_options,&input,&m_input,1,m_outputPointers.data(),m_outputs.data(),m_outputs.size());
+            m_session->Run(m_options,&input,&tensor,1,m_outputPointers.data(),m_outputs.data(),m_outputs.size());
         }
         if(m_cancelled) throw std::runtime_error("Inference session was cancelled.");
         return m_outputs;
     }
-private:
-    static std::size_t checkedElements(const std::int64_t* dimensions,std::size_t count) {
-        std::size_t elements=1;
-        for(std::size_t i=0;i<count;++i) {
-            if(dimensions[i]<=0 || static_cast<std::uint64_t>(dimensions[i])>
-                    std::numeric_limits<std::size_t>::max()/elements)
-                throw std::invalid_argument("Inference tensor dimensions are invalid.");
-            elements*=static_cast<std::size_t>(dimensions[i]);
-        }
-        // Conservative element bound covers up to 1 GiB even for float64/int64.
-        if(elements>128U*1024U*1024U) throw std::invalid_argument("Inference tensor exceeds the supported allocation bound.");
-        return elements;
-    }
     void bindCpuInput() {
         auto memory=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
         if(m_type==ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
-            m_input=Ort::Value::CreateTensor<float>(memory,m_floats.data(),m_floats.size(),m_shape.data(),m_shape.size());
-        else m_input=Ort::Value::CreateTensor<std::uint8_t>(memory,m_bytes.data(),m_bytes.size(),m_shape.data(),m_shape.size());
+            m_input=Ort::Value::CreateTensor<float>(memory,floats().data(),m_inputElements,m_shape.data(),m_shape.size());
+        else m_input=Ort::Value::CreateTensor<std::uint8_t>(memory,bytes().data(),m_inputElements,m_shape.data(),m_shape.size());
         m_boundDevice=nullptr;
         m_boundDeviceId=-1;
     }
@@ -138,11 +154,12 @@ private:
     std::vector<const char*> m_outputPointers;
     std::array<std::int64_t,4> m_shape;
     ONNXTensorElementDataType m_type;
+    std::size_t m_inputElements;
     std::thread::id m_owner;
     const CpuPlacement* m_placement=nullptr;
     std::vector<float> m_floats;
     std::vector<std::uint8_t> m_bytes;
-    Ort::Value m_input{nullptr};
+    std::optional<Ort::Value> m_input;
     float* m_boundDevice=nullptr;
     int m_boundDeviceId=-1;
     std::vector<Ort::Value> m_outputs;

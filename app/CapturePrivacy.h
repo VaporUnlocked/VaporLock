@@ -39,9 +39,21 @@ class Redactor {
     };
 
 public:
+    struct Reference {
+        int width, height, offsetX, offsetY;
+        bool operator==(const Reference&) const = default;
+    };
+
     void apply(std::vector<unsigned char>& pixels, int width, int height, const std::vector<Mask>& masks) {
-        if (width != m_width || height != m_height || masks != m_masks)
-            prepare(width, height, masks);
+        apply(pixels, width, height, masks, {width, height, 0, 0});
+    }
+
+    // Mask coordinates stay relative to the detection crop. Its pixel origin
+    // inside the destination may differ when training uses a separate crop.
+    void apply(std::vector<unsigned char>& pixels, int width, int height,
+               const std::vector<Mask>& masks, Reference reference) {
+        if (width != m_width || height != m_height || masks != m_masks || reference != m_reference)
+            prepare(width, height, masks, reference);
         for (const auto& band : m_bands) {
             for (int y = band.top; y < band.bottom; ++y) {
                 auto* row = pixels.data() + static_cast<std::size_t>(y) * width * 4;
@@ -57,12 +69,16 @@ public:
     }
 
 private:
-    void prepare(int width, int height, const std::vector<Mask>& masks) {
+    void prepare(int width, int height, const std::vector<Mask>& masks, Reference reference) {
         std::vector<Mask> rectangles;
         std::vector<int> edges;
         for (const auto& mask : masks) {
-            const int top = mask[1] * height / scale, bottom = (mask[3] * height + scale - 1) / scale;
-            rectangles.push_back({mask[0] * width / scale, top, (mask[2] * width + scale - 1) / scale, bottom});
+            const int left = std::clamp(reference.offsetX + mask[0] * reference.width / scale, 0, width);
+            const int right = std::clamp(reference.offsetX + (mask[2] * reference.width + scale - 1) / scale, 0, width);
+            const int top = std::clamp(reference.offsetY + mask[1] * reference.height / scale, 0, height);
+            const int bottom = std::clamp(reference.offsetY + (mask[3] * reference.height + scale - 1) / scale, 0, height);
+            if (left == right || top == bottom) continue;
+            rectangles.push_back({left, top, right, bottom});
             edges.push_back(top);
             edges.push_back(bottom);
         }
@@ -89,9 +105,11 @@ private:
         m_bands = std::move(bands);
         m_width = width;
         m_height = height;
+        m_reference = reference;
     }
 
     int m_width = 0, m_height = 0;
+    Reference m_reference{};
     std::vector<Mask> m_masks;
     std::vector<Band> m_bands;
 };

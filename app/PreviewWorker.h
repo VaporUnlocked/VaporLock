@@ -10,6 +10,7 @@ public:
         std::uint64_t revision = 0;
         CaptureFrameIdentity identity{};
         AimTime observedAt{};
+        std::shared_ptr<vaporlock::capture::TextureFrame> texture;
     };
     using Sink = std::function<void(std::string)>;
     using Encoder = std::function<std::string(Frame)>;
@@ -57,6 +58,8 @@ public:
     }
 
     static std::string encode(Frame frame, vaporlock::io::SharedPreview* shared = nullptr) {
+        if (frame.texture && !frame.texture->readback(frame.pixels))
+            throw std::runtime_error("Could not read the GPU capture for the live preview.");
         const bool lossless = frame.config.previewLossless;
         if (lossless && (frame.width <= 0 || frame.height <= 0 || frame.width > 16384 || frame.height > 16384
             || static_cast<std::size_t>(frame.width) * frame.height > 16777216U

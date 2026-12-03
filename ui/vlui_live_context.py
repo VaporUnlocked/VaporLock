@@ -118,8 +118,9 @@ def validated_native_settings(settings, field_specs):
     from capture_privacy import validate_masks
     validate_masks(settings.get('capture_privacy_masks', []))
     validated_capture_settings(settings)
-    from collection_limits import validate_limits
+    from collection_limits import validate_limits, validate_sample_size
     validate_limits(settings)
+    validate_sample_size(settings)
     from model_classes import validate_aliases
     validate_aliases(settings.get('model_class_aliases', []))
     return settings
@@ -200,7 +201,7 @@ with the complete validated snapshot, not while preparing a speculative candidat
 """
     def __init__(self, *, read_native_source, field_specs: tuple[tuple[str, str], ...]):
         require(callable(read_native_source))
-        require(type(field_specs) is tuple and len(field_specs) == 251)
+        require(type(field_specs) is tuple and len(field_specs) == 253)
         require(all(type(item) is tuple and len(item) == 2 and type(item[0]) is str
                     and item[1] in {'str', 'bool', 'float', 'int', 'list[dict]', 'list[int]', 'dict'} for item in field_specs))
         require(len({name for name, _kind in field_specs}) == len(field_specs))
@@ -211,6 +212,8 @@ with the complete validated snapshot, not while preparing a speculative candidat
         require(('dataset_annotation_delete_unannotated', 'bool') in field_specs)
         require(('dataset_annotation_nms_iou', 'float') in field_specs)
         require(('ultralytics_annotation_nms_iou', 'float') in field_specs)
+        require(('trt_native_graph_replay', 'bool') in field_specs)
+        require(('gpu_capture', 'bool') in field_specs)
         require(set(_INPUT + _CAPTURE + ('model_path', 'profile_name', 'provider')).issubset(name for name, _kind in field_specs))
         self._source = read_native_source
         self._owner_thread = get_ident()

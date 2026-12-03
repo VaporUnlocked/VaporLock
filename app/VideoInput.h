@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FrameRate.h"
+#include "TrainingCapture.h"
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -84,12 +85,14 @@ inline bool listDevices(std::vector<Device>& devices) {
 struct Crop {
     int offsetX, offsetY, width, height;
     bool fullFrame;
+    collection::SampleRequest sampleRequest{};
 };
 
 struct Frame {
     int width = 0, height = 0, left = 0, top = 0, sourceWidth = 0, sourceHeight = 0;
     Clock::time_point observed{};
     std::vector<unsigned char> bgra;
+    collection::SamplePixels sample;
 };
 
 inline bool validDimensions(UINT32 width, UINT32 height) {
@@ -97,18 +100,31 @@ inline bool validDimensions(UINT32 width, UINT32 height) {
         && static_cast<std::uint64_t>(width) * height <= kMaxPixels;
 }
 
-struct CropRect {
-    int left, top, width, height;
-};
+using collection::CropRect;
 
 inline CropRect cropRect(int width, int height, Crop crop) {
-    const int croppedWidth = crop.fullFrame ? width : std::clamp(crop.width, 1, width);
-    const int croppedHeight = crop.fullFrame ? height : std::clamp(crop.height, 1, height);
+    if (crop.fullFrame) return {0, 0, width, height};
+    const int croppedWidth = std::clamp(crop.width, 1, width);
+    const int croppedHeight = std::clamp(crop.height, 1, height);
     return {
         std::clamp((width - croppedWidth) / 2 + crop.offsetX, 0, width - croppedWidth),
         std::clamp((height - croppedHeight) / 2 + crop.offsetY, 0, height - croppedHeight),
         croppedWidth, croppedHeight
     };
+}
+
+inline void copyCroppedBgra(const BYTE* topRow, LONG stride, CropRect readback,
+                           CropRect detection, CropRect sample, bool sampleRequested, Frame& frame) {
+    frame.width = detection.width;
+    frame.height = detection.height;
+    frame.left = detection.left;
+    frame.top = detection.top;
+    collection::copyCropRows(topRow, stride, readback, detection, frame.bgra, true);
+    frame.sample.area = sample;
+    frame.sample.texture.reset();
+    frame.sample.requested = sampleRequested;
+    if (sample.empty() || sample == detection) frame.sample.bgra.clear();
+    else collection::copyCropRows(topRow, stride, readback, sample, frame.sample.bgra, true);
 }
 
 // The source extent includes row padding. scanlineOffset points at the
@@ -123,18 +139,9 @@ inline bool copyBgra(const BYTE* data, std::size_t size, std::int64_t scanlineOf
     frame.sourceWidth = width;
     frame.sourceHeight = height;
     const auto region = cropRect(width, height, crop);
-    frame.width = region.width;
-    frame.height = region.height;
-    frame.left = region.left;
-    frame.top = region.top;
-    const auto rowBytes = static_cast<std::size_t>(frame.width) * 4;
-    frame.bgra.resize(rowBytes * frame.height);
-    for (int row = 0; row < frame.height; ++row) {
-        auto* target = frame.bgra.data() + rowBytes * row;
-        const auto offset = scanlineOffset + (frame.top + row) * static_cast<std::int64_t>(stride) + frame.left * 4;
-        std::memcpy(target, data + offset, rowBytes);
-        for (std::size_t position = 3; position < rowBytes; position += 4) target[position] = 255;
-    }
+    const bool sampleRequested = crop.sampleRequest.due(frame.observed);
+    const auto sample = sampleRequested ? collection::sampleCrop(width, height, region, crop.sampleRequest.size) : CropRect{};
+    copyCroppedBgra(data + scanlineOffset, stride, {0, 0, width, height}, region, sample, sampleRequested, frame);
     return true;
 }
 
@@ -285,6 +292,8 @@ public:
         return true;
     }
 
+    std::pair<int, int> sourceSize() const noexcept { return {width_, height_}; }
+
     Result poll(Crop crop, int captureFps, Frame& frame) {
         const auto now = Clock::now();
         const bool capped = captureFps > pipeline::kSourceCaptureRate;
@@ -327,8 +336,8 @@ public:
         sample_.reset();
         if (file_) callback_->request();
         if (!keep) return Result::Pending;
-        if (!copySample(sample.pixels.Get(), crop, frame)) return Result::Failed;
         frame.observed = file_ ? now : sample.received;
+        if (!copySample(sample.pixels.Get(), crop, frame)) return Result::Failed;
         if (file_) lastVideoTime_ = elapsed;
         else {
             if (capped) {
@@ -374,11 +383,14 @@ private:
             || FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_RGB32
             || FAILED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &width, &height))
             || !validDimensions(width, height)) return false;
+        LONG signedStride = 0;
+        if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) signedStride = static_cast<LONG>(stride);
+        else if (FAILED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &signedStride))) return false;
+        if (std::abs(static_cast<std::int64_t>(signedStride)) < width * 4) return false;
         width_ = static_cast<int>(width);
         height_ = static_cast<int>(height);
-        if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) stride_ = static_cast<LONG>(stride);
-        else if (FAILED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &stride_))) return false;
-        return std::abs(static_cast<std::int64_t>(stride_)) >= width_ * 4;
+        stride_ = signedStride;
+        return true;
     }
 
     bool copySample(IMFSample* sample, Crop crop, Frame& output) {

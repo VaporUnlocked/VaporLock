@@ -254,14 +254,18 @@ class PublicClientTests(unittest.TestCase):
         self.assertIn("--require-native-pixels", strict)
         self.assertNotIn("--require-native-pixels", arguments({}))
 
-    def test_engine_capabilities_accepts_legacy_and_cuda_graph_responses(self):
+    def test_engine_capabilities_accepts_legacy_and_graph_replay_responses(self):
         from engine_capabilities import EngineCapabilities
 
         response = {"type": "capabilities", "protocol_version": 1, "cuda_preprocess": False}
-        self.assertEqual(EngineCapabilities.decode(json.dumps(response).encode()), (False, False))
+        self.assertEqual(EngineCapabilities.decode(json.dumps(response).encode()), (False, False, False))
         response["cuda_graph_replay"] = True
-        self.assertEqual(EngineCapabilities.decode(json.dumps(response).encode()), (False, True))
+        self.assertEqual(EngineCapabilities.decode(json.dumps(response).encode()), (False, True, False))
         response["cuda_graph_replay"] = 1
+        self.assertIsNone(EngineCapabilities.decode(json.dumps(response).encode()))
+        response.update(cuda_graph_replay=False, trt_native_graph_replay=True)
+        self.assertEqual(EngineCapabilities.decode(json.dumps(response).encode()), (False, False, True))
+        response["trt_native_graph_replay"] = "true"
         self.assertIsNone(EngineCapabilities.decode(json.dumps(response).encode()))
 
     def test_enforcement_removed_not_only_disabled(self):

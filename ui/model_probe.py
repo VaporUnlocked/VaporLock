@@ -167,6 +167,10 @@ def inert_settings(settings):
                  "dataset_enabled", "preview_enabled", "preview_lossless", "desktop_overlay_enabled"):
         if hasattr(result, name):
             setattr(result, name, False)
+    from collection_limits import SAMPLE_SIZE_FIELDS
+    for name in SAMPLE_SIZE_FIELDS:
+        if hasattr(result, name):
+            setattr(result, name, 0)
     result.output_transport = "mouse"
     return result
 

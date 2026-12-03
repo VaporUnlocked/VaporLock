@@ -535,11 +535,44 @@ def _run_annotation(args: argparse.Namespace) -> int:
         raise ValueError(f"No source images folder exists at: {images}")
     if not model.is_file() or model.suffix.lower() != ".onnx":
         raise ValueError(f"The annotation model is not an existing .onnx file: {model}")
+    from annotation_output import MAX_IMAGE_BYTES, digest
+    from dataset_transaction import snapshot_bytes
+
+    local_annotation = not bool(getattr(args, 'cloud_dataset', None))
     additive = bool(getattr(args, 'additive', False))
     if additive and args.replace:
         raise ValueError('Choose additive or replace annotation, not both.')
-    if additive and getattr(args,'delete_unannotated',False):
+    # Older profiles may request automatic removal. A missed detection is
+    # only review evidence, so local annotation never removes an image.
+    delete_empty = not local_annotation and getattr(args, 'delete_unannotated', False)
+    if additive and delete_empty:
         raise ValueError('Additive annotation cannot delete images.')
+    image_paths = [path for path in sorted(images.iterdir()) if path.suffix.lower() in IMAGE_EXTENSIONS]
+    if not image_paths:
+        raise ValueError("The dataset images folder contains no supported images.")
+    unique_image_stems(image_paths)
+    all_image_paths = image_paths
+    from annotation_review import MANIFEST_NAME, MAX_MANIFEST_BYTES, content_approval, parse_manifest
+    review_path = root / MANIFEST_NAME
+    expected_labels = {}
+    evidence_records = {}
+    if local_annotation:
+        review_snapshot, review_bytes = (
+            snapshot_bytes(review_path, maximum=MAX_MANIFEST_BYTES)
+            if review_path.exists() else (None, b'{}')
+        )
+        review = parse_manifest(review_bytes)
+        expected_labels[review_path] = review_snapshot
+        decisions = review.setdefault('decisions', {})
+        evidence_records = review.setdefault('annotation_evidence', {})
+        image_paths = [path for path in all_image_paths
+                       if decisions.get(path.relative_to(root).as_posix()) not in ('accepted', 'rejected')]
+        if not image_paths:
+            emit('complete', images=0, annotated=0, removed=0, protected=len(all_image_paths),
+                 failed=0, cleanup_pending=False, classes=dataset_class_names(root),
+                 segmentation=True, additive=additive, preserved_labels=0, added_labels=0,
+                 suppressed_labels=0)
+            return 0
     if not args.replace and not additive and labels.exists() and any(labels.glob("*.txt")):
         raise ValueError("Annotation labels already exist. Enable replace labels to overwrite them.")
     emit('annotation_stage', stage='initializing')
@@ -562,14 +595,15 @@ def _run_annotation(args: argparse.Namespace) -> int:
     height = static_dimension(shape[2 if nchw else 1])
     width = static_dimension(shape[3 if nchw else 2])
     model_names = parse_names(session)
-    expected_labels = {}
     original_labels = {}
+    if local_annotation or additive:
+        classes_path = root / 'classes.txt'
+        classes_snapshot, classes_bytes = (
+            snapshot_bytes(classes_path, maximum=1024 * 1024) if classes_path.exists() else (None, b'')
+        )
+        expected_labels[classes_path] = classes_snapshot
     if additive:
-        from dataset_transaction import snapshot_bytes
         from annotation_labels import parse_labels
-        classes_path=root/'classes.txt'
-        classes_snapshot,classes_bytes=snapshot_bytes(classes_path,maximum=1024*1024) if classes_path.exists() else (None,b'')
-        expected_labels[classes_path]=classes_snapshot
         # Parse every existing label before any inference, including unpaired labels.
         highest_existing=-1
         original_label_bytes=0
@@ -585,7 +619,11 @@ def _run_annotation(args: argparse.Namespace) -> int:
             original_labels[label]=(snapshot,data)
         existing_names=extend_class_names(classes_bytes.decode('utf-8-sig').splitlines(),highest_existing)
     else:
-        existing_names = extend_class_names(dataset_class_names(root), highest_label_class(labels))
+        existing_classes = (
+            [line.strip() for line in classes_bytes.decode('utf-8-sig').splitlines()]
+            if local_annotation else dataset_class_names(root)
+        )
+        existing_names = extend_class_names(existing_classes, highest_label_class(labels))
     if existing_names and not model_names:
         raise ValueError("This model has no class-name metadata. Use a model with class names when annotating an existing class map.")
     names, mapping = class_mapping(existing_names, model_names)
@@ -598,10 +636,9 @@ def _run_annotation(args: argparse.Namespace) -> int:
         coordinate_units = metadata.get("coordinate_units", "pixels")
     if coordinate_units not in ("pixels", "normalized"):
         raise ValueError("Model coordinate_units must be pixels or normalized.")
-    image_paths = [path for path in sorted(images.iterdir()) if path.suffix.lower() in IMAGE_EXTENSIONS]
-    if not image_paths:
-        raise ValueError("The dataset images folder contains no supported images.")
-    unique_image_stems(image_paths)
+    if local_annotation:
+        from annotation_evidence import merge_views
+        from dataset_review_priority import image_revision
     highest_class = -1
     staged_labels: dict[Path, str] = {}
     # Absent labels are part of the original snapshot too.
@@ -610,17 +647,16 @@ def _run_annotation(args: argparse.Namespace) -> int:
             original_labels.setdefault(labels/(image_path.stem+'.txt'),(None,b''))
     added_total=preserved_total=suppressed_total=0
     removals = []
-    protected = 0
+    protected = len(all_image_paths) - len(image_paths)
     annotated = 0
     effects_eligible=set()
     source_snapshots={}
     expected_samples=json.loads(getattr(args,'expected_preview_samples',None) or '{}')
     if (type(expected_samples) is not dict or len(expected_samples)>3 or any(
-            type(name) is not str or Path(name).name!=name or name not in {p.name for p in image_paths}
+            type(name) is not str or Path(name).name!=name or name not in {p.name for p in all_image_paths}
             or type(value) is not str or re.fullmatch('[0-9a-f]{64}',value) is None
             for name,value in expected_samples.items())):
         raise ValueError('Invalid effects preview samples.')
-    delete_empty = getattr(args, 'delete_unannotated', False)
     emit("started", images=len(image_paths), classes=names, model=model.name)
     from annotation_batch import batch_plan, run_pass, MAX_DECODED_BYTES
     batch_size, batch_reason = batch_plan(shape, getattr(args,'batch_size',1), width, height,
@@ -633,30 +669,31 @@ def _run_annotation(args: argparse.Namespace) -> int:
             for path in image_paths[offset:offset+batch_size]:
                 getattr(args,'check_cancel',lambda:None)()
                 image_started=time.monotonic(); label_path=labels/f'{path.stem}.txt'
-                from dataset_transaction import snapshot_bytes
-                from annotation_output import MAX_IMAGE_BYTES,digest
                 image_snapshot,image_bytes=snapshot_bytes(path,maximum=MAX_IMAGE_BYTES)
                 encoded_bytes += len(image_bytes)
                 if encoded_bytes > MAX_DECODED_BYTES: raise ValueError('Annotation image batch memory limit exceeded.')
                 source_snapshots[path]=image_snapshot
-                if path.name in expected_samples and digest(image_bytes)!=expected_samples[path.name]:
+                if path.name in expected_samples and image_snapshot['sha256'] != expected_samples[path.name]:
                     raise ValueError('Annotation preview sample changed. Refresh the effects preview.')
                 label_snapshot=None; protected_label=False
                 label_bytes=b''
-                if delete_empty or additive:
-                    label_snapshot,label_bytes=snapshot_bytes(label_path,maximum=1024*1024) if label_path.exists() else (None,b'')
-                    protected_label=label_snapshot is not None and bool(label_bytes.decode('utf-8').strip())
                 if additive:
-                    from annotation_labels import parse_labels
-                    label_snapshot,label_bytes=original_labels[label_path]
-                    parse_labels(label_bytes)
-                    expected_labels[label_path]=label_snapshot
+                    label_snapshot, label_bytes = original_labels[label_path]
+                    expected_labels[label_path] = label_snapshot
+                elif local_annotation or delete_empty:
+                    if label_path.exists():
+                        label_snapshot, label_bytes = snapshot_bytes(label_path, maximum=1024 * 1024)
+                    if local_annotation:
+                        expected_labels[label_path] = label_snapshot
+                if delete_empty:
+                    protected_label = bool(label_bytes.decode('utf-8').strip())
                 with Image.open(io.BytesIO(image_bytes)) as encoded_image:
                     decoded_bytes += encoded_image.width*encoded_image.height*3
                     if decoded_bytes > MAX_DECODED_BYTES: raise ValueError('Annotation decoded-image batch memory limit exceeded.')
                     decoded_image=encoded_image.convert('RGB')
                 group.append(dict(path=path,image=decoded_image,snapshot=image_snapshot,label_snapshot=label_snapshot,
                                   protected=protected_label,label_bytes=label_bytes,started=image_started,passes=[],
+                                  revision=image_revision(path) if local_annotation else None,
                                   timing={'load_ms':(time.monotonic()-image_started)*1000,'preprocess_ms':0.,'inference_ms':0.,'postprocess_ms':0.}))
             for pass_index in range(max(1,args.passes)):
                 getattr(args,'check_cancel',lambda:None)()
@@ -686,27 +723,36 @@ def _run_annotation(args: argparse.Namespace) -> int:
             protected+=int(protected_label);image_started=item['started'];timing=item['timing'];all_passes=item['passes']
             source_width,source_height=item['geometry'][-2:]
             tick = time.monotonic()
-            consensus: list[Annotation] = []
-            used = [set() for _ in all_passes]
-            for candidate in all_passes[0]:
-                matched = [candidate]
-                matched_indices = []
-                for pass_index, later in enumerate(all_passes[1:], 1):
-                    choices = [(iou(item.box, candidate.box), i, item) for i, item in enumerate(later)
-                               if i not in used[pass_index] and item.class_id == candidate.class_id and iou(item.box, candidate.box) >= args.consensus_iou]
-                    if not choices:
-                        break
-                    _, match_index, same = max(choices, key=lambda item: item[0])
-                    matched_indices.append((pass_index, match_index))
-                    matched.append(same)
-                if len(matched) == len(all_passes):
-                    for pass_index, match_index in matched_indices:
-                        used[pass_index].add(match_index)
-                    boxes = np.asarray([item.box for item in matched])
-                    consensus.append(Annotation(candidate.class_id, float(np.mean([item.score for item in matched])), tuple(np.median(boxes, axis=0)), polygon=candidate.polygon))
+            evidence = None
+            if local_annotation:
+                consensus, evidence = merge_views(
+                    all_passes, args.consensus_iou, source_size=(source_width, source_height)
+                )
+            else:
+                consensus: list[Annotation] = []
+                used = [set() for _ in all_passes]
+                for candidate in all_passes[0]:
+                    matched = [candidate]
+                    matched_indices = []
+                    for pass_index, later in enumerate(all_passes[1:], 1):
+                        choices = [(iou(item.box, candidate.box), i, item) for i, item in enumerate(later)
+                                   if i not in used[pass_index] and item.class_id == candidate.class_id and iou(item.box, candidate.box) >= args.consensus_iou]
+                        if not choices:
+                            break
+                        _, match_index, same = max(choices, key=lambda item: item[0])
+                        matched_indices.append((pass_index, match_index))
+                        matched.append(same)
+                    if len(matched) == len(all_passes):
+                        for pass_index, match_index in matched_indices:
+                            used[pass_index].add(match_index)
+                        boxes = np.asarray([item.box for item in matched])
+                        consensus.append(Annotation(candidate.class_id, float(np.mean([item.score for item in matched])), tuple(np.median(boxes, axis=0)), polygon=candidate.polygon))
             # Consensus may shift boxes into overlap; remapping can merge classes.
             # End-to-end models also receive this explicit final-label suppression.
+            candidates = len(consensus)
             consensus = finalize_annotations(consensus, mapping, args.nms_iou)
+            if evidence is not None and len(consensus) != candidates and 'uncertain' not in evidence['signals']:
+                evidence['signals'].append('uncertain')
             timing['consensus_ms'] = (time.monotonic()-tick)*1000
             rows = []
             for annotation in consensus:
@@ -723,27 +769,51 @@ def _run_annotation(args: argparse.Namespace) -> int:
                 preserved_total+=len(parse_labels(item['label_bytes']))
                 added_total+=added;suppressed_total+=len(rows)-added
                 rows=[merged] if merged else []
+            label_text = "".join(rows)
             annotated += int(bool(rows))
-            if rows:effects_eligible.add(path.name)
-            if delete_empty and not rows and not protected_label:
-                removals.append({'image': path, 'image_snapshot': image_snapshot,
-                                 'label': label_path, 'label_snapshot': label_snapshot})
-            elif not (delete_empty and protected_label and not rows):
-                staged_labels[label_path] = "".join(rows)
+            if local_annotation:
+                key = path.relative_to(root).as_posix()
+                # A missed detection cannot replace a nonempty existing label.
+                # Additive jobs with no additions keep the original provenance.
+                unchanged = (additive and not added and label_snapshot is not None)
+                missed_existing = not rows and bool(item['label_bytes'].strip())
+                if unchanged or missed_existing:
+                    if missed_existing:
+                        protected += 1
+                else:
+                    if additive and 'uncertain' not in evidence['signals']:
+                        evidence['signals'].append('uncertain')
+                    evidence_records[key] = dict(
+                        evidence, revision=item['revision'],
+                        **content_approval(image_snapshot['sha256'], label_text.encode('utf-8')),
+                    )
+                    staged_labels[label_path] = label_text
+                    if rows and not evidence['signals']:
+                        effects_eligible.add(path.name)
+            else:
+                if rows:
+                    effects_eligible.add(path.name)
+                if delete_empty and not rows and not protected_label:
+                    removals.append({'image': path, 'image_snapshot': image_snapshot,
+                                     'label': label_path, 'label_snapshot': label_snapshot})
+                elif not (delete_empty and protected_label and not rows):
+                    staged_labels[label_path] = label_text
             emit("progress", current=index, total=len(image_paths), file=path.name, annotations=len(consensus), segmentation=sum(bool(item.polygon) for item in consensus),
                  passes=max(1,args.passes), timing={key:round(value,1) for key,value in timing.items()},
                  elapsed_ms=round((time.monotonic()-image_started)*1000,1))
     names = extend_class_names(names, highest_class)
     # IDs already in the dataset never change meaning. Publish the append-only
     # map and invalidate review decisions before atomically replacing labels.
-    review_path = root / ".vaporlock-review.json"
-    review = json.loads(review_path.read_text(encoding="utf-8")) if review_path.is_file() else {}
-    decisions = review.get("decisions", {})
-    for path in image_paths:
-        decisions.pop(path.relative_to(root).as_posix(), None)
-    review["decisions"] = decisions
+    if not local_annotation:
+        review = json.loads(review_path.read_text(encoding="utf-8")) if review_path.is_file() else {}
+        decisions = review.get("decisions", {})
+        for path in image_paths:
+            decisions.pop(path.relative_to(root).as_posix(), None)
+        review["decisions"] = decisions
     updates = {root / "classes.txt": "\n".join(names) + ("\n" if names else ""),
                review_path: json.dumps(review, indent=2), **staged_labels}
+    if local_annotation and len(updates[review_path].encode('utf-8')) > MAX_MANIFEST_BYTES:
+        raise ValueError('Annotation evidence exceeds the review metadata limit.')
     labels.mkdir(parents=True, exist_ok=True)
     from contextlib import ExitStack
     from dataset_transaction import HeldFile
@@ -777,9 +847,13 @@ def _run_annotation(args: argparse.Namespace) -> int:
             expected_context={path.name:{'image':source_snapshots[path],
                 'labelSHA256':digest(staged_labels[labels/(path.stem+'.txt')].encode('utf-8'))}
                 for path in image_paths if path.name in effects_eligible}
-            generate_variations(root, variation_options(args), seed=getattr(args,'variation_seed',None),
-                eligible_images=effects_eligible,expected_context=expected_context,
-                expected_classes_sha256=digest(updates[root/'classes.txt'].encode('utf-8')),emit=emit)
+            options = variation_options(args)
+            copy_evidence = ({name: evidence_records[f'images/{name}'] for name in effects_eligible}
+                             if local_annotation and options.extra_copies else None)
+            generate_variations(root, options, seed=getattr(args, 'variation_seed', None),
+                eligible_images=effects_eligible, expected_context=expected_context,
+                expected_classes_sha256=digest(updates[root / 'classes.txt'].encode('utf-8')),
+                provisional_evidence=copy_evidence, emit=emit)
         except AnnotationCommitUncertain:
             emit('effects_error', labels_committed=True, outcome_uncertain=True,
                  code='RECOVERY_REQUIRED')
@@ -792,64 +866,136 @@ def _run_annotation(args: argparse.Namespace) -> int:
 
 
 def run_package(args: argparse.Namespace) -> int:
-    root = Path(args.dataset).resolve()
-    images, labels = root / "images", root / "labels"
+    from hashlib import file_digest
+    from tempfile import TemporaryDirectory
+    from annotation_labels import MAX_BYTES, parse_labels
+    from annotation_output import plain, read_bytes
+    from dataset_paths import display_path
+    from annotation_review import (MANIFEST_NAME, MAX_MANIFEST_BYTES, parse_manifest,
+                                   approval_label_matches, stable_positive, valid_digest)
+
+    root = plain(args.dataset)
+    images, labels = plain(root / "images"), plain(root / "labels")
     names = dataset_class_names(root)
-    labels.mkdir(parents=True, exist_ok=True)
-    review_path = root / ".vaporlock-review.json"
-    try:
-        review = json.loads(review_path.read_text(encoding="utf-8")) if review_path.is_file() else {}
-        excluded = {str(key) for key, value in review.get("decisions", {}).items() if value == "rejected"} if isinstance(review, dict) else set()
-    except (OSError, json.JSONDecodeError):
-        excluded = set()
-    pairs = []
-    for path in sorted(images.iterdir()):
-        if path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        key = path.relative_to(root).as_posix()
-        if key in excluded:
-            continue
-        pairs.append((path, labels / f"{path.stem}.txt"))
-    if not pairs:
+    review_path = root / MANIFEST_NAME
+    review = parse_manifest(read_bytes(review_path, MAX_MANIFEST_BYTES)) if review_path.exists() else {}
+    decisions, approvals = review.get("decisions", {}), review.get("approvals", {})
+    evidence = review.get("annotation_evidence", {})
+    paths = [path for path in sorted(images.iterdir()) if path.suffix.lower() in IMAGE_EXTENSIONS]
+    if not paths:
         raise ValueError("The dataset images folder contains no supported images.")
-    unique_image_stems([image for image, _ in pairs])
-    names = extend_class_names(names, highest_label_class(labels))
-    unlabeled = [path.name for _, path in pairs if not path.is_file()]
-    random.Random(args.seed).shuffle(pairs)
-    validation_count = min(max(1, round(len(pairs) * args.val_split)), max(1, len(pairs) - 1)) if len(pairs) > 1 else 0
+    unique_image_stems(paths)
+    output = plain(args.output or root)
+    output.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = f"vaporlock_dataset_{stamp}_{uuid.uuid4().hex[:8]}"
-    output = Path(args.output or root).resolve()
-    output.mkdir(parents=True, exist_ok=True)
     folder = output / name
-    folder.mkdir(exist_ok=False)
-    for split in ("train", "val"):
-        (folder / "images" / split).mkdir(parents=True, exist_ok=True)
-        (folder / "labels" / split).mkdir(parents=True, exist_ok=True)
-    for index, (image, label) in enumerate(pairs):
-        split = "val" if index < validation_count else "train"
-        shutil.copy2(image, folder / "images" / split / image.name)
-        destination_label = folder / "labels" / split / label.name
-        if label.is_file():
-            shutil.copy2(label, destination_label)
-        else:
-            # An unannotated capture is a valid YOLO background sample.
-            destination_label.touch()
-        emit("progress", current=index + 1, total=len(pairs), file=image.name)
-    # Omitting `path` makes Ultralytics resolve each split beside data.yaml.
-    # `path: .` is resolved against the process working directory by current
-    # Ultralytics releases, which breaks otherwise portable dataset archives.
-    yaml = "train: images/train\nval: images/val\n\nnames:\n" + "\n".join(f"  {index}: {json.dumps(label or f'class-{index}', ensure_ascii=False)}" for index, label in enumerate(names)) + "\n"
-    (folder / "data.yaml").write_text(yaml, encoding="utf-8", newline="\n")
-    (folder / "classes.txt").write_text("\n".join(names) + ("\n" if names else ""), encoding="utf-8")
     archive = output / f"{name}.zip"
-    with zipfile.ZipFile(archive.with_suffix(".zip.partial"), "x", zipfile.ZIP_DEFLATED, compresslevel=1) as target:
-        for path in folder.rglob("*"):
-            if path.is_file():
-                target.write(path, path.relative_to(folder))
-    archive.with_suffix(".zip.partial").replace(archive)
-    emit("packaged", archive=str(archive), images=len(pairs), train=len(pairs) - validation_count, validation=validation_count, background=len(unlabeled), excluded=len(excluded),
-         warning="Add at least one more image before training: the validation split is empty." if not validation_count else "")
+    highest, backgrounds, imported, provisional, reviewed = -1, 0, 0, 0, 0
+    skipped, rejected, invalid = 0, 0, 0
+
+    with TemporaryDirectory(prefix='.vaporlock-export-', dir=output) as work:
+        workspace = Path(work)
+        pending = workspace / 'pending'
+        pending.mkdir()
+        pairs = []
+        for image in paths:
+            key = image.relative_to(root).as_posix()
+            status = decisions.get(key)
+            if status == "rejected":
+                rejected += 1
+                continue
+            label = labels / f"{image.stem}.txt"
+            if not label.is_file():
+                skipped += 1
+                continue
+            try:
+                data = read_bytes(label, MAX_BYTES)
+                rows = parse_labels(data)
+            except ValueError:
+                invalid += 1
+                continue
+            expected_image = None
+            if status == "accepted" or key in approvals:
+                approval = approvals.get(key)
+                if (status != "accepted" or not approval_label_matches(approval, data)
+                        or not valid_digest(approval.get('imageSHA256'))):
+                    skipped += 1
+                    continue
+                expected_image = approval['imageSHA256']
+                kind = "reviewed"
+            elif key in evidence:
+                record = evidence[key]
+                if not getattr(args, 'include_provisional', False) or not stable_positive(record, data, len(rows)):
+                    skipped += 1
+                    continue
+                expected_image = record['imageSHA256']
+                kind = "provisional"
+            elif rows:
+                kind = "imported"
+            else:
+                skipped += 1
+                continue
+
+            staged_image = pending / image.name
+            shutil.copy2(plain(image), staged_image)
+            if expected_image is not None:
+                with staged_image.open('rb') as stream:
+                    copied_digest = file_digest(stream, 'sha256').hexdigest()
+                if copied_digest != expected_image:
+                    staged_image.unlink()
+                    skipped += 1
+                    continue
+            staged_label = pending / label.name
+            staged_label.write_bytes(data)
+            pairs.append((staged_image, staged_label))
+            for row in rows:
+                highest = max(highest, row['class_id'])
+            backgrounds += int(not rows)
+            imported += int(kind == "imported")
+            provisional += int(kind == "provisional")
+            reviewed += int(kind == "reviewed")
+
+        if not pairs:
+            raise ValueError("No eligible labels. Import positive labels, review images, or include stable automatic positives.")
+        names = extend_class_names(names, highest)
+        random.Random(args.seed).shuffle(pairs)
+        validation_count = min(max(1, round(len(pairs) * args.val_split)), len(pairs) - 1) if len(pairs) > 1 else 0
+        staged_folder = workspace / name
+        for split in ("train", "val"):
+            (staged_folder / "images" / split).mkdir(parents=True)
+            (staged_folder / "labels" / split).mkdir(parents=True)
+        for index, (image, label) in enumerate(pairs):
+            split = "val" if index < validation_count else "train"
+            image.rename(staged_folder / "images" / split / image.name)
+            label.rename(staged_folder / "labels" / split / label.name)
+            emit("progress", current=index + 1, total=len(pairs), file=image.name)
+        # A relative dataset travels with its archive.
+        yaml = "train: images/train\nval: images/val\n\nnames:\n" + "\n".join(
+            f"  {index}: {json.dumps(label or f'class-{index}', ensure_ascii=False)}"
+            for index, label in enumerate(names)) + "\n"
+        (staged_folder / "data.yaml").write_text(yaml, encoding="utf-8", newline="\n")
+        (staged_folder / "classes.txt").write_text("\n".join(names) + ("\n" if names else ""), encoding="utf-8")
+        staged_archive = workspace / archive.name
+        with zipfile.ZipFile(staged_archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as target:
+            for path in sorted(staged_folder.rglob("*")):
+                if path.is_file():
+                    target.write(path, path.relative_to(staged_folder))
+        staged_folder.rename(folder)
+        try:
+            staged_archive.rename(archive)
+        except OSError:
+            folder.rename(staged_folder)
+            raise
+
+    warning = ' '.join(filter(None, (
+        f'{skipped} image(s) excluded for missing labels, stale approval, or automatic suggestions requiring review.' if skipped else '',
+        f'{invalid} image(s) excluded for invalid labels.' if invalid else '',
+        'Add at least one more image before training. The validation split is empty.' if not validation_count else '',
+    )))
+    emit("packaged", archive=display_path(archive), images=len(pairs), train=len(pairs) - validation_count,
+         validation=validation_count, background=backgrounds, excluded=skipped + rejected + invalid,
+         reviewed=reviewed, imported=imported, provisional=provisional, warning=warning)
     return 0
 
 
@@ -917,6 +1063,7 @@ def command_parser():
     package.add_argument('--output')
     package.add_argument('--val-split', type=float, default=.15)
     package.add_argument('--seed', type=int, default=42)
+    package.add_argument('--include-provisional', action='store_true')
     return parser
 
 

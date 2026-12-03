@@ -14,16 +14,16 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace vaporlock::tensorrt_rtx {
 
-struct Output {
-    std::string name;
-    std::vector<int64_t> shape;
-    std::vector<float> values;
+struct OutputView {
+    std::span<const int64_t> shape;
+    std::span<float> values;
 };
 
 class Runtime final {
@@ -34,7 +34,7 @@ public:
     ~Runtime() { clear(); }
 
     bool load(const std::filesystem::path& model, std::string inputName, const std::vector<std::string>& outputNames,
-              const std::array<int64_t, 4>& inputShape, std::wstring& error, int deviceIndex = 0) {
+              const std::array<int64_t, 4>& inputShape, std::wstring& error, int deviceIndex = 0, bool requestNativeGraph = false) {
         clear();
         if(deviceIndex < 0 || deviceIndex >= 64 || !cudaOk(cudaSetDevice(deviceIndex), error)) return false;
         if (inputName.empty() || outputNames.empty()) {
@@ -76,29 +76,46 @@ public:
         m_cachePath = cachePathFor(model, m_cacheIdentity);
         if (loadCachedEngine()) {
             std::vector<char>().swap(m_modelBytes);
-            return prepareExecution(error);
+            return prepareExecution(error, requestNativeGraph);
         }
         if (!buildEngine(model, error)) return false;
         std::vector<char>().swap(m_modelBytes);
-        if (!prepareExecution(error)) return false;
+        if (!prepareExecution(error, requestNativeGraph)) return false;
         return true;
     }
 
     bool ready() const { return m_context != nullptr; }
+    // This query describes external stream capture and can be false during native replay.
+    bool graphCapturable() const { return m_context && m_stream && m_context->isStreamCapturable(m_stream); }
+    // The SDK chooses the inference path per execution and exposes no replay-use counter.
+    const char* nativeReplayStatus() const noexcept {
+        if (!ready() || !m_nativeReplayRequested) return "off";
+        if (!m_nativeReplayConfigured) return "fallback";
+        return m_nativeReplayWarmupFrames < 2 ? "warming" : "enabled";
+    }
     const std::wstring& deviceName() const noexcept { return m_deviceName; }
+    cudaStream_t stream() const noexcept { return m_stream; }
+    // Model dimensions and backing addresses remain fixed until clear/load.
+    OutputView outputBuffer(std::size_t index) {
+        auto& output = m_outputs.at(index);
+        return {output.shape, output.hostValues};
+    }
 
-    bool run(const std::vector<float>& input, std::vector<Output>& outputs, std::wstring& error,
+    bool run(const std::vector<float>& input, std::wstring& error,
              float* deviceInput = nullptr, std::size_t deviceCapacity = 0) {
-        outputs.clear();
         if(!cudaOk(cudaSetDevice(m_device),error)) return false;
+        // Texture conversion may already be queued on this stream. Drain it and
+        // any queued inference/copies before the caller retires a failed frame.
+        struct Drain {
+            cudaStream_t stream;
+            bool completed = false;
+            ~Drain() { if (stream && !completed) cudaStreamSynchronize(stream); }
+        } drain{m_stream};
         const std::size_t expectedInputValues = elementCount(m_inputShape);
         if (!ready() || !expectedInputValues || (deviceInput ? deviceCapacity < expectedInputValues : input.size() != expectedInputValues)) {
             error = L"TensorRT RTX received an invalid image tensor.";
             return false;
         }
-        // Preprocessing completes its stream before lending this device tensor.
-        // Drain queued copies on every error before caller-owned output storage dies.
-        struct Drain { cudaStream_t stream; ~Drain() { cudaStreamSynchronize(stream); } } drain{m_stream};
         if (deviceInput) {
             cudaPointerAttributes attributes{};
             if (!cudaOk(cudaPointerGetAttributes(&attributes, deviceInput), error)
@@ -121,19 +138,14 @@ public:
             error = L"TensorRT RTX could not execute this model.";
             return false;
         }
-        outputs.reserve(m_outputs.size());
-        for (const auto& output : m_outputs) {
-            Output result;
-            result.name = output.name;
-            result.shape = output.shape;
-            result.values.resize(output.values);
-            if (!cudaOk(cudaMemcpyAsync(result.values.data(), output.deviceBuffer, result.values.size() * sizeof(float), cudaMemcpyDeviceToHost, m_stream), error)) {
-                cudaStreamSynchronize(m_stream);
+        for (auto& output : m_outputs) {
+            if (!cudaOk(cudaMemcpyAsync(output.hostValues.data(), output.deviceBuffer, output.hostValues.size() * sizeof(float),
+                                        cudaMemcpyDeviceToHost, m_stream), error))
                 return false;
-            }
-            outputs.push_back(std::move(result));
         }
         if (!cudaOk(cudaStreamSynchronize(m_stream), error)) return false;
+        drain.completed = true;
+        if (m_nativeReplayConfigured && m_nativeReplayWarmupFrames < 2) ++m_nativeReplayWarmupFrames;
         return true;
     }
 
@@ -161,7 +173,7 @@ private:
     struct DeviceOutput {
         std::string name;
         std::vector<int64_t> shape;
-        std::size_t values = 0;
+        std::vector<float> hostValues;
         void* deviceBuffer = nullptr;
     };
 
@@ -284,7 +296,7 @@ private:
         return true;
     }
 
-    bool prepareExecution(std::wstring& error) {
+    bool prepareExecution(std::wstring& error, bool requestNativeGraph) {
         if (!m_engine) return false;
         if (m_engine->getTensorIOMode(m_inputName.c_str()) != nvinfer1::TensorIOMode::kINPUT
             || m_engine->getTensorDataType(m_inputName.c_str()) != nvinfer1::DataType::kFLOAT
@@ -292,10 +304,22 @@ private:
             error = L"TensorRT RTX requires a float device image input.";
             return false;
         }
-        m_context.reset(m_engine->createExecutionContext());
-        if (!m_context || !m_context->setInputShape(m_inputName.c_str(), dimensions(m_inputShape))) {
-            error = L"TensorRT RTX could not set this model's image dimensions.";
-            return false;
+        m_nativeReplayRequested = requestNativeGraph;
+        const auto inputDimensions = dimensions(m_inputShape);
+        if (requestNativeGraph) {
+            std::unique_ptr<nvinfer1::IRuntimeConfig> config(m_engine->createRuntimeConfig());
+            if (config && config->setCudaGraphStrategy(nvinfer1::CudaGraphStrategy::kWHOLE_GRAPH_CAPTURE)) {
+                m_context.reset(m_engine->createExecutionContext(config.get()));
+                m_nativeReplayConfigured = m_context && m_context->setInputShape(m_inputName.c_str(), inputDimensions);
+            }
+        }
+        if (!m_nativeReplayConfigured) {
+            m_context.reset();
+            m_context.reset(m_engine->createExecutionContext());
+            if (!m_context || !m_context->setInputShape(m_inputName.c_str(), inputDimensions)) {
+                error = L"TensorRT RTX could not set this model's image dimensions.";
+                return false;
+            }
         }
         if (!cudaOk(cudaStreamCreateWithFlags(&m_stream, cudaStreamNonBlocking), error)) return false;
         const std::size_t inputValues = elementCount(m_inputShape);
@@ -316,17 +340,17 @@ private:
                 error = detail.str();
                 return false;
             }
-            DeviceOutput output;
-            output.name = expected;
-            output.shape = shape;
-            output.values = elementCount(shape);
-            if (output.values > tensorrt_cache::maximumElements - totalOutputValues) {
+            const auto values = elementCount(shape);
+            if (values > tensorrt_cache::maximumElements - totalOutputValues) {
                 error = L"TensorRT RTX outputs exceed the supported allocation bound.";
                 return false;
             }
-            totalOutputValues += output.values;
-            if (!output.values || !cudaOk(cudaMalloc(&output.deviceBuffer, output.values * sizeof(float)), error)) return false;
-            m_outputs.push_back(std::move(output));
+            totalOutputValues += values;
+            auto& output = m_outputs.emplace_back();
+            output.name = expected;
+            output.shape = shape;
+            output.hostValues.resize(values);
+            if (!cudaOk(cudaMalloc(&output.deviceBuffer, values * sizeof(float)), error)) return false;
         }
         return true;
     }
@@ -349,6 +373,9 @@ private:
         m_cachePath.clear();
         m_modelBytes.clear(); m_cacheIdentity.clear(); m_deviceName.clear();
         m_cacheEligible = false;
+        m_nativeReplayRequested = false;
+        m_nativeReplayConfigured = false;
+        m_nativeReplayWarmupFrames = 0;
     }
 
     Logger m_logger;
@@ -364,6 +391,9 @@ private:
     std::wstring m_deviceName;
     int m_device = 0, m_driver = 0;
     bool m_cacheEligible = false;
+    bool m_nativeReplayRequested = false;
+    bool m_nativeReplayConfigured = false;
+    int m_nativeReplayWarmupFrames = 0;
     cudaStream_t m_stream = nullptr;
     void* m_inputBuffer = nullptr;
     std::vector<DeviceOutput> m_outputs;

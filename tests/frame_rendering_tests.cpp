@@ -46,6 +46,91 @@ static void verifyVideoCrop() {
             "Full-frame video applied the saved desktop crop");
 }
 
+static void verifyCaptureTextureSnapshots() {
+    using Microsoft::WRL::ComPtr;
+    using vaporlock::collection::CropRect;
+    using vaporlock::collection::SamplePixels;
+    using vaporlock::capture::TextureFrame;
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                device.GetAddressOf(), nullptr, context.GetAddressOf())),
+            "Could not open the software D3D11 device for the snapshot test");
+
+    constexpr CropRect full{0, 0, 13, 9}, modelArea{7, 3, 3, 2}, sampleArea{4, 1, 8, 6};
+    const auto pattern = [](CropRect area, int generation, bool opaque) {
+        std::vector<unsigned char> pixels;
+        for (int y = area.top; y < area.top + area.height; ++y) {
+            for (int x = area.left; x < area.left + area.width; ++x) {
+                pixels.push_back(static_cast<unsigned char>(generation + y * 13 + x));
+                pixels.push_back(static_cast<unsigned char>(32 + generation + x * 3));
+                pixels.push_back(static_cast<unsigned char>(64 + generation + y * 5));
+                pixels.push_back(static_cast<unsigned char>(opaque ? 255 : generation + x + y));
+            }
+        }
+        return pixels;
+    };
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = full.width;
+    desc.Height = full.height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto first = pattern(full, 1, false);
+    const auto second = pattern(full, 80, false);
+    const UINT pitch = full.width * 4;
+    const D3D11_SUBRESOURCE_DATA initial{first.data(), pitch, 0};
+    ComPtr<ID3D11Texture2D> source;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, &initial, source.GetAddressOf())),
+            "Could not create the numbered source texture");
+
+    vaporlock::capture::CaptureTexturePools pools;
+    SamplePixels sample;
+    const auto take = [&](CropRect area, bool opaque) {
+        return pools.snapshot(device.Get(), context.Get(), source.Get(), modelArea, area, true, sample, opaque);
+    };
+    const auto model = take(sampleArea, true);
+    const auto larger = sample.texture;
+    require(model && larger && model != larger && sample.requested && sample.area == sampleArea
+                && sample.bgra.empty() && model->width == modelArea.width && model->height == modelArea.height
+                && larger->width == sampleArea.width && larger->height == sampleArea.height,
+            "Distinct model and training crops did not get independent native-sized textures");
+
+    // Windows can reuse its capture surface immediately after snapshot() returns.
+    context->UpdateSubresource(source.Get(), 0, nullptr, second.data(), pitch, 0);
+    std::vector<unsigned char> pixels;
+    require(model->readback(pixels) && pixels == pattern(modelArea, 1, true),
+            "Window model snapshot lost its original crop, channels or opaque alpha");
+    require(larger->readback(pixels) && pixels == pattern(sampleArea, 1, true),
+            "Window training snapshot lost its original crop, channels or opaque alpha");
+
+    sample.bgra = {42};
+    const auto matching = take(modelArea, false);
+    require(matching && sample.requested && sample.area == modelArea && !sample.texture && sample.bgra.empty(),
+            "Matching sample retained a stale separate texture or pixel buffer");
+    require(matching->readback(pixels) && pixels == pattern(modelArea, 80, false),
+            "Shared model crop failed to preserve the second desktop observation and its source alpha");
+
+    // Hold all three training textures while the model pool still has a free slot.
+    std::array<std::shared_ptr<TextureFrame>, 2> held;
+    for (auto& lease : held) {
+        require(take(sampleArea, false) && sample.texture, "Training snapshot lease was unavailable too early");
+        lease = sample.texture;
+    }
+    sample.bgra = {19, 23};
+    const auto previous = sample;
+    require(!take(sampleArea, false) && sample.area == previous.area && sample.requested == previous.requested
+                && sample.texture == previous.texture && sample.bgra == previous.bgra,
+            "A failed training snapshot replaced part of the previously published sample");
+    held.front().reset();
+    require(take(sampleArea, false) && sample.texture && sample.texture->readback(pixels)
+                && pixels == pattern(sampleArea, 80, false),
+            "A released training lease did not make a correct new snapshot available");
+    require(larger->readback(pixels) && pixels == pattern(sampleArea, 1, true),
+            "Reusing a training slot overwrote a still-owned observation");
+}
+
 static void verifyNativeFrameSize() {
     const auto rejects = [](const AppConfig& config, std::pair<int, int> frame,
                             std::pair<int, int> model, std::string_view diagnostic) {
@@ -76,6 +161,74 @@ static void verifyNativeFrameSize() {
             "Desktop capture accepted clipped dimensions");
     require(rejects(desktop, {640, 640}, {0, 0}, "ONNX models"),
             "Strict input accepted a model without usable input dimensions");
+}
+
+static void verifyNativeSampleCapture() {
+    using namespace vaporlock::video;
+    using namespace vaporlock::collection;
+    constexpr int width = 7, height = 5, pitch = 32;
+    std::array<unsigned char, height * pitch> source{};
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            source[(height - 1 - y) * pitch + x * 4] = static_cast<unsigned char>(1 + x + 20 * y);
+    const int scanline = (height - 1) * pitch;
+    Frame frame;
+    Crop crop{12, -4, 3, 2, false, {{5, 4}}};
+    const auto read = [&] { return copyBgra(source.data(), source.size(), scanline, -pitch, width, height, crop, frame); };
+    require(read() && frame.width == 3 && frame.height == 2 && frame.left == 4 && frame.top == 0,
+            "Independent sample changed detection geometry");
+    const CropRect sample{2, 0, 5, 4};
+    require(frame.sample.requested && frame.sample.area == sample && frame.sample.bgra.size() == 5U * 4 * 4,
+            "Independent sample did not shift inward or preserve size at the source edge");
+    const auto detection = frame.bgra;
+    const auto samplePixels = frame.sample.bgra;
+    require(frame.bgra.front() == 5 && frame.sample.bgra.front() == 3
+                && frame.sample.bgra[(3 * 5 + 4) * 4] == 67,
+            "Independent sample did not preserve native pixels outside the detection crop");
+
+    Frame staged;
+    // Window and desktop readback may transfer just the enclosing source
+    // region while retaining the exact origins of both output crops.
+    const auto readback = enclosingCrop({4, 0, 3, 2}, sample);
+    copyCroppedBgra(source.data() + scanline + readback.left * 4, -pitch, readback,
+                    {4, 0, 3, 2}, sample, true, staged);
+    require(staged.bgra == detection && staged.sample.bgra == samplePixels,
+            "Cropped staging changed the paired source coordinates");
+
+    vaporlock::privacy::Redactor redactor;
+    redactor.apply(frame.sample.bgra, 5, 4, {{5000, 5000, 10000, 10000}}, {3, 2, 2, 0});
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 5; ++x) {
+            const auto offset = (y * 5 + x) * 4;
+            const auto expected = y == 1 && x >= 3 ? 0 : samplePixels[offset];
+            require(frame.sample.bgra[offset] == expected && frame.sample.bgra[offset + 3] == 255,
+                    "Independent sample did not translate privacy to the same source pixels");
+        }
+    redactor.apply(frame.sample.bgra, 5, 4, {{0, 0, 10000, 10000}}, {3, 2, -2, -1});
+    require(frame.sample.bgra[0] == 0 && frame.sample.bgra[4] == samplePixels[4],
+            "Privacy spanning a sample edge was not clipped");
+
+    crop.sampleRequest.size = {0, 4};
+    require(read() && frame.bgra == detection && frame.sample.area == CropRect{4, 0, 3, 4},
+            "Zero did not preserve the detected width independently");
+    crop.sampleRequest.size = {3, 2};
+    require(read() && frame.sample.requested && frame.sample.bgra.empty() && frame.sample.area == CropRect{4, 0, 3, 2},
+            "Matching detection and sample sizes copied the same pixels twice");
+    crop.sampleRequest.size = {8, 4};
+    require(read() && frame.sample.requested && frame.sample.area.empty() && frame.sample.bgra.empty() && frame.bgra == detection,
+            "Unavailable size fabricated sample pixels or interrupted detection");
+    crop.sampleRequest = {};
+    require(read() && !frame.sample.requested && frame.sample.bgra.empty() && frame.bgra == detection,
+            "Disabled sample capture kept earlier pixels");
+    frame.observed = Clock::now();
+    crop.sampleRequest = {{5, 4}, frame.observed + std::chrono::seconds(1)};
+    require(read() && !frame.sample.requested && frame.sample.bgra.empty() && frame.bgra == detection,
+            "A frame during collection cooldown paid for another crop");
+    frame.observed = crop.sampleRequest.notBefore;
+    require(read() && frame.sample.requested && frame.sample.bgra == samplePixels,
+            "The first due frame did not provide training pixels");
+    require(sampleCrop(8192, 8192, {0, 4095, 8192, 2}, {2, 8192}).empty(),
+            "Crossed aspect ratios exceeded the shared readback pixel budget");
 }
 
 static void verifyDatasetQualificationGate() {
@@ -210,6 +363,83 @@ static void verifyCaptureLookahead() {
     worker.stop();
     CaptureLookaheadSource::fixture = nullptr;
     std::cout << "640x640 capture lookahead, source transition and config cancellation passed\n";
+}
+
+struct NumberedWindowSource {
+    using Result = vaporlock::video::Input::Result;
+    ScopedWinHandle event;
+    std::atomic<int> available{0};
+    std::atomic<int> appliedWidth{0};
+    std::atomic<bool> closed{false};
+    int consumed = 0;
+    NumberedWindowSource() { event.value = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+    std::pair<int, int> sourceSize() const { return {2, 1}; }
+    HANDLE frameReadyEvent() const { return event.value; }
+    bool isClosed() const { return closed.load(); }
+    std::uint64_t discardedFrames() const { return 0; }
+    std::optional<double> minimumUpdateIntervalMs() const { return 0.; }
+    vaporlock::video::WindowCaptureTiming lastTiming() const { return {}; }
+    void publish(int count) { available = count; SetEvent(event.value); }
+    Result poll(vaporlock::video::Crop crop, int, vaporlock::video::Frame& frame,
+                std::shared_ptr<vaporlock::capture::TextureFrame>*) {
+        appliedWidth = crop.width;
+        if (closed) return Result::Finished;
+        if (consumed == available) return Result::Pending;
+        const BYTE id = static_cast<BYTE>(++consumed);
+        const BYTE pixels[] = {id, 0, 0, 255, id, 0, 0, 255};
+        frame.observed = AimClock::now();
+        return vaporlock::video::copyBgra(pixels, sizeof(pixels), 0, 8, 2, 1, crop, frame)
+            ? Result::Ready : Result::Failed;
+    }
+};
+
+static void verifyWindowCaptureWorker() {
+    using namespace std::chrono_literals;
+    using Worker = vaporlock::video::WindowCaptureWorkerFor<NumberedWindowSource>;
+    NumberedWindowSource source;
+    Worker worker(source);
+    Worker::Request request{{0, 0, 2, 1, false}, 0, 1, {}};
+    Worker::Packet packet;
+    source.publish(1);
+    require(worker.take(request, packet, 2s) == Worker::Result::Ready && packet.frame.bgra.front() == 1,
+            "Window capture did not deliver the first native sample");
+    const auto first = packet.identity;
+    const auto waitForAcquisitions = [&](std::uint64_t count) {
+        const auto deadline = AimClock::now() + 2s;
+        while (worker.progress().acquired < count && AimClock::now() < deadline) Sleep(1);
+        require(worker.progress().acquired == count, "Window producer stalled behind the consumer");
+    };
+    source.publish(5);
+    waitForAcquisitions(5);
+    require(packet.frame.bgra.front() == 1 && worker.withCurrentSource(first, [] {}),
+            "New images changed an in-flight observation from the same source");
+    require(worker.take(request, packet, 0ms) == Worker::Result::Ready && packet.identity.frameId == 5
+                && packet.frame.bgra.front() == 5 && worker.progress().replaced == 3,
+            "A slow consumer received backlog or lost the overwritten-frame count");
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending,
+            "An unchanged window produced a duplicate");
+    source.publish(6);
+    waitForAcquisitions(6);
+    request.crop.width = 1;
+    request.crop.sampleRequest.size = {2, 1};
+    ++request.revision;
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending && !worker.withCurrentSource(first, [] {}),
+            "A pending observation survived a crop or configuration revision");
+    const auto deadline = AimClock::now() + 2s;
+    while (source.appliedWidth != 1 && AimClock::now() < deadline) Sleep(1);
+    require(source.appliedWidth == 1, "Window producer did not apply the new crop");
+    source.publish(7);
+    require(worker.take(request, packet, 2s) == Worker::Result::Ready && packet.frame.width == 1
+                && packet.identity.configRevision == 2 && packet.frame.sample.bgra.size() == 8
+                && packet.frame.sample.bgra.front() == 7 && packet.frame.bgra.front() == 7,
+            "The reconfigured consumer lost matching native training and model pixels");
+    request.fps = 1;
+    ++request.revision;
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending, "Capped source duplicated a frame");
+    source.closed = true;
+    SetEvent(source.event.value);
+    require(worker.take(request, packet, 500ms) == Worker::Result::Finished
+                && !worker.withCurrentSource(packet.identity, [] {}), "Closing the window left a stale observation");
 }
 
 static void verifyPreviewQueue(bool cancel) {
@@ -495,9 +725,12 @@ int main(int argc, char** argv) {
     }
     verifyLines();
     verifyVideoCrop();
+    verifyCaptureTextureSnapshots();
     verifyNativeFrameSize();
+    verifyNativeSampleCapture();
     verifyDatasetQualificationGate();
     verifyCaptureLookahead();
+    verifyWindowCaptureWorker();
     verifyPreviewQueue(false);
     verifyPreviewQueue(true);
     verifyThreadedEncoding(false);

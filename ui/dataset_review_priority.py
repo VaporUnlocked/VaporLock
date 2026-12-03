@@ -31,25 +31,39 @@ def image_revision(path):
     return [stat.st_size, stat.st_mtime_ns]
 
 
-def load_priorities(root):
+def load_priorities(root, *, annotation_evidence=None):
+    records = {}
     try:
         report = read_json(root / FILENAME)
-        records = report.get("images")
-        return records if report.get("version") == 1 and type(records) is dict else {}
+        if report.get("version") == 1 and isinstance(report.get("images"), dict):
+            records = report["images"]
     except (OSError, ValueError):
-        return {}
+        pass
+    if not annotation_evidence:
+        return records
+    result = dict(records)
+    for key, evidence in annotation_evidence.items():
+        if not isinstance(evidence, dict) or not evidence.get("signals"):
+            continue
+        result[key] = [records.get(key), evidence]
+    return result
 
 
 def signals_for(records, key, path):
     record = records.get(key)
-    if type(record) is not dict or type(record.get("signals")) is not list:
+    if not record:
         return ()
     try:
-        if record.get("revision") != image_revision(path):
-            return ()
+        revision = image_revision(path)
     except OSError:
         return ()
-    return tuple(signal for signal in SIGNALS if signal in record["signals"])
+    sources = record if isinstance(record, list) else [record]
+    signals = set()
+    for source in sources:
+        if (isinstance(source, dict) and source.get("revision") == revision
+                and isinstance(source.get("signals"), list)):
+            signals.update(signal for signal in SIGNALS if signal in source["signals"])
+    return tuple(signal for signal in SIGNALS if signal in signals)
 
 
 def review_order(decision, signals):

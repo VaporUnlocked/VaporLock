@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include "app/CaptureQualification.h"
 #include "app/CaptureJpeg.h"
@@ -111,21 +112,34 @@ public:
         m_source = identity; // a later frame never substitutes an already-owned sample
         return true;
     }
+    Clock::time_point nextSampleAt(std::uint64_t revision, int intervalMs) const {
+        std::unique_lock lock(m_mutex,std::try_to_lock);
+        if (!lock.owns_lock() || revision != m_revision) return {};
+        if (m_limitBlocked) return Clock::time_point::max();
+        if (m_lastAdmission == Clock::time_point{}) return {};
+        return m_lastAdmission + std::chrono::milliseconds(intervalMs);
+    }
     Admission admit(int width, int height, const std::vector<unsigned char>& clean,
                     CaptureFrameIdentity identity, const CaptureQualification& qualification,
-                    bool fresh, Clock::time_point observedAt, std::int64_t capturedAtMs) {
-        std::size_t bytes = 0;
-        if (!captureBgraBytes(width,height,clean.size(),bytes)) {
-            std::unique_lock rejected(m_mutex,std::try_to_lock);
-            if (rejected.owns_lock()) { ++m_status.dropped; m_status.error = "frame-limit"; }
-            return Admission::OverLimit;
-        }
+                    bool fresh, Clock::time_point observedAt, std::int64_t capturedAtMs,
+                    bool customSize = false,
+                    const std::shared_ptr<vaporlock::capture::TextureFrame>& texture = {}) {
         std::unique_lock lock(m_mutex,std::try_to_lock);
         if (!lock.owns_lock()) return Admission::Busy;
         if (!m_allowed || m_stopping.load()) return Admission::Disabled;
         if (m_limitBlocked || !budgetAllowsLocked(0)) return Admission::OverLimit;
         if (!fresh || identity != m_source || identity.configRevision != m_revision
             || m_appliedEpoch != m_epoch.load() || observedAt > Clock::now()) return Admission::Stale;
+        std::size_t bytes = 0;
+        const bool gpuPixels = clean.empty() && texture && texture->width == static_cast<UINT>(width)
+            && texture->height == static_cast<UINT>(height);
+        const auto available = gpuPixels ? static_cast<std::size_t>(texture->width) * texture->height * 4U : clean.size();
+        if (!captureBgraBytes(width,height,available,bytes)) {
+            ++m_status.dropped;
+            m_status.error = customSize ? "sample-size-unavailable" : "frame-limit";
+            return Admission::OverLimit;
+        }
+        if (m_status.error == std::string_view("sample-size-unavailable")) m_status.error = "none";
         if (m_gate && (!qualification.observed || qualification.identity != identity)) {
             m_status.qualificationUnavailable = true; return Admission::Unavailable;
         }
@@ -142,8 +156,13 @@ public:
         m_reservedBytes = bytes; updateBytesLocked();
         lock.unlock();
         try {
-            frame.pixels = std::make_unique_for_overwrite<unsigned char[]>(bytes);
-            std::memcpy(frame.pixels.get(),clean.data(),bytes);
+            if (gpuPixels) {
+                // Keep the exact observation alive until the writer is ready for it.
+                frame.texture = texture;
+            } else {
+                frame.pixels = std::make_unique_for_overwrite<unsigned char[]>(bytes);
+                std::memcpy(frame.pixels.get(),clean.data(),bytes);
+            }
         } catch (...) {
             lock.lock(); m_reservedBytes = 0; updateBytesLocked(); ++m_status.dropped;
             return Admission::OverLimit;
@@ -202,6 +221,7 @@ private:
         int interval,quality;
         std::uint64_t epoch;
         std::shared_ptr<CaptureRoot> root;
+        std::shared_ptr<vaporlock::capture::TextureFrame> texture;
     };
     void requestRetirement() { ++m_epoch; m_wake.notify_all(); }
     bool current(const Frame& frame) const { return !m_stopping.load() && frame.epoch == m_epoch.load(); }
@@ -322,14 +342,27 @@ private:
                 continue;
             }
             bool saved = false;
+            bool readbackFailed = false;
             std::wstring receipt;
-            try { if (frame && current(*frame)) saved = save(*frame, receipt); } catch (...) { saved = false; }
+            try {
+                if (frame && current(*frame)) {
+                    if (frame->texture) {
+                        frame->pixels = std::make_unique_for_overwrite<unsigned char[]>(frame->bytes);
+                        readbackFailed = !frame->texture->readback(frame->pixels.get(), frame->bytes);
+                        frame->texture.reset();
+                    }
+                    if (!readbackFailed && current(*frame)) saved = save(*frame, receipt);
+                }
+            } catch (...) { saved = false; }
             const bool fileReleased = releaseFile();
             frame.reset(); // release the one encoding copy before another frame
             std::uint64_t count = 0;
             {
                 std::lock_guard lock(m_mutex); m_encodingBytes = 0; m_status.encoding = false; updateBytesLocked();
-                if (!saved) { ++m_status.dropped; if (fileReleased) m_status.error = m_limitBlocked ? "none" : "sample-not-committed"; }
+                if (!saved) {
+                    ++m_status.dropped;
+                    if (fileReleased) m_status.error = readbackFailed ? "gpu-readback" : m_limitBlocked ? "none" : "sample-not-committed";
+                }
                 else if (fileReleased) m_status.error = "none";
                 count = m_status.saved;
             }

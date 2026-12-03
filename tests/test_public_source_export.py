@@ -32,6 +32,18 @@ class PublicExportTests(unittest.TestCase):
         file.write_text(value, encoding="utf-8")
         return file
 
+    def test_exports_gpu_test_and_benchmark_sources_without_local_results(self):
+        sources = {"tests/dml_texture_input_tests.cpp", "tests/trt_texture_input_tests.cpp",
+                   "tools/benchmark/compare_desktop_latency.py", "tools/benchmark/desktop_latency.py",
+                   "tools/benchmark/desktop_marker.cpp", "tools/benchmark/desktop_presenter.cpp",
+                   "tools/benchmark/verify_gpu_capture_fallback.py"}
+        local = {"tools/benchmark/source_inputs.csv", "tools/benchmark/local_probe.py"}
+        for name in sources | local:
+            self.put(name, "test fixture\n")
+        names = {name for name, _ in exporter.select_files(self.source)}
+        self.assertTrue(sources <= names)
+        self.assertTrue(names.isdisjoint(local))
+
     def test_excludes_private_service_distribution_and_generated_inputs(self):
         for relative in ("Boss Use Only - No Access Granted/passwords.txt", "license_service/core.py",
                 "server_runtime/secret.txt", "Website/api/admin.php", "installer/client.py", "models/best.cloud",

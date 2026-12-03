@@ -35,6 +35,9 @@ TOOLS = frozenset({"export_public_source.py", "build_public_client.py",
     "build_community_bundle.py", "package_community_release.py",
     "refresh_public_manifests.py", "build_settings_guides.py", "build_controller_host.ps1",
     "restore_controller_resources.cs", "fetch_sam_weights.py"})
+BENCHMARK_FILES = frozenset("tools/benchmark/" + name for name in (
+    "compare_desktop_latency.py", "desktop_latency.py", "desktop_marker.cpp",
+    "desktop_presenter.cpp", "verify_gpu_capture_fallback.py"))
 # These are the active client resources, not whole historical handoff branches.
 # Index entries are checked against this set; an edited index cannot broaden it.
 UI_RUNTIME_FILES = frozenset("ui_system/runtime/" + name for name in (
@@ -84,13 +87,15 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "capture_qualification_tests.cpp", "native_tuning_tests.cpp", "native_public_access_tests.cpp",
     "hardware_output_tests.cpp", "frame_rendering_tests.cpp", "async_telemetry_tests.cpp",
     "dataset_writer_tests.cpp", "cpu_placement_tests.cpp", "inference_metadata_tests.cpp",
+    "dml_texture_input_tests.cpp", "trt_texture_input_tests.cpp",
     "tensorrt_rtx_smoke.cpp", "aim_output_tests.h", "compensation_output_tests.h",
     "controller_pipe_tests.h", "ControllerComponent.Tests.csproj", "controller_component_tests.cs",
     "feature_batch3_tests.h", "feature_batch5_tests.h",
     "crosshair_reference_tests.h", "capture_recovery_tests.h",
     "test_public_source_export.py", "test_public_client_access.py", "test_public_build_tools.py",
     "test_community_bundle.py", "test_community_package.py", "test_cloud_studio.py",
-    "test_cloud_editor_save.py", "test_control_desk.py"))
+    "test_cloud_editor_save.py", "test_control_desk.py", "test_annotation_export.py",
+    "test_annotation_evidence.py"))
 CLOUD_BRANCHES = ("runtime_sdk", "training_source", "config")
 CLOUD_FILES = frozenset({"IMPORT_MANIFEST.json", "requirements-runtime.txt",
     "requirements-training.txt", "RUN_CLOUD.md", "TRAIN_CLOUD.md", "run_cloud.py", "train_cloud.py"})
@@ -222,6 +227,8 @@ def allowed(relative: str, *, directory: bool = False) -> bool:
         branch = "/".join(parts[2:] if directory else parts[2:-1])
         return _branch_allowed(branch, CLOUD_BRANCHES) and (directory or suffix in SOURCE_EXT or relative in SOURCE_DATA_FILES)
     if root == "tools":
+        if parts[1] == "benchmark":
+            return _exact_member(relative, BENCHMARK_FILES, directory=directory)
         return not directory and len(parts) == 2 and parts[1] in TOOLS
     if root == "docs":
         if len(parts) == 2 and parts[1] in DOC_FILES:

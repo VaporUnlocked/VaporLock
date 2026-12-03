@@ -55,6 +55,15 @@ bool succeeded(cudaError_t status) {
     return status == cudaSuccess;
 }
 
+__global__ void nativeBgraToChw(const uchar4* bgra, float* chw, int pixels) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= pixels) return;
+    const uchar4 color = bgra[index];
+    chw[index] = __fdiv_rn(static_cast<float>(color.z), 255.0F);
+    chw[pixels + index] = __fdiv_rn(static_cast<float>(color.y), 255.0F);
+    chw[2 * pixels + index] = __fdiv_rn(static_cast<float>(color.x), 255.0F);
+}
+
 bool validDimensions(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight) {
     // Kernel offsets are signed ints, including BGRA and CHW plane offsets.
     constexpr auto limit = std::numeric_limits<int>::max();
@@ -66,6 +75,14 @@ bool validDimensions(int sourceWidth, int sourceHeight, int outputWidth, int out
 }  // namespace
 
 bool activateDevice(int index) { return index >= 0 && cudaSetDevice(index) == cudaSuccess; }
+
+bool launchNativeBgraToChw(const std::uint8_t* bgra, float* chw, int width, int height, cudaStream_t stream) {
+    if (!bgra || !chw || !validDimensions(width, height, width, height)) return false;
+    const int pixels = width * height;
+    constexpr int threads = 256;
+    nativeBgraToChw<<<(pixels + threads - 1) / threads, threads, 0, stream>>>(reinterpret_cast<const uchar4*>(bgra), chw, pixels);
+    return succeeded(cudaGetLastError());
+}
 
 bool selectDevice(int index, std::string& name) {
     int count = 0; cudaDeviceProp properties{};

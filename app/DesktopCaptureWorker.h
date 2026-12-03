@@ -1,5 +1,5 @@
 // Included after DesktopCapture. The D3D immediate context and duplication
-// interface stay on this thread. Only completed CPU snapshots cross the handoff.
+// interface stay on this thread. The handoff owns either pixels or a leased GPU crop.
 template<class Capture>
 class DesktopCaptureWorkerFor {
 public:
@@ -8,6 +8,8 @@ public:
         CaptureRegion region;
         int fps;
         std::uint64_t revision;
+        vaporlock::collection::SampleRequest sampleRequest{};
+        bool gpuTexture = false;
     };
     struct Progress {
         std::uint64_t noFreshPolls = 0, retiredAttempts = 0, dxgiTimeouts = 0;
@@ -119,8 +121,12 @@ private:
                     pacingOvershootMs = std::chrono::duration<double, std::milli>(woke - deadline).count();
                 }
             }
+            config.captureTextureSnapshot = request.gpuTexture;
             config.captureMonitor = request.monitor;
             config.captureRegion = request.region;
+            config.datasetEnabled = request.sampleRequest.size.custom();
+            config.datasetCaptureSize = request.sampleRequest.size;
+            config.datasetSampleNotBefore = request.sampleRequest.notBefore;
             while (!cancelled()) {
                 const auto started = AimClock::now();
                 const bool captured = capture.capture(config, 0, cancelled);

@@ -1367,6 +1367,43 @@ _ROWS.update({
         "Заданные ограничения: захват {capture} кадр/с · вывод {inference} кадр/с",
         "Limites configurées : capture {capture} i/s · inférence {inference} i/s",
     ),
+    "Older window frames skipped by VaporLock: {count}": (
+        "VaporLock 跳过的较早窗口帧：{count}", "Von VaporLock übersprungene ältere Fensterbilder: {count}",
+        "Пропущено старых кадров окна в VaporLock: {count}", "Anciennes images de la fenêtre ignorées par VaporLock : {count}",
+    ),
+    "Window capture total": ("窗口采集总耗时", "Gesamtdauer der Fenstererfassung", "Полное время захвата окна", "Durée totale de capture de la fenêtre"),
+    "Window frame dequeue and surface access": (
+        "窗口帧出队与表面访问", "Fensterbild abrufen und auf Oberfläche zugreifen",
+        "Получение кадра окна из очереди и доступ к поверхности", "Retrait de l’image de la file et accès à la surface",
+    ),
+    "Window staging copy and GPU wait": (
+        "窗口暂存复制与 GPU 等待", "Fensterkopie in den Staging-Puffer und GPU-Wartezeit",
+        "Копирование окна в промежуточный буфер и ожидание GPU", "Copie de la fenêtre en mémoire intermédiaire et attente du GPU",
+    ),
+    "Window CPU pixel copy": ("窗口像素 CPU 复制", "CPU-Pixelkopie des Fensters", "Копирование пикселей окна на CPU", "Copie des pixels de la fenêtre sur le CPU"),
+    "GPU capture active": ("GPU 采集已启用", "GPU-Erfassung aktiv", "Захват на GPU активен", "Capture GPU active"),
+    "Keep capture on GPU": ("将采集画面保留在 GPU 上", "Aufnahme im GPU-Speicher halten", "Оставлять кадры в памяти GPU", "Garder la capture en mémoire GPU"),
+    "On the next start, send compatible frames straight to the model on the same GPU.": ("下次启动时，将支持的帧直接发送给同一 GPU 上的模型。", "Ab dem nächsten Start gelangen kompatible Bilder direkt zum Modell auf derselben GPU.", "Со следующего запуска совместимые кадры будут передаваться прямо в модель на том же GPU.", "Au prochain démarrage, envoyer les images compatibles directement au modèle sur le même GPU."),
+    "Choose an ONNX model with Automatic, DirectML or TensorRT RTX and capture a single display or window.": ("选择 ONNX 模型和自动、DirectML 或 TensorRT RTX 引擎，然后采集单个显示器或窗口。", "Ein ONNX-Modell mit Automatisch, DirectML oder TensorRT RTX wählen und einen einzelnen Bildschirm oder ein Fenster aufnehmen.", "Выберите модель ONNX, режим «Авто», DirectML или TensorRT RTX и захват одного экрана или окна.", "Choisissez un modèle ONNX avec Automatique, DirectML ou TensorRT RTX et capturez un seul écran ou une seule fenêtre."),
+    "Enable GPU preprocessing for TensorRT RTX to receive frames on the GPU.": ("启用 GPU 预处理，让 TensorRT RTX 在 GPU 上接收帧。", "GPU-Vorverarbeitung einschalten, damit TensorRT RTX die Bilder auf der GPU erhält.", "Включите предобработку на GPU, чтобы TensorRT RTX получал кадры в видеопамяти.", "Activez le prétraitement GPU pour que TensorRT RTX reçoive les images en mémoire GPU."),
+    "Hidden areas and crosshair matching require standard capture. Diagnostics shows the path in use.": ("隐藏区域和准星匹配需要标准采集。诊断页面会显示正在使用的方式。", "Ausgeblendete Bereiche und Fadenkreuzerkennung erfordern die Standardaufnahme. Die Diagnose zeigt den aktiven Modus.", "Для скрытых областей и поиска прицела нужен стандартный захват. Активный режим указан в диагностике.", "Les zones masquées et la détection du réticule nécessitent la capture standard. Le mode actif figure dans le diagnostic."),
+    "On the next start, compatible models receive GPU frames. Preview and training collection can still copy the pixels they need.": ("下次启动时，兼容模型将在 GPU 上接收帧。预览和训练采集仍可复制所需的像素。", "Ab dem nächsten Start erhalten kompatible Modelle Bilder direkt auf der GPU. Vorschau und Trainingssammlung können die benötigten Pixel weiterhin kopieren.", "Со следующего запуска совместимые модели будут получать кадры на GPU. Предпросмотр и сбор данных по-прежнему смогут копировать нужные пиксели.", "Au prochain démarrage, les modèles compatibles recevront les images sur le GPU. L’aperçu et la collecte pourront toujours copier les pixels nécessaires."),
+    "Applies on the next start. Matching-size float models on the capture GPU can skip the CPU copy. Diagnostics shows the path in use.": ("下次启动时生效。尺寸匹配且使用浮点输入的模型可在采集 GPU 上直接接收帧。诊断页面会显示正在使用的方式。", "Gilt ab dem nächsten Start. Modelle mit passender Bildgröße und Gleitkomma-Eingabe können auf der Aufnahme-GPU die CPU-Kopie überspringen. Die Diagnose zeigt den aktiven Modus.", "Применяется со следующего запуска. При совпадении размеров кадра и входа с плавающей точкой модель на GPU захвата может обойтись без копии в ОЗУ. Режим указан в диагностике.", "S’applique au prochain démarrage. Si la taille correspond, un modèle à entrée flottante sur le GPU de capture peut éviter la copie vers le CPU. Le mode actif figure dans le diagnostic."),
+    "The captured image could not be read from the GPU for saving.": ("无法从 GPU 读取捕获的图像以进行保存。", "Das aufgenommene Bild konnte zum Speichern nicht aus dem GPU-Speicher gelesen werden.", "Не удалось прочитать захваченное изображение из памяти GPU для сохранения.", "Impossible de lire l’image capturée dans la mémoire du GPU pour l’enregistrer."),
+    "GPU capture requested": ("已请求 GPU 采集", "GPU-Erfassung angefordert", "Запрошен захват на GPU", "Capture GPU demandée"),
+    "GPU capture requested · Last inference used CPU pixels": (
+        "已请求 GPU 采集 · 上次推理使用了 CPU 像素", "GPU-Erfassung angefordert · Letzte Inferenz nutzte Pixel aus dem Arbeitsspeicher",
+        "Запрошен захват на GPU · Последний вывод использовал пиксели из памяти CPU", "Capture GPU demandée · La dernière inférence a utilisé les pixels en mémoire CPU",
+    ),
+    "GPU capture off": ("GPU 采集已关闭", "GPU-Erfassung aus", "Захват на GPU выключен", "Capture GPU désactivée"),
+    "Frames processed with GPU capture: {count}": (
+        "使用 GPU 采集处理的帧数：{count}", "Mit GPU-Erfassung verarbeitete Bilder: {count}",
+        "Кадров обработано с захватом на GPU: {count}", "Images traitées avec capture GPU : {count}",
+    ),
+    "Windows minimum capture interval: {interval}": (
+        "Windows 最小采集间隔：{interval}", "Mindestintervall für die Windows-Erfassung: {interval}",
+        "Минимальный интервал захвата Windows: {interval}", "Intervalle minimal de capture Windows : {interval}",
+    ),
     "DXGI desktop updates: {rate}/s": (
         "DXGI 桌面更新：{rate} 次/秒", "DXGI-Desktopaktualisierungen: {rate}/s",
         "Обновления рабочего стола DXGI: {rate}/с", "Mises à jour du bureau DXGI : {rate}/s",
@@ -1377,6 +1414,50 @@ _ROWS.update({
         "Обновления DXGI, объединённые до захвата: {rate}/с",
         "Mises à jour DXGI regroupées avant la capture : {rate}/s",
     ),
+    "Active capture source": ("当前采集来源", "Aktive Erfassungsquelle", "Активный источник захвата", "Source de capture active"),
+    "Desktop display": ("桌面显示器", "Desktopmonitor", "Монитор рабочего стола", "Écran du bureau"),
+    "Selected window": ("所选窗口", "Ausgewähltes Fenster", "Выбранное окно", "Fenêtre sélectionnée"),
+    "Capture card or camera": ("采集卡或摄像头", "Capture-Karte oder Kamera", "Карта захвата или камера", "Carte d’acquisition ou caméra"),
+    "Video file": ("视频文件", "Videodatei", "Видеофайл", "Fichier vidéo"),
+    "Waiting for frames": ("正在等待帧", "Warten auf Bilder", "Ожидание кадров", "En attente d’images"),
+    "GDI screen capture": ("GDI 屏幕采集", "GDI-Bildschirmerfassung", "Захват экрана GDI", "Capture d’écran GDI"),
+    "Capture recovery: {reason}": (
+        "采集恢复原因：{reason}", "Erfassungswiederherstellung: {reason}",
+        "Причина восстановления захвата: {reason}", "Rétablissement de la capture : {reason}",
+    ),
+    "GDI startup snapshot while waiting for DXGI": (
+        "等待 DXGI 时使用 GDI 启动快照", "GDI-Startbild während der Wartezeit auf DXGI",
+        "Первый снимок GDI во время ожидания DXGI", "Image initiale GDI en attendant DXGI",
+    ),
+    "DXGI unavailable": ("DXGI 不可用", "DXGI nicht verfügbar", "DXGI недоступен", "DXGI indisponible"),
+    "DXGI could not release the previous frame": (
+        "DXGI 无法释放上一帧", "DXGI konnte das vorherige Bild nicht freigeben",
+        "DXGI не удалось освободить предыдущий кадр", "DXGI n’a pas pu libérer l’image précédente",
+    ),
+    "DXGI timed out waiting for a desktop update": (
+        "DXGI 等待桌面更新超时", "Zeitüberschreitung beim Warten auf eine DXGI-Desktopaktualisierung",
+        "Истекло время ожидания обновления рабочего стола DXGI", "Délai d’attente d’une mise à jour du bureau DXGI dépassé",
+    ),
+    "DXGI lost access to the desktop": (
+        "DXGI 失去了桌面访问权限", "DXGI hat den Zugriff auf den Desktop verloren",
+        "DXGI потерял доступ к рабочему столу", "DXGI a perdu l’accès au bureau",
+    ),
+    "DXGI could not acquire a desktop frame": (
+        "DXGI 无法获取桌面帧", "DXGI konnte kein Desktopbild erfassen",
+        "DXGI не удалось получить кадр рабочего стола", "DXGI n’a pas pu obtenir d’image du bureau",
+    ),
+    "DXGI reported no desktop image update": (
+        "DXGI 未报告桌面图像更新", "DXGI meldete keine Änderung des Desktopbilds",
+        "DXGI не сообщил об обновлении изображения рабочего стола", "DXGI n’a signalé aucune mise à jour de l’image du bureau",
+    ),
+    "DXGI reported an old desktop frame": (
+        "DXGI 报告了过期的桌面帧", "DXGI hat ein älteres Desktopbild gemeldet",
+        "DXGI сообщил об устаревшем кадре рабочего стола", "DXGI a signalé une ancienne image du bureau",
+    ),
+    "DXGI stopped updating after a masked frame": (
+        "DXGI 在屏蔽帧后停止更新", "DXGI lieferte nach einem maskierten Bild keine Aktualisierungen mehr",
+        "DXGI перестал обновлять кадры после маскированного кадра", "DXGI n’a plus fourni de mises à jour après une image masquée",
+    ),
     "Inference skips: {explicit} by frame skip · {limited} by FPS limit": (
         "推理跳过：跳帧设置 {explicit} · 帧率限制 {limited}",
         "Übersprungene Inferenzen: {explicit} durch Bildsprung · {limited} durch FPS-Limit",
@@ -1384,6 +1465,44 @@ _ROWS.update({
         "Inférences ignorées : {explicit} par saut d’image · {limited} par limite de débit",
     ),
     "CUDA Graph replay active": ("CUDA 图重放已启用", "CUDA-Graph-Wiedergabe aktiv", "Повтор CUDA-графа активен", "Relecture de graphe CUDA active"),
+    "TensorRT RTX native replay": ("TensorRT RTX 原生重放", "Native TensorRT-RTX-Wiedergabe", "Встроенный повтор TensorRT RTX", "Relecture native de TensorRT RTX"),
+    "Enable TensorRT RTX native replay": ("启用 TensorRT RTX 原生重放", "Native TensorRT-RTX-Wiedergabe aktivieren", "Включить встроенный повтор TensorRT RTX", "Activer la relecture native de TensorRT RTX"),
+    "Reduce model launch overhead after the next session starts.": (
+        "从下次会话开始减少模型启动开销。",
+        "Verringert ab der nächsten Sitzung den Aufwand beim Starten der Modellausführung.",
+        "Снижает затраты на запуск модели со следующего сеанса.",
+        "Réduit le coût de lancement du modèle à partir de la prochaine session."),
+    "Select TensorRT RTX with an ONNX model to use native replay.": (
+        "选择 TensorRT RTX 和 ONNX 模型以使用原生重放。",
+        "Wählen Sie TensorRT RTX mit einem ONNX-Modell aus.",
+        "Для встроенного повтора выберите TensorRT RTX и модель ONNX.",
+        "Sélectionnez TensorRT RTX et un modèle ONNX pour utiliser la relecture native."),
+    "TensorRT RTX manages graph capture and replay after restart. Unsupported models use standard TensorRT RTX.": (
+        "下次启动后，TensorRT RTX 将管理图捕获和重放。不支持的模型使用标准推理。",
+        "TensorRT RTX verwaltet nach dem Neustart die Grapherfassung und Wiedergabe. Mit anderen Modellen läuft die Standardinferenz.",
+        "После перезапуска TensorRT RTX управляет захватом и повтором графа. Для несовместимых моделей используется стандартный режим.",
+        "Après redémarrage, TensorRT RTX gère la capture et la relecture du graphe. Les modèles incompatibles utilisent le mode standard."),
+    "Checking this engine's native replay support…": (
+        "正在检查引擎是否支持原生重放…", "Unterstützung der nativen Wiedergabe wird geprüft…",
+        "Проверяется поддержка встроенного повтора…", "Vérification de la prise en charge de la relecture native…"),
+    "Native replay is unavailable in this TensorRT RTX engine.": (
+        "此 TensorRT RTX 引擎无法使用原生重放。", "Die native Wiedergabe ist in dieser TensorRT-RTX-Engine nicht verfügbar.",
+        "Этот движок TensorRT RTX не поддерживает встроенный повтор.", "La relecture native est indisponible dans ce moteur TensorRT RTX."),
+    "TensorRT RTX native replay off": (
+        "TensorRT RTX 原生重放已关闭", "Native TensorRT-RTX-Wiedergabe aus",
+        "Встроенный повтор TensorRT RTX выключен", "Relecture native TensorRT RTX désactivée"),
+    "TensorRT RTX native replay warming up": (
+        "TensorRT RTX 原生重放正在预热", "Native TensorRT-RTX-Wiedergabe wird vorbereitet",
+        "Встроенный повтор TensorRT RTX подготавливается", "Préchauffage de la relecture native TensorRT RTX"),
+    "TensorRT RTX native replay enabled (runtime managed)": (
+        "TensorRT RTX 原生重放已启用（由运行时管理）", "Native TensorRT-RTX-Wiedergabe aktiviert (von der Laufzeit verwaltet)",
+        "Встроенный повтор TensorRT RTX включён (управляется средой выполнения)", "Relecture native TensorRT RTX activée (gérée par le moteur)"),
+    "TensorRT RTX using standard inference (native replay unavailable)": (
+        "TensorRT RTX 使用标准推理（无法使用原生重放）", "TensorRT RTX verwendet Standardinferenz (native Wiedergabe nicht verfügbar)",
+        "TensorRT RTX использует стандартный режим (встроенный повтор недоступен)", "TensorRT RTX utilise le mode standard (relecture native indisponible)"),
+    "Loading the selected model and preparing TensorRT RTX native replay.": (
+        "正在加载模型并准备 TensorRT RTX 原生重放。", "Modell wird geladen und die native TensorRT-RTX-Wiedergabe vorbereitet.",
+        "Загрузка модели и подготовка встроенного повтора TensorRT RTX.", "Chargement du modèle et préparation de la relecture native TensorRT RTX."),
     "Standard CUDA inference": ("标准 CUDA 推理", "Standard-CUDA-Inferenz", "Стандартный вывод CUDA", "Inférence CUDA standard"),
     "Select CUDA to use CUDA Graph replay.": ("选择 CUDA 以使用 CUDA 图重放。", "CUDA für die CUDA-Graph-Wiedergabe auswählen.", "Выберите CUDA для повтора CUDA-графа.", "Sélectionnez CUDA pour utiliser la relecture de graphe CUDA."),
     "Checking this engine's CUDA Graph replay support...": ("正在检查引擎是否支持 CUDA 图重放…", "Unterstützung für CUDA-Graph-Wiedergabe wird geprüft…", "Проверяется поддержка повтора CUDA-графа…", "Vérification de la prise en charge de la relecture de graphe CUDA…"),

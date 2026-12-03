@@ -16,17 +16,11 @@ def add_annotation_mode(center,layout):
             center.change('dataset_annotation_additive',False)
             center.change('dataset_annotation_replace',mode=='replace')
             if mode=='additive':
-                center.change('dataset_annotation_delete_unannotated',False)
                 center.change('dataset_annotation_additive',True)
         combo.blockSignals(True);combo.setCurrentIndex(combo.findData(current()));combo.blockSignals(False)
-        if hasattr(center,'dataset_delete_empty'):
-            center.dataset_delete_empty.blockSignals(True)
-            center.dataset_delete_empty.setChecked(center.settings.dataset_annotation_delete_unannotated)
-            center.dataset_delete_empty.setEnabled(not center.settings.dataset_annotation_additive)
-            center.dataset_delete_empty.blockSignals(False)
     combo.currentIndexChanged.connect(change)
     container=QWidget();column=QVBoxLayout(container);column.setContentsMargins(0,0,0,0);column.addWidget(combo)
-    help=QLabel(center.t('Additive keeps existing labels and disables image deletion. Enabled image effects can still replace pixels.'))
+    help=QLabel(center.t('Additive keeps existing labels. Enabled image effects can still replace pixels on eligible images.'))
     help.setWordWrap(True);column.addWidget(help)
     center.setting(layout,'Existing labels','Additive preserves original rows and class IDs. Predictions with bounding-box IoU at or above the NMS threshold are suppressed against existing labels regardless of class; polygons use their enclosing boxes. Image effects can still replace pixels.',center.feature_control(container))
     center.annotation_label_mode=combo

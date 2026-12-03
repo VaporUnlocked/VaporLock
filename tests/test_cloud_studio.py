@@ -10,6 +10,66 @@ sys.path.insert(0, str(ROOT / 'ui'))
 
 
 class CloudStudioTests(unittest.TestCase):
+    def test_live_pipe_timing_is_negotiated_without_changing_mask_payload(self):
+        from contextlib import nullcontext
+        from io import BytesIO
+        from math import isfinite
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cloud_contract import FRAME, FRAME_MAGIC
+        from cloud_pipe import DETAILED_TIMING, IDENTITY, RESPONSE, RESPONSE_TIMING, serve
+
+        identity = (11, 12, 13, 14)
+        detections = [dict(primary_box=(0, 0, 3, 3), confidence=.5,
+                           wrapper=[(0, 0), (2, 0), (2, 2), (0, 2)])]
+        result = dict(detections=detections, timing_ms=dict(preprocess=1, inference=2, postprocess=3, total=6),
+                      diagnostics=dict(max_confidence=.5))
+
+        def worker_response(flag):
+            # Two observations verify that the request flag preserves monotonic ordering.
+            request = BytesIO(b''.join(
+                FRAME.pack(FRAME_MAGIC, seq | flag, 100 + seq, 3, 3, 12, 36, .2, .45, 1)
+                + IDENTITY.pack(*identity) + bytes(36) for seq in (1, 2)
+            ))
+            reply = BytesIO()
+            server = SimpleNamespace(connect=lambda _: SimpleNamespace(
+                readinto=request.readinto, write=reply.write, flush=reply.flush))
+            with patch('cloud_native_masks.native_masks', return_value=nullcontext({})), patch(
+                'cloud_live_input.predict_bgrx', return_value=result
+            ):
+                serve(server, object(), lambda: dict(command='client', pid=123))
+            reply.seek(0)
+            payloads = []
+            for seq in (1, 2):
+                magic, sequence, captured, width, height, count, length, *timing = RESPONSE.unpack(reply.read(RESPONSE.size))
+                self.assertEqual(magic, b'VLCRES02' if flag else b'VLCRES01')
+                self.assertEqual((sequence, captured, width, height, count),
+                                 (seq | flag, 100 + seq, 3, 3, 1))
+                self.assertEqual(timing, [1, 2, 3, 6, .5, *identity])
+                if flag:
+                    prediction, preparation = RESPONSE_TIMING.unpack(reply.read(RESPONSE_TIMING.size))
+                    self.assertTrue(all(isfinite(value) and value >= 0 for value in (prediction, preparation)))
+                payloads.append(reply.read(length))
+            self.assertEqual(reply.read(), b'')
+            return payloads
+
+        self.assertEqual(worker_response(0), worker_response(DETAILED_TIMING))
+
+    def test_live_cloud_timing_reaches_support_export_and_accepts_legacy_samples(self):
+        from session_diagnostics import SessionReportCache, STAGES
+        from support_bundle import make_snapshot
+
+        sample = dict(count=4, mean_ms=1, p50_ms=1, p95_ms=1, p99_ms=1, max_ms=1)
+        base = dict(schema_version=1, scope='session-after-2s', bucket_ms=.25,
+                    **dict.fromkeys(STAGES, sample))
+        stages = dict.fromkeys(('cloud_round_trip', 'cloud_native_decode', 'cloud_worker_prediction',
+                                'cloud_result_preparation', 'cloud_transport'), sample)
+        report = SessionReportCache()
+        for timings in (base, {**base, **stages}):
+            report.record(dict(timing=timings), 'dml', 1)
+            support = json.loads(make_snapshot({}, report.snapshot()))
+            self.assertEqual(support['session']['metrics']['timing'], timings)
+
     def test_recipe_roundtrip_preserves_cloud_controls(self):
         from cloud_recipe import load_recipe, resolve_recipe, save_recipe
 

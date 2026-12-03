@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from frame_rate import MAX_FRAME_RATE, SOURCE_CAPTURE_RATE
 from mission_layout import ActionFlow, ActionRow, MetricGrid, TaskCard, TaskColumns, TaskDetails
+from session_diagnostics import capture_label
 
 SOURCE_CHOICES = (
     ("Desktop display", "desktop"), ("Selected window", "window"),
@@ -524,6 +525,12 @@ class Overview:
         if pipeline:
             set_text(pipeline["capture"], self.metrics["capture"][0].text() if metrics["capture"] is not None
                      else center.localized_engine_state(center._last_engine_state))
+            source = capture_label("capture_source", data.get("capture_source"))
+            backend = capture_label("capture_backend", data.get("capture_backend"))
+            if source is None and data.get("capture_backend") == "none":
+                backend = None
+            capture = " · ".join(center.t(caption) for caption in (source, backend) if caption)
+            set_text(pipeline["capture_source"], capture or "—")
             set_text(pipeline["detection"], self.metrics["detection"][0].text() if metrics["inference_ms"] is not None
                      else center.t("Idle"))
             set_text(pipeline["output"], self.output_device)

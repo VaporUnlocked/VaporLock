@@ -104,6 +104,10 @@ static void intervalAndLatestQueue() {
     require(submit(writer,bytes,2,observed+std::chrono::milliseconds(99))==Admission::Cooldown,"admission interval bypass");
     require(submit(writer,bytes,3,observed+std::chrono::milliseconds(100))==Admission::Accepted,"one pending frame admission");
     require(submit(writer,bytes,4,observed+std::chrono::milliseconds(200))==Admission::Replaced,"latest pending replacement");
+    require(writer.nextSampleAt(1, 100) == observed + std::chrono::milliseconds(300),
+            "Native readback deadline did not follow the latest accepted observation");
+    require(writer.nextSampleAt(1, 175) == observed + std::chrono::milliseconds(375),
+            "A revised interval reused the previous readback deadline");
     const auto status=writer.status();require(status && status->pending && status->encoding,"queue ownership not observed");
     require(status->ownedBgraBytes==2*bytes.size() && status->highWaterBgraBytes<=128U*1024U*1024U,"owned BGRA exceeds one pending + one encoding");
     gate.open();until([&] {const auto s=writer.status();return s && s->saved==2;},"two actual commits missing");
@@ -221,8 +225,14 @@ static void collectionSessionLimits() {
     config.datasetDirectory=second.root.wstring(); ready(writer,config,2);
     require(submit(writer,bytes,2,observed+std::chrono::seconds(1),2,2)==Admission::OverLimit,
         "folder/source/revision reset collection budget");
+    require(writer.nextSampleAt(2, 100) == Clock::time_point::max(),
+            "An exhausted budget still requested a training readback");
+    require(writer.nextSampleAt(3, 100) == Clock::time_point{},
+            "A retired budget suppressed readback for new settings");
     require(images(second).empty(),"limited destination received image");
     config.datasetMaxImages=2; ready(writer,config,3);
+    require(writer.nextSampleAt(3, 100) == observed + std::chrono::milliseconds(100),
+            "Raising a collection limit did not restore the sample deadline");
     require(submit(writer,bytes,3,observed+std::chrono::seconds(2),2,3)==Admission::Accepted,"raised limit did not resume");
     until([&]{auto s=writer.status();return s && s->saved==2 && !s->encoding;},"raised budget commit");
     config.datasetMaxImages=1; ready(writer,config,4);

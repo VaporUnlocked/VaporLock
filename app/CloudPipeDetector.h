@@ -1,5 +1,6 @@
 #pragma once
 #include "CloudAccess.h"
+#include <optional>
 // Included after the engine's Detection/AppConfig and UTF conversion helpers.
 // Only inference crosses this private pipe. Native capture/identity/tracking,
 // activation, output authorization, overlay and Stop retain their normal owners.
@@ -14,12 +15,21 @@ struct Result {
     std::uint32_t width,height,count,bytes; float preprocess,model,postprocess,total,maximum;
     CaptureFrameIdentity identity;
 };
+struct ResultTiming {
+    float prediction, preparation;
+};
 struct Item {
     float x1,y1,x2,y2,score;
     std::uint32_t ox,oy,width,height,bytes,vertices;
 };
 #pragma pack(pop)
-static_assert(sizeof(Frame)==52 && sizeof(Result)==92 && sizeof(Item)==44);
+static_assert(sizeof(Frame)==52 && sizeof(Result)==92 && sizeof(Item)==44 && sizeof(ResultTiming)==8);
+
+struct FrameTiming {
+    double roundTrip = 0.0;
+    double nativeDecode = 0.0;
+    std::optional<ResultTiming> worker;
+};
 
 class Detector {
 public:
@@ -60,23 +70,37 @@ public:
         constexpr std::size_t maxPixels=4096U*2160U,maxBody=8U*1024U*1024U;
         if(width<=0||height<=0||width>4096||height>4096||static_cast<std::size_t>(width)*height>maxPixels
            ||bgra.size()!=static_cast<std::size_t>(width)*height*4)throw std::runtime_error("Unsupported .cloud capture dimensions.");
-        Frame frame{};std::memcpy(frame.magic,"VLCFRM01",8);frame.sequence=++sequence;
+        // Old workers echo the full monotonic sequence and return VLCRES01.
+        // New workers send the fixed timing extension only to opted-in clients.
+        constexpr std::uint64_t detailedTimingFlag = std::uint64_t{1} << 63;
+        Frame frame{};std::memcpy(frame.magic,"VLCFRM01",8);frame.sequence=(++sequence) | detailedTimingFlag;
         frame.captured=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         frame.width=width;frame.height=height;frame.stride=width*4;frame.bytes=static_cast<std::uint32_t>(bgra.size());
         frame.confidence=static_cast<float>(config.confidence);frame.iou=config.nmsEnabled?static_cast<float>(config.iou):1.0F;
         frame.maximum=std::clamp(config.maxDetections,1,256);
         const ULONGLONG deadline=GetTickCount64()+std::clamp(config.outputMaxObservationAgeMs,1,2000);
+        const auto exchangeStarted = std::chrono::steady_clock::now();
         write(&frame,sizeof(frame),deadline);write(&identity,sizeof(identity),deadline);write(bgra.data(),bgra.size(),deadline);
         Result result{};read(&result,sizeof(result),deadline);
-        if(std::memcmp(result.magic,"VLCRES01",8)||result.sequence!=frame.sequence||result.captured!=frame.captured
+        const bool detailedTiming = std::memcmp(result.magic,"VLCRES02",8)==0;
+        if((!detailedTiming && std::memcmp(result.magic,"VLCRES01",8))||result.sequence!=frame.sequence||result.captured!=frame.captured
            ||result.width!=frame.width||result.height!=frame.height||!(result.identity==identity)||result.count>frame.maximum
            ||result.bytes>maxBody||result.bytes<result.count*sizeof(Item))throw std::runtime_error("Invalid .cloud observation identity or result size.");
         for(float value:{result.preprocess,result.model,result.postprocess,result.total})
             if(!std::isfinite(value)||value<0||value>60000)throw std::runtime_error("Invalid .cloud stage timing.");
+        std::optional<ResultTiming> workerTiming;
+        if (detailedTiming) {
+            auto& timing = workerTiming.emplace();
+            read(&timing, sizeof(timing), deadline);
+            for (float value : {timing.prediction, timing.preparation})
+                if (!std::isfinite(value) || value < 0 || value > 60000)
+                    throw std::runtime_error("Invalid .cloud result timing.");
+        }
         if(!std::isfinite(result.maximum)||result.maximum < -1||result.maximum>1)throw std::runtime_error("Invalid .cloud source confidence.");
         body.resize(result.bytes);
         if (!body.empty()) read(body.data(), body.size(), deadline);
+        const auto decodeStarted = std::chrono::steady_clock::now();
         const bool allowed = classAllowed(config.classFilter, 0);
         std::size_t offset=0,maskPixels=0;std::vector<Detection> detections;detections.reserve(result.count);
         for(std::uint32_t index=0;index<result.count;++index) {
@@ -112,9 +136,14 @@ public:
         if(offset!=body.size())throw std::runtime_error("Trailing .cloud result data.");
         if(GetTickCount64()>=deadline)throw std::runtime_error("The .cloud observation expired; output was stopped.");
         if(!validOperation(Operation::Infer))throw std::runtime_error("Invalid Cloud model operation.");
+        const auto decoded = std::chrono::steady_clock::now();
+        lastTiming = {std::chrono::duration<double, std::milli>(decoded - exchangeStarted).count(),
+                      std::chrono::duration<double, std::milli>(decoded - decodeStarted).count(),
+                      workerTiming};
         last=result;return detections;
     }
     Result last{};
+    FrameTiming lastTiming;
 private:
     [[noreturn]] void transportFailure(const char* phase,DWORD error,bool expired=false,bool eof=false) const {
         // error is captured at the failing operation, before peer queries or

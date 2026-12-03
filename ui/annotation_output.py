@@ -145,7 +145,8 @@ def _bound_source(source, label, expected_context):
 
 
 def generate_variations(root, options: VariationOptions, *, seed=None, eligible_images=None,
-        expected_context=None, expected_classes_sha256=None, return_receipt=False, emit=lambda *_a, **_kw: None):
+        expected_context=None, expected_classes_sha256=None, return_receipt=False,
+        provisional_evidence=None, emit=lambda *_a, **_kw: None):
     options.validate()
     if return_receipt and (not options.enabled or not options.extra_copies):
         raise ValueError('Producer receipts require explicit extra-copy effects.')
@@ -169,6 +170,7 @@ def generate_variations(root, options: VariationOptions, *, seed=None, eligible_
     _expected_sources(sources,expected_context)
     output = new_output(root, 'vaporlock-variations')
     records = []; total_bytes = 0; source_count = 0
+    derived_evidence = {}
     with held_directory(output):
         for index, source in enumerate(sources):
             label = root / 'labels' / (source.stem + '.txt')
@@ -199,8 +201,23 @@ def generate_variations(root, options: VariationOptions, *, seed=None, eligible_
                     'imageSHA256': digest(data), 'labelSHA256': digest(labels), 'sourceImage': source.name,
                     'sourceSHA256': digest(source_bytes), 'seed': image_seed, 'effects': effects,
                     'original': original, 'width': image.width, 'height': image.height})
+                if provisional_evidence is not None:
+                    info = image_path.stat()
+                    derived_evidence['images/' + name] = dict(
+                        provisional_evidence[source.name],
+                        revision=[info.st_size, info.st_mtime_ns],
+                        imageSHA256=records[-1]['imageSHA256'],
+                        labelSHA256=records[-1]['labelSHA256'],
+                    )
             emit('variation_progress', current=source_count, generated=source_count * options.copies)
         write_new(output / 'classes.txt', ('\n'.join(names)+'\n').encode('utf-8'))
+        if provisional_evidence is not None:
+            from annotation_review import MANIFEST_NAME, MAX_MANIFEST_BYTES
+            evidence = json.dumps({'schema_version': 1, 'annotation_evidence': derived_evidence},
+                                  ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            if len(evidence) > MAX_MANIFEST_BYTES:
+                raise ValueError('Variation evidence exceeds the review metadata limit.')
+            write_new(output / MANIFEST_NAME, evidence)
         manifest_bytes=json.dumps({'schema': 1, 'complete': True, 'seed': seed,
             'sources': source_count, 'generated': source_count * options.copies, 'bytes': total_bytes,
             'files': records}, ensure_ascii=False, indent=2).encode('utf-8')

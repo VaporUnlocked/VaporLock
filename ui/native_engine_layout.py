@@ -10,6 +10,8 @@ _ONNX_STUB_MESSAGE = 'ONNX Runtime was not found when Vapor Lock was built.'.enc
 _CAPABILITY_RESOURCE = 201
 _MOUSE_HOST_PROTOCOL_RESOURCE = 202
 _SOURCE_CAPTURE_RATE_RESOURCE = 204
+_DATASET_CAPTURE_SIZE_RESOURCE = 205
+_GPU_CAPTURE_RESOURCE = 206
 _MOUSE_HOST_PROTOCOL = 2
 _RT_RCDATA = 10
 _ONNX_SUPPORT = 1
@@ -137,6 +139,21 @@ def supports_source_capture_rate(path):
     try:
         return (path.is_file() and _plain(path)
                 and _resource_word(path, _SOURCE_CAPTURE_RATE_RESOURCE) == 1)
+    except OSError:
+        return False
+
+
+def supports_dataset_capture_size(path):
+    try:
+        return (path.is_file() and _plain(path)
+                and _resource_word(path, _DATASET_CAPTURE_SIZE_RESOURCE) == 1)
+    except OSError:
+        return False
+
+
+def supports_gpu_capture(path):
+    try:
+        return path.is_file() and _plain(path) and _resource_word(path, _GPU_CAPTURE_RESOURCE) == 1
     except OSError:
         return False
 

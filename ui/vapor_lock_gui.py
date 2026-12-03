@@ -28,6 +28,7 @@ from batch1_controls import TuningLock, PreciseSpinBox, WrappedStatusLabel, tuni
 from controller_thresholds import validate_thresholds
 from batch3_settings import FIELDS as BATCH3_FIELDS, validate as validate_batch3, spin as batch3_spin
 from guide_links import add_guide_button, guide_topic
+from collection_limits import MAX_SAMPLE_DIMENSION, SAMPLE_SIZE_FIELDS, validate_sample_size
 from vlui_live_context import validated_native_settings
 from vlui_c014_settings import CAPTURE_FIELDS, validated_capture_field, validated_capture_settings
 from frame_rate import FRAME_RATE_FIELDS, MAX_FRAME_RATE, SOURCE_CAPTURE_RATE, valid_frame_rate
@@ -506,6 +507,8 @@ class Settings:
     dataset_annotation_batch: int = 1
     ort_inter_op_threads: int = 0
     cuda_graph_replay: bool = True
+    trt_native_graph_replay: bool = False
+    gpu_capture: bool = False
     cuda_preprocess: bool = True
     match_iou: float = 0.30
     max_missed: int = 18
@@ -657,6 +660,8 @@ class Settings:
     local_api_port: int = DEFAULT_PORT
     dataset_enabled: bool = False
     dataset_capture_confidence_enabled: bool = False
+    dataset_capture_width: int = 0
+    dataset_capture_height: int = 0
     dataset_directory: str = ""
     dataset_min_confidence: float = 0.50
     dataset_interval_ms: int = 1000
@@ -752,6 +757,11 @@ class Settings:
                                  ("occlusion_grace_ms", "occlusion_grace_frames")):
             if getattr(self, duration) < 0:
                 setattr(self, duration, max(0, round(getattr(self, frames) * 1000 / 60)))
+
+
+def gpu_capture_route(settings: Settings, provider: str) -> bool:
+    return (provider in {"auto", "dml", "trt"} and Path(settings.model_path).suffix.lower() == ".onnx"
+            and (settings.capture_source == "window" or settings.capture_source == "desktop" and settings.monitor > 0))
 
 
 SETTING_ENUMS = {
@@ -1614,6 +1624,10 @@ class DesktopOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._payload: dict = {}
+        self._capture_source = "desktop"
+        self._capture_window = ""
+        self._capture_monitor = 0
+        self._source_geometry: tuple[int, int, int, int] | None = None
         self._native_capture_geometry: tuple[int, int, int, int] | None = None
         self._session_active = False
         self._observation_expiry_ms = 150
@@ -1661,7 +1675,8 @@ class DesktopOverlay(QWidget):
         self._restore_window_state()
 
     def hideEvent(self, event) -> None:
-        self._topmost_timer.stop()
+        if not self._session_active or self._capture_source != "window":
+            self._topmost_timer.stop()
         self._expiry_timer.stop()
         super().hideEvent(event)
 
@@ -1684,8 +1699,12 @@ class DesktopOverlay(QWidget):
             self._topmost_timer.start()
 
     def _maintain_topmost(self) -> None:
-        if not self.isVisible() or not self._session_active:
+        if not self._session_active:
             self._topmost_timer.stop()
+            return
+        if self._capture_source == "window":
+            self.setVisible(self._position_from_frame())
+        if not self.isVisible():
             return
         if self._window_api is None:
             self.raise_()
@@ -1695,11 +1714,16 @@ class DesktopOverlay(QWidget):
         flags = 0x0001 | 0x0002 | 0x0010 | 0x0200  # NOSIZE, NOMOVE, NOACTIVATE, NOOWNERZORDER
         self._window_api.SetWindowPos(int(self.effectiveWinId()), -1, 0, 0, 0, 0, flags)
 
-    def apply_settings(self, settings: Settings, session_active: bool) -> None:
+    def apply_settings(self, settings: Settings, session_active: bool, capture_window: str = "") -> None:
         self._session_active = session_active and settings.desktop_overlay_enabled
-        if not self._session_active:
+        if (not self._session_active or self._capture_source != settings.capture_source
+                or self._capture_window != capture_window):
             self._payload = {}
+            self._source_geometry = None
             self._native_capture_geometry = None
+        self._capture_source = settings.capture_source
+        self._capture_window = capture_window
+        self._capture_monitor = settings.monitor
         self._observation_expiry_ms = max(1, min(2000, settings.output_max_observation_age_ms))
         self._labels = settings.desktop_overlay_labels
         self._status = settings.desktop_overlay_status
@@ -1709,7 +1733,7 @@ class DesktopOverlay(QWidget):
         self._scale = max(0.25, min(8.0, float(settings.desktop_overlay_scale)))
         self._capture_bounds = settings.desktop_overlay_capture_bounds
         self._show_fov = settings.overlay_fov
-        self._fixed_reference = not settings.crosshair_enabled
+        self._fixed_reference = self._capture_source != "desktop" or not settings.crosshair_enabled
         self._fov_shape = settings.fov_shape
         self._fov_radii = (settings.snap_radius, settings.near_radius, settings.acquisition_radius)
         self._palette = settings.desktop_overlay_palette if settings.desktop_overlay_palette in {"vapor", "contrast"} else "vapor"
@@ -1721,20 +1745,61 @@ class DesktopOverlay(QWidget):
         self._fov_color = configured_color(settings.desktop_overlay_fov_color, "#a481f1")
         self._text_color = configured_color(settings.desktop_overlay_text_color, "#dfe9f2")
         self.setWindowOpacity(max(0.15, min(1.0, settings.desktop_overlay_opacity / 100.0)))
+        visible = False
         if self._session_active:
-            self._position_for_capture(settings)
-        self.setVisible(self._session_active)
+            if self._capture_source == "desktop":
+                self._position_for_capture(settings)
+                visible = True
+            else:
+                visible = self._position_from_frame()
+        self.setVisible(visible)
+        if not self._session_active:
+            self._topmost_timer.stop()
         self._refresh_observation_expiry()
 
     def set_payload(self, payload: dict) -> None:
         self._payload = dict(payload)
-        try:
-            rect = tuple(int(payload[field]) for field in ("capture_left", "capture_top", "width", "height"))
-            if rect[2] > 0 and rect[3] > 0 and all(abs(value) <= 1000000 for value in rect):
-                self._set_physical_geometry(*rect)
-        except (KeyError, ValueError, TypeError, OverflowError):
-            pass
+        rect = tuple(payload.get(field) for field in ("capture_left", "capture_top", "width", "height"))
+        if (all(type(value) is int and abs(value) <= 1000000 for value in rect)
+                and rect[2] > 0 and rect[3] > 0):
+            if rect != self._source_geometry or not self.isVisible():
+                self._source_geometry = rect
+                positioned = self._position_from_frame()
+                if self._session_active:
+                    self.setVisible(positioned)
+                    if self._capture_source == "window" and not self._topmost_timer.isActive():
+                        self._topmost_timer.start()
         self._refresh_observation_expiry()
+
+    def _position_from_frame(self) -> bool:
+        if self._source_geometry is None:
+            return False
+        left, top, width, height = self._source_geometry
+        if self._capture_source == "window":
+            from window_capture import window_frame_origin
+            origin = window_frame_origin(self._capture_window)
+            if origin is None:
+                return False
+            left += origin[0]
+            top += origin[1]
+        elif self._capture_source in ("device", "file"):
+            # External video has frame coordinates only. Centre the captured
+            # pixels on the configured display and scale down to fit if needed.
+            screens = QGuiApplication.screens()
+            screen = (screens[self._capture_monitor - 1] if 0 < self._capture_monitor <= len(screens)
+                      else QGuiApplication.primaryScreen())
+            if screen is None:
+                return False
+            geometry = screen.geometry()
+            dpr = max(1.0, screen.devicePixelRatio())
+            display_width = round(geometry.width() * dpr)
+            display_height = round(geometry.height() * dpr)
+            scale = min(1.0, display_width / width, display_height / height)
+            width, height = max(1, round(width * scale)), max(1, round(height * scale))
+            left = geometry.x() + (display_width - width) // 2
+            top = geometry.y() + (display_height - height) // 2
+        self._set_physical_geometry(left, top, width, height)
+        return True
 
     def _refresh_observation_expiry(self) -> None:
         self._expiry_timer.stop()
@@ -2598,7 +2663,11 @@ class EngineBridge(QObject):
     @property
     def overlay_metadata_active(self) -> bool:
         return bool(self.active and not self.intentional_stop and self._settings
-                    and self._settings.capture_source == "desktop" and self._settings.desktop_overlay_enabled)
+                    and self._settings.desktop_overlay_enabled)
+
+    @property
+    def overlay_capture_window(self) -> str:
+        return getattr(self._settings, "_capture_window", "")
 
     @staticmethod
     def provider_label(provider: str) -> str:
@@ -2773,8 +2842,7 @@ class EngineBridge(QObject):
             return False
         native_field = self.LIVE_FIELD_ALIASES.get(field, field)
         if field == "desktop_overlay_enabled":
-            desktop_requested = self._settings is not None and self._settings.capture_source == "desktop" and value
-            value = bool(desktop_requested or getattr(self, "_api_observations", False))
+            value = bool(value or getattr(self, "_api_observations", False))
         if field == "class_policies":
             wire_value = policies_wire(value)
         elif field == "dataset_directory":
@@ -2904,6 +2972,7 @@ class EngineBridge(QObject):
         controller_host_session: ControllerHostSession | None = None,
         observe_only: bool = False,
         api_observations: bool = False,
+        *, executable: Path | None = None, notify=None,
     ) -> list[str]:
         validate_batch3(asdict(settings))
         if not (valid_frame_rate(settings.capture_fps, allow_source_rate=True) and valid_frame_rate(settings.inference_fps)):
@@ -2917,6 +2986,7 @@ class EngineBridge(QObject):
         validated_capture_settings(asdict(settings))
         from collection_limits import validate_limits
         validate_limits(asdict(settings))
+        validate_sample_size(vars(settings))
         validate_thresholds(settings.controller_trigger_press, settings.controller_trigger_release)
         # Once the Xbox One bridge has reserved Controller 1, the physical
         # pad moves to another XInput slot. Primary proxy mode must therefore
@@ -2995,6 +3065,9 @@ class EngineBridge(QObject):
             "--dataset-max-images", str(settings.dataset_max_images), "--dataset-max-mib", str(settings.dataset_max_mib),
             "--segmentation-mask-limit", str(settings.segmentation_mask_limit), "--segmentation-mask-threshold", str(settings.segmentation_mask_threshold),
         ]
+        if settings.dataset_capture_width or settings.dataset_capture_height:
+            args.extend(("--dataset-capture-width", str(settings.dataset_capture_width),
+                         "--dataset-capture-height", str(settings.dataset_capture_height)))
         if settings.capture_privacy_masks:
             args += ["--privacy-masks", privacy_wire(settings.capture_privacy_masks)]
         if settings.capture_source == "device":
@@ -3020,8 +3093,15 @@ class EngineBridge(QObject):
             args.extend(("--aim-setting", f"{field}={wire_value}"))
         args.append("--occlusion-handling" if settings.occlusion_handling else "--no-occlusion-handling")
         args.append("--manual-target-lock" if settings.manual_target_lock_enabled else "--no-manual-target-lock")
-        args.append("--cuda-graph-replay" if settings.cuda_graph_replay else "--no-cuda-graph-replay")
+        replay = settings.trt_native_graph_replay if provider == "trt" else settings.cuda_graph_replay
+        args.append("--cuda-graph-replay" if replay else "--no-cuda-graph-replay")
         args.append("--cuda-preprocess" if settings.cuda_preprocess else "--no-cuda-preprocess")
+        if settings.gpu_capture and gpu_capture_route(settings, provider):
+            from native_engine_layout import supports_gpu_capture
+            if executable is None or supports_gpu_capture(executable):
+                args.append("--gpu-capture")
+            elif notify is not None:
+                notify("This engine uses standard capture. Update the engine to use Keep capture on GPU.")
         args.append("--preview" if settings.preview_enabled else "--no-preview")
         if settings.preview_lossless:
             args.append("--preview-lossless")
@@ -3037,7 +3117,7 @@ class EngineBridge(QObject):
         args.append("--event-action" if settings.event_action_enabled and not False else "--no-event-action")
         args.append("--motion-compensation" if settings.motion_compensation_enabled and not False else "--no-motion-compensation")
         args.append("--event-action-requires-activation" if settings.event_action_requires_activation else "--event-action-independent")
-        if api_observations or (settings.capture_source == "desktop" and settings.desktop_overlay_enabled):
+        if api_observations or settings.desktop_overlay_enabled:
             args.append("--overlay-metadata")
         args.append("--dataset" if settings.dataset_enabled else "--no-dataset")
         args.append("--dataset-capture-confidence" if settings.dataset_capture_confidence_enabled else "--no-dataset-capture-confidence")
@@ -3074,7 +3154,8 @@ class EngineBridge(QObject):
                 self.message.emit("Crosshair detection requires capture exclusion for VaporLock windows. Turn it off to use screen centre.")
                 self.state_changed.emit("Stopped");self._release_manual_lock_event();self.startup_rejected.emit();return
         from native_engine_layout import (
-            supports_capture_controls, supports_lossless_preview, supports_mouse_host, supports_shared_preview,
+            supports_capture_controls, supports_dataset_capture_size, supports_lossless_preview,
+            supports_mouse_host, supports_shared_preview,
             supports_source_capture_rate,
         )
         while self._provider_index < len(self._providers):
@@ -3110,6 +3191,16 @@ class EngineBridge(QObject):
                 self._release_manual_lock_event()
                 self.startup_rejected.emit()
                 return
+            if ((self._settings.dataset_capture_width or self._settings.dataset_capture_height)
+                    and not supports_dataset_capture_size(executable)):
+                self.message.emit(f"The {self.provider_label(native_provider)} engine needs an update for custom training sample sizes.")
+                if self._settings.provider == "auto" and native_provider == provider:
+                    self._provider_index += 1
+                    continue
+                self.state_changed.emit("Stopped")
+                self._release_manual_lock_event()
+                self.startup_rejected.emit()
+                return
             self._source_capture_rate_supported = supports_source_capture_rate(executable)
             if self._settings.capture_fps == SOURCE_CAPTURE_RATE and not self._source_capture_rate_supported:
                 missing = (f"The {self.provider_label(native_provider)} engine needs an update for Source rate. "
@@ -3137,6 +3228,7 @@ class EngineBridge(QObject):
                     self._controller_host_session,
                     self._observe_only,
                     api_observations=bool(getattr(self,'_api_observations',False)),
+                    executable=executable, notify=self.message.emit,
                 )
             except (ValueError,OSError):
                 self.message.emit("Saved execution settings are unavailable. Review CPU placement or select System default before starting.")
@@ -4699,8 +4791,8 @@ class ControlCenter(QMainWindow):
         overlay_area.left_layout.addWidget(desktop)
         help_card = card("Preview & overlay")
         overlay_area.right_layout.addWidget(help_card)
-        help_card.body.addWidget(label("The on-screen overlay uses Desktop display capture. "
-                                       "Use Capture & Preview to change the annotated preview inside VaporLock.",
+        help_card.body.addWidget(label("The overlay follows the captured window. For a video device or file, it is centred on the selected display. "
+                                       "Use Capture & Preview for the annotated preview inside VaporLock.",
                                        "deskCardSubtitle", wrap=True))
         help_card.body.addWidget(link("Open diagnostics →", lambda: self.show_page("diagnostics")))
         overlay_area.left_layout.addStretch(1)
@@ -4767,9 +4859,17 @@ class ControlCenter(QMainWindow):
         self.setting(layout, "Capture rate", "Enter 0 to follow the source or type an FPS cap. You can type values above the slider range.", capture_rate)
 
     def _build_capture_performance(self, rate: QVBoxLayout, layout: QVBoxLayout) -> None:
+        from control_desk_ui import label
         detection_rate = self.range("inference_fps", 1, 120, 0, " fps")
         self._desk_capture_rates["inference_fps"] = detection_rate
         self.setting(rate, "Detection rate", "Set how often the model runs. Type a higher value if your model can keep up.", detection_rate)
+        self.gpu_capture_control = QCheckBox("Enabled")
+        self.gpu_capture_control.setAccessibleName("Keep capture on GPU")
+        self.gpu_capture_control.setChecked(self.settings.gpu_capture)
+        self.gpu_capture_control.toggled.connect(lambda enabled: self.change("gpu_capture", enabled))
+        self.setting(rate, "Keep capture on GPU", "On the next start, send compatible frames straight to the model on the same GPU.", self.gpu_capture_control)
+        self.gpu_capture_hint = label("", "deskFieldHint", dynamic=True, wrap=True)
+        rate.addWidget(self.gpu_capture_hint)
         self.setting(layout, "Frame skip", "Skip this many captured frames before the next detection pass.", self.range("frame_skip", 0, 60))
         self.section(layout, "ONNX Runtime")
         self.setting(layout, "Intra-operation threads", "0 lets ONNX Runtime choose automatically. A positive value caps work inside each model operation.", self.range("ort_intra_op_threads", 0, 64))
@@ -4836,9 +4936,8 @@ class ControlCenter(QMainWindow):
         return control
 
     def refresh_cuda_preprocess_controls(self) -> None:
+        self.refresh_gpu_capture_control()
         controls = self.findChildren(QCheckBox, "cudaPreprocessChoice")
-        if not controls:
-            return
         status = "other-provider"
         if self.settings.provider in {"cuda", "trt"}:
             status = self.engine_capabilities.request(
@@ -4874,6 +4973,43 @@ class ControlCenter(QMainWindow):
             control.setText("" if control.property("deskIconSwitch") else self.t(control.property("graphTitle")))
             control.setToolTip(self.t(graph_detail))
             control.blockSignals(blocked)
+
+        trt_graph = self.settings.provider == "trt" and Path(self.settings.model_path).suffix.lower() != ".cloud"
+        trt_graph_available = trt_graph and getattr(self.engine_capabilities, "trt_native_graph_replay", None) is True
+        if not trt_graph:
+            trt_graph_detail = "Select TensorRT RTX with an ONNX model to use native replay."
+        elif trt_graph_available:
+            trt_graph_detail = "TensorRT RTX manages graph capture and replay after restart. Unsupported models use standard TensorRT RTX."
+        elif status == "checking":
+            trt_graph_detail = "Checking this engine's native replay support…"
+        else:
+            trt_graph_detail = "Native replay is unavailable in this TensorRT RTX engine."
+        for control in self.findChildren(QCheckBox, "trtNativeGraphChoice"):
+            blocked = control.blockSignals(True)
+            control.setEnabled(trt_graph_available)
+            control.setChecked(self.settings.trt_native_graph_replay)
+            control.setToolTip(self.t(trt_graph_detail))
+            control.blockSignals(blocked)
+
+    def refresh_gpu_capture_control(self) -> None:
+        if not hasattr(self, "gpu_capture_hint"):
+            return
+        settings = self.settings
+        available = gpu_capture_route(settings, settings.provider)
+        self.gpu_capture_control.setEnabled(available)
+        if self.gpu_capture_control.isChecked() != settings.gpu_capture:
+            self.gpu_capture_control.setChecked(settings.gpu_capture)
+        if not available:
+            detail = "Choose an ONNX model with Automatic, DirectML or TensorRT RTX and capture a single display or window."
+        elif settings.provider == "trt" and not settings.cuda_preprocess:
+            detail = "Enable GPU preprocessing for TensorRT RTX to receive frames on the GPU."
+        elif settings.capture_privacy_masks or (settings.capture_source == "desktop" and settings.crosshair_enabled):
+            detail = "Hidden areas and crosshair matching require standard capture. Diagnostics shows the path in use."
+        elif settings.preview_enabled or settings.dataset_enabled:
+            detail = "On the next start, compatible models receive GPU frames. Preview and training collection can still copy the pixels they need."
+        else:
+            detail = "Applies on the next start. Matching-size float models on the capture GPU can skip the CPU copy. Diagnostics shows the path in use."
+        self.gpu_capture_hint.setText(self.t(detail))
 
     def model_page(self) -> QWidget:
         page, layout = self.new_page("Models & Profiles", "Choose a detection model and backend for the next session.")
@@ -4964,6 +5100,10 @@ class ControlCenter(QMainWindow):
         self.acceleration_detail.setWordWrap(True)
         self.setting(layout, "Inference provider", "Automatic prefers DirectML. ONNX can fall back to CPU; .cloud uses the chosen provider without silent fallback. .cloud supports CPU, DirectML and CUDA; TensorRT is ONNX-only.", provider_control)
         layout.addWidget(self.acceleration_detail)
+        native_replay = QCheckBox("Enable TensorRT RTX native replay")
+        native_replay.setObjectName("trtNativeGraphChoice")
+        native_replay.toggled.connect(lambda enabled: self.change("trt_native_graph_replay", enabled))
+        self.setting(layout, "TensorRT RTX native replay", "Reduce model launch overhead after the next session starts.", native_replay)
         repair = QPushButton("Runtime repair…")
         repair.clicked.connect(self.open_runtime_repair)
         self.setting(layout, "Native engine files", "Check or restore the files used by the selected inference engine.", repair)
@@ -5463,7 +5603,7 @@ class ControlCenter(QMainWindow):
         # Older interface clients can use either binding on this same switch.
         self._discrete_registry.register('discrete.desktop_overlay_visible.1', 'desktop_overlay_visible', desktop_enabled)
         self._discrete_registry.register('discrete.desktop_overlay_enabled.1', 'desktop_overlay_enabled', desktop_enabled)
-        self.setting(desktop, "Desktop overlay", "Show the click-through overlay during Desktop display capture. The global overlay shortcut controls this same switch.", self.feature_control(desktop_enabled))
+        self.setting(desktop, "Desktop overlay", "Show the click-through overlay while capture is active. The global overlay shortcut controls this same switch.", self.feature_control(desktop_enabled))
         desktop_layout = QComboBox()
         for title, value in (("Minimal selected target", "minimal"), ("Standard", "standard"), ("Diagnostics", "diagnostics")):
             desktop_layout.addItem(title, value)
@@ -6386,7 +6526,7 @@ class ControlCenter(QMainWindow):
         qualification_label.setBuddy(qualification)
         capture_gate_row.addWidget(qualification)
         capture_gate_row.addWidget(qualification_label, 1)
-        self.setting(collection, 'Detection condition', 'Save the full current image. Targeting and later annotation use their own settings.', capture_gate)
+        self.setting(collection, 'Detection condition', 'Use detections from the active session to decide when to save a sample.', capture_gate)
         confidence = QDoubleSpinBox()
         confidence.setRange(1.0, 100.0)
         confidence.setDecimals(4)
@@ -6400,8 +6540,19 @@ class ControlCenter(QMainWindow):
         confidence.valueChanged.connect(lambda percent: self.change('dataset_min_confidence', percent / 100.0))
         self.dataset_capture_confidence_editor = confidence
         self._numeric_registry.register_capture_percent(confidence)
-        self.setting(collection, 'Minimum capture confidence', 'Save the full current image when the highest confidence in the live detection feed meets this threshold. Detections filtered out of the live feed cannot trigger capture. Annotation has its own settings.', confidence)
-        capture_help = QLabel('Save the full current image. Targeting and later annotation use their own settings.')
+        self.setting(collection, 'Minimum capture confidence', 'Save when the highest confidence in the live detection feed meets this threshold. Detections filtered out of the feed cannot trigger capture. Annotation has its own settings.', confidence)
+        for name, title in zip(SAMPLE_SIZE_FIELDS, ('Sample width', 'Sample height')):
+            dimension = QSpinBox()
+            dimension.setObjectName(name)
+            dimension.setRange(0, MAX_SAMPLE_DIMENSION)
+            dimension.setSuffix(' px')
+            dimension.setSpecialValueText(self.t('Match detection'))
+            dimension.setAccessibleName(self.t(title))
+            dimension.setKeyboardTracking(False)
+            dimension.setValue(getattr(self.settings, name))
+            dimension.valueChanged.connect(lambda value, field=name: self.change(field, value))
+            self.setting(collection, title, 'Use Match detection to keep this dimension from the detection frame.', dimension)
+        capture_help = QLabel('Samples use source pixels around the detection area. Size changes apply when you next start capture.')
         capture_help.setWordWrap(True)
         capture_help.setObjectName('detail')
         collection.addWidget(capture_help)
@@ -6468,19 +6619,12 @@ class ControlCenter(QMainWindow):
         annotation_refresh.clicked.connect(self.refresh_model_library)
         annotation_layout.addWidget(annotation_refresh)
         self.setting(annotation, "Annotation model", "Choose a discovered local ONNX model for later label creation. Use the current detection model when no separate model is selected.", annotation_row)
-        self.setting(annotation, "Agreement passes", "Compare original, mirrored, and exposure-adjusted views. Keep only same-class boxes that agree across every view. One pass uses the original image.", self.range("dataset_annotation_passes", 1, 10, 0))
+        self.setting(annotation, "Agreement passes", "Compare original, mirrored, and exposure-adjusted views. Suggestions from any view are kept for review. One pass uses the original image.", self.range("dataset_annotation_passes", 1, 10, 0))
         self.setting(annotation, "Annotation confidence", "Discard model outputs below this confidence while creating reviewable YOLO labels.", self.range("dataset_annotation_confidence", 0.01, 0.99, 2))
-        self.setting(annotation, "Agreement overlap", "Minimum same-class overlap required for repeated annotation passes to keep an object.", self.range("dataset_annotation_iou", 0.05, 0.99, 2))
+        self.setting(annotation, "Agreement overlap", "Minimum overlap for a suggestion to count as stable across views. Disagreements stay in the review queue.", self.range("dataset_annotation_iou", 0.05, 0.99, 2))
         self.setting(annotation, "NMS overlap threshold", "Suppress duplicate boxes in annotation results. Lower values remove more overlaps. Different classes remain separate.", self.range("dataset_annotation_nms_iou", 0.01, 0.99, 2))
         from batch7_ui import add_annotation_mode
         add_annotation_mode(self,annotation)
-        delete_empty = self.dataset_delete_empty = QCheckBox('Delete unannotated images')
-        delete_empty.setEnabled(not self.settings.dataset_annotation_additive)
-        delete_empty.setChecked(self.settings.dataset_annotation_delete_unannotated)
-        delete_empty.toggled.connect(lambda state: self.change('dataset_annotation_delete_unannotated', state))
-        self._discrete_registry.register('discrete.dataset_annotation_delete_unannotated.1', 'dataset_annotation_delete_unannotated', delete_empty)
-        self.setting(annotation_source.body, 'Delete unannotated images',
-            'Removes images with no final labels after every annotation pass succeeds. Failed, cancelled, and previously labelled images are preserved.', delete_empty)
         from annotation_suite_ui import add_effects_controls, add_ultralytics_tab
         add_effects_controls(self, annotation_effects.body, 'dataset')
         from mission_layout import WrappedPath
@@ -6496,6 +6640,8 @@ class ControlCenter(QMainWindow):
         self.dataset_annotation_button = annotate
         self.setting(annotation, "Run annotation", "Create YOLO labels in the background. The control center and active capture session remain usable while it runs.", annotate)
         self.setting(archive, "Validation split", "Fraction of annotated images placed in the validation split when the archive is built.", self.range("dataset_export_val_split", 0.01, 0.50, 2))
+        self.dataset_include_provisional = QCheckBox("Include stable automatic labels")
+        self.setting(archive, "Automatic labels", "Include matching multi-view positive suggestions. Imported positives and current reviewed labels are included automatically.", self.dataset_include_provisional)
         package = QPushButton("Build Ultralytics ZIP")
         package.setProperty('missionIcon', 'package')
         package.clicked.connect(self.package_dataset)
@@ -6899,7 +7045,7 @@ class ControlCenter(QMainWindow):
         )
         layout=global_controls.body
         self.setting(layout, "Start or stop capture", "Starts a ready capture session or stops the currently running native engine.", self.feature_control(self.shortcut_editor("hotkey_start_stop")))
-        self.setting(layout, "Show or hide desktop overlay", "Toggles the Desktop overlay switch. On-screen guides and annotations appear during Desktop display capture.", self.feature_control(self.shortcut_editor("hotkey_toggle_overlay")))
+        self.setting(layout, "Show or hide desktop overlay", "Toggles the Desktop overlay switch. On-screen guides and annotations appear during capture.", self.feature_control(self.shortcut_editor("hotkey_toggle_overlay")))
         self.setting(layout, "Emergency stop", "Immediately stops the native capture engine and disables all output for the current session.", self.feature_control(self.shortcut_editor("hotkey_emergency_stop")))
         self.setting(layout, "Switch to next profile", "Stops an active capture session before loading the next local profile, so the control center and native engine never disagree about active settings.", self.feature_control(self.shortcut_editor("hotkey_next_profile")))
         self.setting(layout, "Pin or release current target", "Sends an immediate request to the native engine. Manual target lock must be enabled and an active target must exist.", self.feature_control(self.shortcut_editor("hotkey_toggle_target_lock")))
@@ -7005,7 +7151,8 @@ class ControlCenter(QMainWindow):
         pipeline = card("Pipeline status")
         live.left_layout.addWidget(pipeline)
         self._desk_pipeline_status = {}
-        for key, caption in (("capture", "Capture"), ("detection", "Detection"), ("output", "Output device")):
+        for key, caption in (("capture", "Capture"), ("capture_source", "Active capture source"),
+                             ("detection", "Detection"), ("output", "Output device")):
             row = QHBoxLayout()
             row.addWidget(label(caption, "deskFieldLabel"), 1)
             value = label("—", "deskStatusValue", dynamic=True, wrap=True)
@@ -7235,6 +7382,8 @@ class ControlCenter(QMainWindow):
         if field in {'dataset_max_images', 'dataset_max_mib'}:
             from collection_limits import validate_limits
             validate_limits({field: value})
+        if field in SAMPLE_SIZE_FIELDS:
+            validate_sample_size({field: value})
         if field in {'controller_trigger_press', 'controller_trigger_release'}:
             validate_thresholds(value if field.endswith('_press') else self.settings.controller_trigger_press,
                                 value if field.endswith('_release') else self.settings.controller_trigger_release)
@@ -7314,8 +7463,11 @@ class ControlCenter(QMainWindow):
             if sample is not None and field in sample.SETTINGS_FIELDS:
                 sample.settings = self.settings
                 sample.update()
-            if field == "cuda_graph_replay":
+            if field in {"cuda_graph_replay", "trt_native_graph_replay"}:
                 self.refresh_cuda_preprocess_controls()
+            if field in {"gpu_capture", "capture_source", "monitor", "cuda_preprocess", "preview_enabled",
+                         "dataset_enabled", "capture_privacy_masks", "crosshair_enabled"}:
+                self.refresh_gpu_capture_control()
             if field in {"confidence", "acquire_confidence", "retain_confidence"}:
                 self.refresh_target_confidence_summary()
             if field.endswith(('_effects_enabled','_effects_extra_copies')):
@@ -7787,6 +7939,12 @@ class ControlCenter(QMainWindow):
                 return validated_capture_field(field, value)
             except ValueError:
                 return None
+        if field in SAMPLE_SIZE_FIELDS:
+            try:
+                validate_sample_size({field: value})
+            except ValueError:
+                return None
+            return value
         current = getattr(self.settings, field)
         if field in SETTING_ENUMS and value not in SETTING_ENUMS[field]:
             return None
@@ -9194,6 +9352,7 @@ class ControlCenter(QMainWindow):
 
     def pipeline_diagnostic_text(self):
         from pipeline_tools import finite
+        from session_diagnostics import WGC_MIN_UPDATE_INTERVAL_MS, capture_label, capture_transport_metrics, is_window_capture
 
         values = self.pipeline_display_metrics()
         def number(key, unit):
@@ -9221,40 +9380,90 @@ class ControlCenter(QMainWindow):
             resized = data.get('model_input_resized')
             if type(resized) is bool:
                 lines.append(self.t('Model input resized' if resized else '1:1 model input (no resizing)'))
-        source_rate = data.get('capture_dxgi_update_fps')
-        if finite(source_rate):
-            lines.append(self.tf('DXGI desktop updates: {rate}/s', rate=f'{source_rate:.1f}'))
-        coalesced_rate = data.get('capture_dxgi_coalesced_fps')
-        if finite(coalesced_rate):
-            lines.append(self.tf('DXGI updates combined before acquisition: {rate}/s', rate=f'{coalesced_rate:.1f}'))
+        reason = data.get('capture_recovery_reason')
+        recovery = capture_label('capture_recovery_reason', reason)
+        if reason != 'none' and recovery:
+            lines.append(self.tf('Capture recovery: {reason}', reason=self.t(recovery)))
+        transport = capture_transport_metrics(data)
+        if WGC_MIN_UPDATE_INTERVAL_MS in transport:
+            interval = transport[WGC_MIN_UPDATE_INTERVAL_MS]
+            display = self.t('Unavailable') if interval is None else f'{interval:g} ms'
+            lines.append(self.tf('Windows minimum capture interval: {interval}', interval=display))
+        if 'capture_wgc_discarded_frames' in transport:
+            skipped = transport['capture_wgc_discarded_frames'] + transport.get('capture_wgc_replaced_frames', 0)
+            lines.append(self.tf('Older window frames skipped by VaporLock: {count}', count=skipped))
+        gpu_active = transport.get('gpu_capture_active')
+        gpu_requested = transport.get('gpu_capture_requested')
+        if gpu_active is True:
+            lines.append(self.t('GPU capture active'))
+        elif gpu_requested is True:
+            completed = data.get('inference_total')
+            using_pixels = gpu_active is False and type(completed) is int and completed > 0
+            lines.append(self.t('GPU capture requested · Last inference used CPU pixels' if using_pixels else 'GPU capture requested'))
+        elif gpu_requested is False:
+            lines.append(self.t('GPU capture off'))
+        if 'gpu_capture_frames' in transport and (gpu_requested is True or transport['gpu_capture_frames'] > 0):
+            lines.append(self.tf('Frames processed with GPU capture: {count}', count=transport['gpu_capture_frames']))
+        if data.get('capture_backend') == 'dxgi':
+            desktop_updates = data.get('capture_dxgi_update_fps')
+            combined = data.get('capture_dxgi_coalesced_fps')
+            if finite(desktop_updates) and finite(combined):
+                lines.append(self.tf('DXGI desktop updates: {rate}/s', rate=f'{desktop_updates:.1f}') + ' · ' +
+                    self.tf('DXGI updates combined before acquisition: {rate}/s', rate=f'{combined:.1f}'))
         graph_active = data.get('cuda_graph_replay_active')
         if type(graph_active) is bool and self.engine.active_provider == 'cuda' and data.get('model') == 'loaded':
             lines.append(self.t('CUDA Graph replay active' if graph_active else 'Standard CUDA inference'))
+        if self.engine.active_provider == 'trt' and data.get('model') == 'loaded':
+            from session_diagnostics import TRT_NATIVE_REPLAY_LABELS
+            replay_state = data.get('trt_native_graph_status')
+            replay_label = TRT_NATIVE_REPLAY_LABELS.get(replay_state) if type(replay_state) is str else None
+            if replay_label is not None:
+                lines.append(self.t(replay_label))
 
         timing = data.get('timing')
         if not isinstance(timing, dict):
             timing = {}
-        for key, caption in (
+        def add_timing(keys):
+            for key, caption in keys:
+                sample = timing.get(key)
+                if not isinstance(sample, dict) or type(sample.get('count')) is not int or sample['count'] <= 0:
+                    continue
+                median, p95 = sample.get('p50_ms'), sample.get('p95_ms')
+                if finite(median) and finite(p95):
+                    lines.append(self.tf('{stage}: {median} ms median · {p95} ms p95',
+                        stage=self.t(caption), median=f'{median:.1f}', p95=f'{p95:.1f}'))
+        if is_window_capture(data):
+            add_timing((('capture_wall', 'Window capture total'),
+                        ('capture_wgc_dequeue', 'Window frame dequeue and surface access'),
+                        ('capture_wgc_readback', 'Window staging copy and GPU wait'),
+                        ('capture_wgc_cpu_copy', 'Window CPU pixel copy')))
+        add_timing((
             ('observation_interval', 'Fresh frame interval'),
             ('capture_rate_wait', 'Capture pacing wait'),
             ('capture_rate_overshoot', 'Capture timer overshoot'),
             ('capture_acquire', 'Capture wait'),
             ('capture_dxgi_readback', 'DXGI readback wait'),
             ('capture_dxgi_cpu_copy', 'DXGI CPU pixel copy'),
-            ('model', 'Model execution'),
             ('post_tracking_work', 'Post-tracking work'),
             ('completion_interval', 'Inference completion interval'),
             ('observation_age', 'Frame age after tracking'),
-        ):
-            sample = timing.get(key)
-            if not isinstance(sample, dict) or type(sample.get('count')) is not int or sample['count'] <= 0:
-                continue
-            median, p95 = sample.get('p50_ms'), sample.get('p95_ms')
-            if finite(median) and finite(p95):
-                lines.append(self.tf('{stage}: {median} ms median · {p95} ms p95',
-                    stage=self.t(caption), median=f'{median:.1f}', p95=f'{p95:.1f}'))
+        ))
+        if 'cloud_round_trip' in timing:
+            lines.append(self.t('.cloud timing'))
+            add_timing((
+                ('cloud_round_trip', 'Native detector round trip'),
+                ('cloud_worker_prediction', 'Worker prediction total'),
+                ('preprocess', 'Worker preprocessing'),
+                ('model', 'Worker model execution'),
+                ('postprocess', 'Worker postprocessing'),
+                ('cloud_result_preparation', 'Worker result and mask preparation'),
+                ('cloud_native_decode', 'Native result and mask decoding'),
+                ('cloud_transport', 'Remaining pipe, scheduling and header work'),
+            ))
+        else:
+            add_timing((('model', 'Model execution'),))
         coalesced = data.get('capture_dxgi_coalesced_frames')
-        if type(coalesced) is int and coalesced >= 0:
+        if data.get('capture_backend') == 'dxgi' and type(coalesced) is int and coalesced >= 0:
             lines.append(self.tf('DXGI updates combined since start: {count}', count=coalesced))
         frame_skip = data.get('inference_explicit_skip_total')
         rate_limited = data.get('inference_rate_limited_total')
@@ -9314,7 +9523,8 @@ class ControlCenter(QMainWindow):
             completed(ProbeResult(False, "Open Model Library → Runtime repair to update the native engine."))
             return
         safe.model_path = str(resolve_product_path(settings.model_path))
-        arguments = EngineBridge.arguments_for(safe, provider, observe_only=True)
+        arguments = EngineBridge.arguments_for(safe, provider, observe_only=True, executable=executable,
+                                              notify=lambda message: self.log("INFO", message))
         if inspection: arguments.append('--inspect-model')
         def finished(result):
             if probe in self._model_probes: self._model_probes.remove(probe)
@@ -9546,25 +9756,48 @@ class ControlCenter(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
-    def dataset_review_manifest_path(self) -> Path:
-        return self.dataset_root_for_tools() / ".vaporlock-review.json"
+    def load_dataset_review_status(self, root: Path, images: list[Path]):
+        from annotation_labels import MAX_BYTES
+        from annotation_output import read_bytes
+        from annotation_review import MANIFEST_NAME, MAX_MANIFEST_BYTES, approval_label_matches, parse_manifest
+        from dataset_transaction import snapshot_file
 
-    def load_dataset_review_decisions(self) -> dict[str, str]:
-        path = self.dataset_review_manifest_path()
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-            decisions = raw.get("decisions", {}) if isinstance(raw, dict) else {}
-            return {str(key): str(value) for key, value in decisions.items() if value in {"accepted", "rejected"}}
-        except (OSError, json.JSONDecodeError):
-            return {}
-
-    def save_dataset_review_decisions(self) -> None:
-        path = self.dataset_review_manifest_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        payload = {"schema_version": 1, "decisions": self.dataset_review_decisions}
-        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        path = root / MANIFEST_NAME
+        manifest = parse_manifest(read_bytes(path, MAX_MANIFEST_BYTES) if path.is_file() else b'{}')
+        decisions = manifest.get("decisions", {})
+        approvals = manifest.get("approvals", {})
+        effective = {}
+        stale = set()
+        old_digests = getattr(self, "_dataset_review_digests", {})
+        digests = {}
+        for image in images:
+            key = self.dataset_review_key(image)
+            decision = decisions.get(key)
+            if decision == "rejected":
+                effective[key] = decision
+            elif decision == "accepted":
+                approval = approvals.get(key)
+                try:
+                    if not isinstance(approval, dict) or not approval_label_matches(
+                        approval, read_bytes(self.dataset_review_label_path(image), MAX_BYTES)
+                    ):
+                        stale.add(key)
+                        continue
+                    # Exact label checks are cheap. Cache image hashes across
+                    # queue refreshes so approving the next image stays fast.
+                    stat = image.stat()
+                    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                    old = old_digests.get(image)
+                    entry = old if old and old[0] == identity else (identity, snapshot_file(image)["sha256"])
+                    digests[image] = entry
+                    if approval.get("imageSHA256") == entry[1]:
+                        effective[key] = decision
+                    else:
+                        stale.add(key)
+                except (OSError, ValueError):
+                    stale.add(key)
+        self._dataset_review_digests = digests
+        return effective, stale, manifest.get("annotation_evidence", {})
 
     def dataset_review_key(self, image: Path) -> str:
         try:
@@ -9586,20 +9819,21 @@ class ControlCenter(QMainWindow):
                 selected_image = previous_records[previous_row]
         root = self.dataset_root_for_tools()
         images = root / "images"
-        self.dataset_review_decisions = self.load_dataset_review_decisions()
         self.dataset_review_records = sorted(
             (item for item in images.rglob("*") if item.is_file() and item.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}),
             key=lambda item: item.name.casefold(),
         ) if images.is_dir() else []
+        self.dataset_review_decisions, stale_approvals, annotation_evidence = self.load_dataset_review_status(
+            root, self.dataset_review_records)
         from dataset_review_priority import load_priorities, review_order, signals_for
-        priorities = load_priorities(root)
+        priorities = load_priorities(root, annotation_evidence=annotation_evidence)
         signals = {image: signals_for(priorities, self.dataset_review_key(image), image)
                    for image in self.dataset_review_records} if priorities else {}
         if priorities:
             self.dataset_review_records.sort(key=lambda image: review_order(
                 self.dataset_review_decisions.get(self.dataset_review_key(image), ""), signals[image]))
         reasons = {key: self.t(value) for key, value in {
-            "disagreement": "Models disagree", "uncertain": "Near confidence threshold",
+            "disagreement": "Predictions disagree", "uncertain": "Prediction needs review",
             "rare": "Rare class", "unreadable": "Image could not be read",
         }.items()}
         markers = {key: self.t(value) for key, value in {
@@ -9614,6 +9848,8 @@ class ControlCenter(QMainWindow):
         for row, image in enumerate(self.dataset_review_records):
             decision = self.dataset_review_decisions.get(self.dataset_review_key(image), "")
             details = [reasons[signal] for signal in signals.get(image, ())] if not decision else []
+            if self.dataset_review_key(image) in stale_approvals:
+                details.insert(0, self.t("Approval expired. Review again."))
             label = " · ".join([markers.get(decision, markers[""]), image.name, *details])
             tooltip = " · ".join(details)
             if same_order:
@@ -9962,13 +10198,39 @@ class ControlCenter(QMainWindow):
         row = self.dataset_review_list.currentRow() if hasattr(self, "dataset_review_list") else -1
         if row < 0 or row >= len(getattr(self, "dataset_review_records", [])):
             return
-        key = self.dataset_review_key(self.dataset_review_records[row])
-        if status:
-            self.dataset_review_decisions[key] = status
-        else:
-            self.dataset_review_decisions.pop(key, None)
-        self.save_dataset_review_decisions()
+        from batch4_guard import editable
+        from review_document import displayed_document_is_current, update_decision
         selected = self.dataset_review_records[row]
+        document = getattr(self, "_review_document", None)
+        background_confirmed = False
+        if status == "accepted":
+            if not displayed_document_is_current(self, document):
+                self.dataset_review_preview.notice("Refresh the image and its labels before approving.")
+                return
+            if not document.rows:
+                answer = QMessageBox.question(self, self.t("Confirm background"),
+                    self.t("Does this image contain none of the objects in the dataset classes?"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                background_confirmed = True
+
+        def authorize():
+            return (editable(self, stopped=True) and self.dataset_review_list.currentRow() == row
+                    and self.dataset_review_records[row] == selected
+                    and (status != "accepted" or displayed_document_is_current(self, document)))
+
+        try:
+            result = update_decision(self.dataset_root_for_tools(), selected, status,
+                document=document, background_confirmed=background_confirmed, authorize=authorize)
+        except (OSError, ValueError) as error:
+            self.log("WARN", str(error))
+            self.dataset_review_preview.notice("Review decision could not be saved. Refresh and try again.")
+            return
+        if result["cleanup_pending"]:
+            self.dataset_review_preview.notice("Decision saved. Refresh to finish pending cleanup.")
+            return
         if advance:
             ordered = self.dataset_review_records[row+1:] + self.dataset_review_records[:row]
             selected = next((image for image in ordered
@@ -10569,8 +10831,13 @@ class ControlCenter(QMainWindow):
                         images=payload.get('images', 0), prioritized=payload.get('prioritized', 0)))
                 elif event == "packaged":
                     self.dataset_worker_status.setText(self.tf("Ultralytics ZIP ready: {archive}", archive=Path(str(payload.get('archive', ''))).name))
+                    if "reviewed" in payload:
+                        self.dataset_worker_status.setText(self.dataset_worker_status.text() + "\n" + self.tf(
+                            "{reviewed} reviewed · {imported} imported · {provisional} automatic · {excluded} excluded",
+                            reviewed=payload.get("reviewed", 0), imported=payload.get("imported", 0),
+                            provisional=payload.get("provisional", 0), excluded=payload.get("excluded", 0)))
                     if payload.get("warning"):
-                        self.dataset_worker_status.setText(self.dataset_worker_status.text() + " " + str(payload["warning"]))
+                        self.dataset_worker_status.setText(self.dataset_worker_status.text() + "\n" + str(payload["warning"]))
                     self.log("INFO", f"Dataset archive created: {payload.get('archive', '')}")
                 elif event == "error":
                     process.setProperty("vaporlock_reported_error", True)
@@ -10751,8 +11018,6 @@ class ControlCenter(QMainWindow):
             arguments.append("--additive")
         elif self.settings.dataset_annotation_replace:
             arguments.append("--replace")
-        if self.settings.dataset_annotation_delete_unannotated:
-            arguments.append('--delete-unannotated')
         from annotation_suite_ui import effect_arguments, confirm_local_effects
         try:
             arguments.extend(effect_arguments(self.settings,'dataset'))
@@ -10771,7 +11036,10 @@ class ControlCenter(QMainWindow):
     def package_dataset(self) -> None:
         root = self.dataset_root_for_tools()
         self.dataset_worker_status.setText(self.t("Building Ultralytics ZIP…"))
-        self.start_dataset_worker(["package", "--dataset", str(root), "--val-split", str(self.settings.dataset_export_val_split)])
+        arguments = ["package", "--dataset", str(root), "--val-split", str(self.settings.dataset_export_val_split)]
+        if self.dataset_include_provisional.isChecked():
+            arguments.append("--include-provisional")
+        self.start_dataset_worker(arguments)
 
     def refresh_readiness(self) -> None:
         provider = self.engine.provider_label(self.settings.provider)
@@ -11006,6 +11274,8 @@ class ControlCenter(QMainWindow):
                     "require_native_pixels": model.get("requireNativePixels", False),
                     "monitor": capture.get("monitor", 0 if capture.get("surface") == "all" else 1), "region_x": region[0], "region_y": region[1], "region_width": region[2], "region_height": region[3], "capture_fps": capture.get("fps", SOURCE_CAPTURE_RATE),
                     "inference_fps": performance.get("inferenceFps", 30), "frame_skip": performance.get("frameSkipping", 0), "ort_intra_op_threads": performance.get("ortIntraOpThreads", 0), "ort_inter_op_threads": performance.get("ortInterOpThreads", 0), "cuda_graph_replay": performance.get("cudaGraphReplay", True), "cuda_preprocess": performance.get("cudaPreprocess", True),
+                    "trt_native_graph_replay": performance.get("trtNativeGraphReplay", False),
+                    "gpu_capture": capture.get("gpuCapture", False),
                     "match_iou": tracking.get("matchIou", 0.30), "max_missed": tracking.get("maxLostFrames", 18), "smoothing": tracking.get("smoothing", 0.35), "box_smoothing": tracking.get("boxSmoothing", 0.25), "anchor_smoothing": tracking.get("anchorSmoothing", 0.65), "anchor_settle_radius": tracking.get("anchorSettleRadius", 2.0), "predict_lost": tracking.get("predictLost", tracking.get("predictionSeconds", 0.05) > 0), "prediction_lead_ms": tracking.get("predictionLeadMs", 50), "prediction_limit_ms": tracking.get("predictionLimitMs", 500), "occlusion_handling": tracking.get("occlusionHandling", True), "occlusion_grace_frames": tracking.get("occlusionGraceFrames", 12), "occlusion_reacquire_radius": tracking.get("occlusionReacquireRadius", 180),
                     "strategy": strategy_names.get(selection.get("strategy", "center"), 0), "acquisition_radius": selection.get("acquisitionRadius", 420),
                     "near_radius": selection.get("nearRadius", 180), "snap_radius": selection.get("snapRadius", 48), "retention_radius": selection.get("retentionRadius", 540), "fov_shape": selection.get("fovShape", "circle"), "switching": selection.get("switchingHysteresis", 0.18), "lock_persistence_ms": selection.get("lockPersistenceMs", 900), "lost_target_timeout": selection.get("lostTargetTimeoutFrames", 12), "minimum_track_age": selection.get("minimumTrackAge", 2), "anchor_mode": selection.get("anchorMode", "center"), "anchor_x": selection.get("anchorOffsetX", 0.0), "anchor_y": selection.get("anchorOffsetY", 0.0), "watchlist": selection.get("watchlist", ""),
@@ -11014,6 +11284,7 @@ class ControlCenter(QMainWindow):
                     "gain": movement.get("gain", 0.18), "max_step": movement.get("maxStep", 24), "deadzone": movement.get("deadzone", 8), "movement_smoothing": movement.get("smoothing", 0.35), "output_rate": movement.get("outputRate", 120), "invert_x": movement.get("invertX", False), "invert_y": movement.get("invertY", False), "response_curve": movement.get("responseCurve", "linear"),
                     "preview_enabled": visuals.get("enabled", True), "preview_fps": visuals.get("fps", 5), "preview_quality": visuals.get("quality", 80),
                     "overlay_enabled": overlay.get("enabled", True), "overlay_boxes": overlay.get("boxes", True), "overlay_motion": overlay.get("motion", True), "overlay_fov": overlay.get("fov", True), "overlay_segmentation_masks": overlay.get("segmentationMasks", True), "segmentation_mask_limit": overlay.get("segmentationMaskLimit", 8), "segmentation_mask_threshold": overlay.get("segmentationMaskThreshold", 0.50),
+                    "dataset_capture_width": dataset.get("captureWidth", 0), "dataset_capture_height": dataset.get("captureHeight", 0),
                     "dataset_enabled": dataset.get("enabled", False), "dataset_capture_confidence_enabled": dataset.get("captureConfidenceEnabled", False), "dataset_directory": dataset.get("directory", ""), "dataset_min_confidence": dataset.get("minConfidence", 0.50), "dataset_interval_ms": dataset.get("intervalMs", 1000), "dataset_capture_requires_activation": dataset.get("captureRequiresActivation", True), "dataset_jpeg_quality": dataset.get("jpegQuality", 92), "dataset_annotation_model": dataset.get("annotationModel", ""), "dataset_annotation_passes": dataset.get("annotationPasses", 2), "dataset_annotation_confidence": dataset.get("annotationConfidence", 0.55), "dataset_annotation_iou": dataset.get("annotationIou", 0.85), "dataset_annotation_replace": dataset.get("annotationReplace", False), "dataset_export_val_split": dataset.get("exportValSplit", 0.15),
                 }
             allowed = {field: raw[field] for field in Settings.__dataclass_fields__ if field in raw}
@@ -11122,7 +11393,10 @@ class ControlCenter(QMainWindow):
     def update_model_start_feedback(self, state: str) -> None:
         previous = getattr(self, '_last_engine_state', '')
         if state.startswith('Starting'):
-            if (self.engine.active_provider == 'cuda' and self.settings.cuda_graph_replay
+            if (self.engine.active_provider == 'trt' and self.settings.trt_native_graph_replay
+                    and Path(self.settings.model_path).suffix.lower() == '.onnx'):
+                self.show_model_selection_status('Loading the selected model and preparing TensorRT RTX native replay.', {})
+            elif (self.engine.active_provider == 'cuda' and self.settings.cuda_graph_replay
                     and Path(self.settings.model_path).suffix.lower() == '.onnx'):
                 self.show_model_selection_status('Loading the selected model and preparing CUDA Graph replay.', {})
             else:
@@ -11328,7 +11602,8 @@ class ControlCenter(QMainWindow):
             with QSignalBlocker(switch):
                 switch.setChecked(enabled)
             switch.setText(self.t("On" if enabled else "Off"))
-        self.desktop_overlay.apply_settings(self.settings, self.engine.overlay_metadata_active)
+        self.desktop_overlay.apply_settings(self.settings, self.engine.overlay_metadata_active,
+                                            getattr(self.engine, "overlay_capture_window", ""))
 
     def apply_live_setting_result(self, accepted: bool) -> None:
         self._profile_change_suffix = 'live changes applied' if accepted else 'live change not applied'
@@ -11468,7 +11743,8 @@ class ControlCenter(QMainWindow):
             "collection_cleanup_pending", "collection_retirement_pending", "collection_qualification_unavailable")
         counts = ("collection_saved", "collection_dropped", "collection_owned_bgra_bytes", "collection_highwater_bgra_bytes")
         errors = ("none", "invalid-configuration", "frame-limit", "file-cleanup-pending",
-            "root-cleanup-pending", "root-unavailable", "sample-not-committed", "writer-unavailable")
+            "root-cleanup-pending", "root-unavailable", "sample-not-committed",
+            "sample-size-unavailable", "gpu-readback", "writer-unavailable")
         if (type(data) is not dict or data.get("collection_status_known") is not True
                 or any(type(data.get(key)) is not bool for key in booleans)
                 or any(type(data.get(key)) is not int or not 0 <= data[key] <= 2**53-1 for key in counts)
@@ -11495,6 +11771,10 @@ class ControlCenter(QMainWindow):
             text += "\n" + self.t("Capture settings are invalid. Review confidence, interval and quality.")
         elif data["collection_error"] == "root-unavailable":
             text += "\n" + self.t("Collection storage is unavailable. Review the dataset folder.")
+        elif data["collection_error"] == "sample-size-unavailable":
+            text += "\n" + self.t("The source cannot provide the requested sample size. Choose smaller dimensions in Training Data.")
+        elif data["collection_error"] == "gpu-readback":
+            text += "\n" + self.t("The captured image could not be read from the GPU for saving.")
         elif data["collection_error"] != "none":
             text += "\n" + self.t("Collection sample could not be saved.")
         elif data["collection_qualification_unavailable"]:
