@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(VaporLock
-    VERSION 2.0.5
+    VERSION 2.0.6
     DESCRIPTION "ONNX-based user-controlled aim assistance"
     LANGUAGES CXX)
 

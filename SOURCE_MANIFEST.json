@@ -25,7 +25,7 @@
     {
       "path": "CMakeLists.txt",
       "bytes": 30439,
-      "sha256": "d499d91c9f93c644a68bf0bfe10768746fd2289ed37f375f5951607386e0adcc"
+      "sha256": "528a8b731585edf5dd40786ba88428064707975fe0fce1ed5f6c51cec8f7edea"
     },
     {
       "path": "CMakePresets.json",
@@ -75,7 +75,7 @@
     {
       "path": "aim-testing-suite/CMakeLists.txt",
       "bytes": 3399,
-      "sha256": "e003de4ec5a7f040271b637add7addbefb26b989e968cd0934582fc435743a07"
+      "sha256": "d8a694c59793080f70e6e63c21063146c3283821821adaee13f667272e5871bc"
     },
     {
       "path": "aim-testing-suite/LICENSE",
@@ -12454,8 +12454,8 @@
     },
     {
       "path": "docs/RELEASE_NOTES.md",
-      "bytes": 12477,
-      "sha256": "59d58c140c22adbcd984a7c76e02f22da361ba99fe9645b4bf0a83dd99c70504"
+      "bytes": 12472,
+      "sha256": "b8647eb49c3d2e3b6cb2d52e7ad7f663fe61814c49acba6df3f0c7dd8c488e29"
     },
     {
       "path": "docs/settings-guide/source.html",
@@ -12525,7 +12525,7 @@
     {
       "path": "product_version.txt",
       "bytes": 7,
-      "sha256": "39074ceee603fa5addba75dca5f3ff16615784db351bfe14d9a0575a2e49f3de"
+      "sha256": "55bf189b8df791d660c9f77a742c9e8131774cc81a2c30c0e942b4efd414d2d9"
     },
     {
       "path": "requirements-community.txt",
@@ -14099,7 +14099,7 @@
     }
   ],
   "file_count": 2819,
-  "total_source_bytes": 48990346,
+  "total_source_bytes": 48990341,
   "limitations": [
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",

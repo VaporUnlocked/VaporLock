@@ -1,6 +1,6 @@
 # VaporLock Community release notes
 
-## Unreleased
+## 2.0.6
 
 - **Local annotation** keeps detections found in later views and flags
   disagreements for review. It preserves reviewed labels and leaves images
