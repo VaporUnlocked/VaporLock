@@ -505,14 +505,14 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Les images sont enregistrées, mais le dossier d’étiquettes est vide</h3>
-          <p>Choisissez un <strong>Modèle d’annotation</strong> dans Collecte et lancez <strong>Annoter les images capturées</strong>. L’annotateur accepte un modèle <code>.onnx</code> local ; sans modèle distinct, il utilise le modèle de détection actuel.</p>
+          <p>Dans la suite d’annotation des données d’entraînement, choisissez un modèle ONNX principal et, si nécessaire, des modèles supplémentaires. Lancez ensuite l’annotation des images capturées. L’onglet Ultralytics dispose de sa propre sélection.</p>
           <p>Surveillez la tâche en arrière-plan. Sans détections admissibles, vérifiez le modèle, la confiance d’annotation ou le chevauchement d’accord. Ne baissez pas les seuils uniquement pour produire des étiquettes : examinez d’abord plusieurs images dans Révision.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
           <h3>L’annotateur manque des objets que le modèle détecte</h3>
           <ol>
             <li>Vérifiez que le bon modèle est choisi et que ses classes correspondent aux images.</li>
-            <li>Essayez <strong>Passes d’accord</strong> sur <code>1</code> pour voir le résultat de l’image originale. Davantage de passes exige que les cadres de même classe concordent entre les vues modifiées.</li>
+            <li>Chaque passage peut apporter une voix par objet. Avec deux modèles et deux passages chacun, il faut 2 détections concordantes sur 4. Avec trois modèles et trois passages chacun, il en faut 6 sur 9. Augmenter le nombre de passages par modèle augmente le total et le nombre de voix requis.</li>
             <li>Ajustez prudemment la <strong>Confiance d’annotation</strong> et le <strong>Chevauchement d’accord</strong>, puis examinez les résultats dans Révision.</li>
           </ol>
           <p>Activez <strong>Remplacer les étiquettes existantes</strong> uniquement si vous souhaitez écraser celles déjà enregistrées dans ce jeu de données.</p>

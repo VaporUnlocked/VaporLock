@@ -64,7 +64,8 @@ class IdentityUnavailable(ValueError):
     pass
 
 
-def model_identity(path, *, cancelled=lambda: False, seconds=30, max_bytes=2*1024**3, allow_external=True):
+def model_identity(path, *, cancelled=lambda: False, seconds=30, max_bytes=2*1024**3, allow_external=True,
+                   guard_dependency=None):
     """Hash ONNX and bounded local tensor dependencies; no compatibility claim.
 
     Wire field numbers follow the public ONNX schema (onnx/onnx.proto).
@@ -169,6 +170,8 @@ def model_identity(path, *, cancelled=lambda: False, seconds=30, max_bytes=2*102
     closure=[]; total=before.st_size
     for relative in sorted(dependencies):
         dependency=path.parent/relative
+        if guard_dependency is not None:
+            guard_dependency(dependency)
         for part in (dependency,*dependency.parents):
             if part.is_symlink() or getattr(part.lstat(),'st_file_attributes',0)&0x400:
                 raise IdentityUnavailable('External tensor cannot traverse reparse points')

@@ -30,6 +30,7 @@ import onnxruntime as ort
 from PIL import Image, ImageEnhance, ImageOps
 from dataset_storage import atomic_text, commit_annotations, dataset_lock, recover_annotations
 from dataset_transaction import AnnotationCommitUncertain
+from annotation_selection import MAX_RUNS
 from annotation_provider import BACKENDS, AnnotationProviderError, create_annotation_session
 
 
@@ -108,11 +109,11 @@ def iou(left: tuple[float, float, float, float], right: tuple[float, float, floa
     return overlap / max(1e-9, area - overlap)
 
 
-def nms(items: list[Annotation], threshold: float) -> list[Annotation]:
+def nms(items: list[Annotation], threshold: float, *, priority=lambda item: item.score) -> list[Annotation]:
     if type(threshold) not in (int,float) or not .01 <= threshold <= .99:
         raise ValueError('Invalid annotation NMS threshold.')
     kept: list[Annotation] = []
-    for item in sorted(items, key=lambda item: item.score, reverse=True):
+    for item in sorted(items, key=priority, reverse=True):
         if not any(item.class_id == accepted.class_id and iou(item.box, accepted.box) >= threshold for accepted in kept):
             kept.append(item)
     return kept
@@ -133,7 +134,15 @@ def input_image(path: Path, width: int, height: int, nchw: bool, input_type: str
             image = source.convert("RGB")
     if pass_index % 2:
         image = ImageOps.mirror(image)
-    if pass_index >= 2:
+    if pass_index >= 10:
+        # Interleave brighter/darker views across two independent sequences;
+        # late runs should not all repeat the same darkest exposure.
+        view = 1 + (pass_index - 10) // 2
+        gain = .78 + .44 * ((view * .618033988749895) % 1)
+        offset = 20 * (((view * .414213562373095) % 1) - .5)
+        table = [max(0, min(255, round(value * gain + offset))) for value in range(256)]
+        image = image.point(table * 3)
+    elif pass_index >= 2:
         # Distinct, geometry-preserving exposure views supplement mirrored views.
         image = ImageEnhance.Brightness(image).enhance(max(0.5, 1.0 - 0.04 * (pass_index // 2)))
     source_width, source_height = image.size
@@ -483,26 +492,27 @@ def class_mapping(existing: list[str], model: list[str]) -> tuple[list[str], dic
 
 
 def run_annotation(args: argparse.Namespace) -> int:
-    from annotation_output import plain,held_directory
-    from dataset_transaction import HeldFile
-    import hashlib
+    from annotation_output import plain
+    from annotation_model_identity import held_annotation_model_hashes
     root=plain(args.dataset)
     if getattr(args,'expected_source_signature',None):
         from annotation_preview import source_signature
         if source_signature(root)!=args.expected_source_signature:
             raise ValueError('Annotation sources changed. Refresh the effects preview.')
-    model=plain(args.model)
-    args.dataset=str(root);args.model=str(model)
-    with held_directory(model.parent),HeldFile(model,read_only=True) as held_model:
-        model_hash=hashlib.sha256();size=0
-        for block in held_model.blocks():
-            size+=len(block)
-            if size>1024**3:raise ValueError('Annotation model exceeds the supported byte limit.')
-            model_hash.update(block)
-        expected=getattr(args,'expected_model_sha256',None)
-        if expected is not None and expected!=model_hash.hexdigest():raise ValueError('Annotation model changed.')
-        args.annotation_model_sha256=model_hash.hexdigest()
-        return _run_annotation(args)
+    paths = [plain(name) for name in (args.model, *getattr(args, 'additional_model', []))]
+    extra_hashes = getattr(args, 'expected_additional_model_sha256', [])
+    if (extra_hashes or getattr(args, 'expected_model_sha256', None)) and len(extra_hashes) != len(paths) - 1:
+        raise ValueError('Annotation model selection changed. Refresh the preview.')
+    expected = [getattr(args, 'expected_model_sha256', None), *(extra_hashes or [None] * (len(paths) - 1))]
+    check_cancel = getattr(args, 'check_cancel', lambda: None)
+    with held_annotation_model_hashes(paths, check_cancel=check_cancel) as hashes:
+        for model, digest, expected_hash in zip(paths, hashes, expected):
+            if expected_hash is not None and expected_hash != digest:
+                raise ValueError(f'Annotation model changed: {model.name}. Refresh the preview.')
+        args.dataset = str(root)
+        args.annotation_model_sha256 = hashes[0]
+        args.annotation_model_hashes = hashes
+        return _run_annotation(args, paths)
 
 
 def _decode_batch_image(outputs, model_names, args, geometry, width, height, output_format, coordinate_units, pass_index):
@@ -526,15 +536,114 @@ def _decode_batch_image(outputs, model_names, args, geometry, width, height, out
     return annotations
 
 
-def _run_annotation(args: argparse.Namespace) -> int:
+@dataclass
+class AnnotationModel:
+    session: ort.InferenceSession
+    input_name: str
+    input_type: str
+    width: int
+    height: int
+    nchw: bool
+    batch_size: int
+    batch_reason: str
+    fixed_batch: int | None
+    class_names: list[str]
+    output_format: str
+    coordinate_units: str
+    mapping: dict[int, int] = field(default_factory=dict)
+
+
+def _load_annotation_model(path, args):
+    from annotation_batch import batch_plan
+    started = time.monotonic()
+    session, backend = create_annotation_session(ort, str(path), getattr(args, 'provider', 'auto'))
+    emit('provider', requested=backend.requested, selected=backend.selected, model=path.name,
+         providers=backend.active_providers, attempts=backend.attempts,
+         device_index=backend.device_index, node_execution_verified=False,
+         initialization_ms=round((time.monotonic() - started) * 1000, 1))
+    meta = next((item for item in session.get_inputs()
+                 if len(item.shape) == 4 and 3 in (item.shape[1], item.shape[3])), None)
+    if meta is None:
+        raise ValueError(f'{path.name} needs a four-dimensional NCHW or NHWC three-channel image input.')
+    shape = meta.shape
+    nchw = shape[1] == 3
+    height, width = (shape[2], shape[3]) if nchw else (shape[1], shape[2])
+    width = width if type(width) is int and width > 0 else 640
+    height = height if type(height) is int and height > 0 else 640
+    batch_size, reason = batch_plan(shape, getattr(args, 'batch_size', 1), width, height,
+                                    1 if meta.type == 'tensor(uint8)' else 4)
+    metadata = session.get_modelmeta().custom_metadata_map
+    output_format = getattr(args, 'output_format', 'auto')
+    if output_format == 'auto' and str(metadata.get('end2end', '')).casefold() in ('true', '1'):
+        output_format = 'end-to-end'
+    units = getattr(args, 'coordinate_units', 'auto')
+    if units == 'auto':
+        units = metadata.get('coordinate_units', 'pixels')
+    if units not in ('pixels', 'normalized'):
+        raise ValueError(f'{path.name} coordinate_units must be pixels or normalized.')
+    return AnnotationModel(session, meta.name, meta.type, width, height, nchw, batch_size, reason,
+                           shape[0] if type(shape[0]) is int else None, parse_names(session), output_format, units)
+
+
+def _collect_model_batch(group, model, model_index, remap, args, pass_index, check_cancel, retained_bytes):
+    from annotation_batch import run_pass, MAX_DECODED_BYTES
+    tensors, geometry = [], []
+    for item in group:
+        tick = time.monotonic()
+        tensor, *transform = input_image(item['image'], model.width, model.height, model.nchw,
+                                        model.input_type, pass_index)
+        tensors.append(tensor)
+        geometry.append(transform)
+        item['timing']['preprocess_ms'] += (time.monotonic() - tick) * 1000
+    tick = time.monotonic()
+    outputs = run_pass(model.session, model.input_name, tensors, model.fixed_batch)
+    inference_ms = (time.monotonic() - tick) * 1000 / len(group)
+    for item, values, transform in zip(group, outputs, geometry):
+        check_cancel()
+        tick = time.monotonic()
+        view = _decode_batch_image(values, model.class_names, args, transform, model.width,
+                                   model.height, model.output_format, model.coordinate_units, pass_index)
+        # Budget retained Python objects/vertices as well as dense arrays.
+        retained_bytes += 96 + sum(640 + 128 * len(box.polygon)
+            + (box.mask_coefficients.nbytes if box.mask_coefficients is not None else 0) for box in view)
+        if retained_bytes > MAX_DECODED_BYTES:
+            raise ValueError('Annotation evidence exceeds the batch memory limit. Use fewer runs or a smaller batch.')
+        if remap:
+            for box in view:
+                box.class_id = model.mapping[box.class_id]
+        item['model_views'][model_index].append(view)
+        item['timing']['inference_ms'] += inference_ms
+        item['timing']['postprocess_ms'] += (time.monotonic() - tick) * 1000
+    return retained_bytes
+
+
+def _collect_annotation_views(group, models, args, offset, image_count, runs_per_model):
+    retained_bytes = 0
+    check_cancel = getattr(args, 'check_cancel', lambda: None)
+    total_passes = len(models) * runs_per_model
+    for pass_index in range(runs_per_model):
+        for model_index, model in enumerate(models):
+            for start in range(0, len(group), model.batch_size):
+                check_cancel()
+                retained_bytes = _collect_model_batch(group[start:start + model.batch_size], model, model_index,
+                    len(models) > 1, args, pass_index, check_cancel, retained_bytes)
+            emit('annotation_stage', stage='annotating', current=offset + 1, total=image_count,
+                 pass_current=pass_index * len(models) + model_index + 1, passes=total_passes)
+
+
+def _run_annotation(args: argparse.Namespace, paths: list[Path]) -> int:
+    from annotation_review import effective_runs_per_model, required_run_votes
+    runs_per_model = effective_runs_per_model(len(paths), args.passes)
+    total_passes = runs_per_model * len(paths)
+    run_counts = dict(requested_runs_per_model=args.passes, runs_per_model=runs_per_model,
+                      passes_per_image=total_passes)
+    if len(paths) > 1:
+        run_counts['required_votes'] = required_run_votes(len(paths), runs_per_model)
     root = Path(os.path.abspath(args.dataset))
     images = root / "images"
     labels = root / "labels"
-    model = Path(args.model).resolve()
     if not images.is_dir():
         raise ValueError(f"No source images folder exists at: {images}")
-    if not model.is_file() or model.suffix.lower() != ".onnx":
-        raise ValueError(f"The annotation model is not an existing .onnx file: {model}")
     from annotation_output import MAX_IMAGE_BYTES, digest
     from dataset_transaction import snapshot_bytes
 
@@ -571,31 +680,17 @@ def _run_annotation(args: argparse.Namespace) -> int:
             emit('complete', images=0, annotated=0, removed=0, protected=len(all_image_paths),
                  failed=0, cleanup_pending=False, classes=dataset_class_names(root),
                  segmentation=True, additive=additive, preserved_labels=0, added_labels=0,
-                 suppressed_labels=0)
+                 suppressed_labels=0, **run_counts)
             return 0
     if not args.replace and not additive and labels.exists() and any(labels.glob("*.txt")):
         raise ValueError("Annotation labels already exist. Enable replace labels to overwrite them.")
     emit('annotation_stage', stage='initializing')
-    initialized_at = time.monotonic()
-    session, backend = create_annotation_session(ort, str(model), getattr(args, 'provider', 'auto'))
-    emit('provider', requested=backend.requested, selected=backend.selected,
-         providers=backend.active_providers, attempts=backend.attempts,
-         device_index=backend.device_index, node_execution_verified=False,
-         initialization_ms=round((time.monotonic()-initialized_at)*1000, 1))
-    input_meta = next((item for item in session.get_inputs() if len(item.shape) == 4 and (item.shape[1] == 3 or item.shape[3] == 3)), None)
-    if input_meta is None:
-        raise ValueError("The annotation model needs one four-dimensional NCHW or NHWC three-channel image input.")
-    shape = input_meta.shape
-    nchw = shape[1] == 3
-    nhwc = shape[3] == 3
-
-    def static_dimension(value: object, fallback: int = 640) -> int:
-        return int(value) if isinstance(value, int) and value > 0 else fallback
-
-    height = static_dimension(shape[2 if nchw else 1])
-    width = static_dimension(shape[3 if nchw else 2])
-    model_names = parse_names(session)
+    models = []
+    for path in paths:
+        getattr(args, 'check_cancel', lambda: None)()
+        models.append(_load_annotation_model(path, args))
     original_labels = {}
+    observed_labels = {}
     if local_annotation or additive:
         classes_path = root / 'classes.txt'
         classes_snapshot, classes_bytes = (
@@ -624,20 +719,13 @@ def _run_annotation(args: argparse.Namespace) -> int:
             if local_annotation else dataset_class_names(root)
         )
         existing_names = extend_class_names(existing_classes, highest_label_class(labels))
-    if existing_names and not model_names:
-        raise ValueError("This model has no class-name metadata. Use a model with class names when annotating an existing class map.")
-    names, mapping = class_mapping(existing_names, model_names)
-    metadata = session.get_modelmeta().custom_metadata_map
-    output_format = getattr(args, "output_format", "auto")
-    if output_format == "auto" and str(metadata.get("end2end", "")).casefold() in ("true", "1"):
-        output_format = "end-to-end"
-    coordinate_units = getattr(args, "coordinate_units", "auto")
-    if coordinate_units == "auto":
-        coordinate_units = metadata.get("coordinate_units", "pixels")
-    if coordinate_units not in ("pixels", "normalized"):
-        raise ValueError("Model coordinate_units must be pixels or normalized.")
+    names = existing_names
+    for path, model in zip(paths, models):
+        if not model.class_names and (names or len(models) > 1):
+            raise ValueError(f'{path.name} has no class-name metadata. Named classes are required to match models or an existing dataset.')
+        names, model.mapping = class_mapping(names, model.class_names)
+    from annotation_evidence import merge_views, merge_model_views
     if local_annotation:
-        from annotation_evidence import merge_views
         from dataset_review_priority import image_revision
     highest_class = -1
     staged_labels: dict[Path, str] = {}
@@ -657,12 +745,13 @@ def _run_annotation(args: argparse.Namespace) -> int:
             or type(value) is not str or re.fullmatch('[0-9a-f]{64}',value) is None
             for name,value in expected_samples.items())):
         raise ValueError('Invalid effects preview samples.')
-    emit("started", images=len(image_paths), classes=names, model=model.name)
-    from annotation_batch import batch_plan, run_pass, MAX_DECODED_BYTES
-    batch_size, batch_reason = batch_plan(shape, getattr(args,'batch_size',1), width, height,
-                                         1 if getattr(input_meta,'type','')=='tensor(uint8)' else 4)
-    fixed_size = shape[0] if type(shape[0]) is int else None
-    emit('annotation_batch', requested=getattr(args,'batch_size',1), effective=batch_size, reason=batch_reason)
+    emit("started", images=len(image_paths), classes=names, model=paths[0].name,
+         models=[path.name for path in paths], **run_counts)
+    from annotation_batch import MAX_DECODED_BYTES
+    batch_size = max(model.batch_size for model in models)
+    for path, model in zip(paths, models):
+        emit('annotation_batch', requested=getattr(args, 'batch_size', 1), effective=model.batch_size,
+             reason=model.batch_reason, model=path.name if len(models) > 1 else None)
     for offset in range(0,len(image_paths),batch_size):
         group=[]; decoded_bytes=0; encoded_bytes=0
         try:
@@ -692,39 +781,25 @@ def _run_annotation(args: argparse.Namespace) -> int:
                     if decoded_bytes > MAX_DECODED_BYTES: raise ValueError('Annotation decoded-image batch memory limit exceeded.')
                     decoded_image=encoded_image.convert('RGB')
                 group.append(dict(path=path,image=decoded_image,snapshot=image_snapshot,label_snapshot=label_snapshot,
-                                  protected=protected_label,label_bytes=label_bytes,started=image_started,passes=[],
+                                  protected=protected_label,label_bytes=label_bytes,started=image_started,model_views=[[] for _ in models],
+                                  size=decoded_image.size,
                                   revision=image_revision(path) if local_annotation else None,
                                   timing={'load_ms':(time.monotonic()-image_started)*1000,'preprocess_ms':0.,'inference_ms':0.,'postprocess_ms':0.}))
-            for pass_index in range(max(1,args.passes)):
-                getattr(args,'check_cancel',lambda:None)()
-                tensors=[];geometry=[]
-                for item in group:
-                    tick=time.monotonic()
-                    prepared=input_image(item['image'],width,height,nchw,getattr(input_meta,'type','tensor(float)'),pass_index)
-                    tensors.append(prepared[0]);geometry.append(prepared[1:])
-                    item['geometry']=prepared[1:]
-                    item['timing']['preprocess_ms']+=(time.monotonic()-tick)*1000
-                tick=time.monotonic(); outputs=run_pass(session,input_meta.name,tensors,fixed_size)
-                inference_ms=(time.monotonic()-tick)*1000/len(group)
-                for item,values,transform in zip(group,outputs,geometry):
-                    tick=time.monotonic()
-                    item['passes'].append(_decode_batch_image(values,model_names,args,transform,width,height,output_format,coordinate_units,pass_index))
-                    item['timing']['inference_ms']+=inference_ms
-                    item['timing']['postprocess_ms']+=(time.monotonic()-tick)*1000
-                del tensors,outputs
-                emit('annotation_stage',stage='annotating',current=offset+1,total=len(image_paths),
-                     pass_current=pass_index+1,passes=max(1,args.passes))
+            _collect_annotation_views(group, models, args, offset, len(image_paths), runs_per_model)
         finally:
             for item in group:item['image'].close()
         for position,item in enumerate(group):
             getattr(args,'check_cancel',lambda:None)()
             index=offset+position+1; path=item['path']; label_path=labels/f'{path.stem}.txt'
             image_snapshot=item['snapshot'];label_snapshot=item['label_snapshot'];protected_label=item['protected']
-            protected+=int(protected_label);image_started=item['started'];timing=item['timing'];all_passes=item['passes']
-            source_width,source_height=item['geometry'][-2:]
+            protected+=int(protected_label);image_started=item['started'];timing=item['timing'];all_passes=item['model_views'][0]
+            source_width,source_height=item['size']
             tick = time.monotonic()
             evidence = None
-            if local_annotation:
+            if len(models) > 1:
+                consensus, evidence = merge_model_views(item['model_views'], args.consensus_iou,
+                                                       source_size=item['size'])
+            elif local_annotation:
                 consensus, evidence = merge_views(
                     all_passes, args.consensus_iou, source_size=(source_width, source_height)
                 )
@@ -750,7 +825,12 @@ def _run_annotation(args: argparse.Namespace) -> int:
             # Consensus may shift boxes into overlap; remapping can merge classes.
             # End-to-end models also receive this explicit final-label suppression.
             candidates = len(consensus)
-            consensus = finalize_annotations(consensus, mapping, args.nms_iou)
+            if len(models) > 1:
+                votes = {id(box): count for box, count in zip(consensus, evidence['support'])}
+                consensus = nms(consensus, args.nms_iou, priority=lambda box: (votes[id(box)], box.score))
+                evidence['support'] = [votes[id(box)] for box in consensus]
+            else:
+                consensus = finalize_annotations(consensus, models[0].mapping, args.nms_iou)
             if evidence is not None and len(consensus) != candidates and 'uncertain' not in evidence['signals']:
                 evidence['signals'].append('uncertain')
             timing['consensus_ms'] = (time.monotonic()-tick)*1000
@@ -780,7 +860,16 @@ def _run_annotation(args: argparse.Namespace) -> int:
                 if unchanged or missed_existing:
                     if missed_existing:
                         protected += 1
+                    if len(models) > 1:
+                        # Retain new review hints without changing the authorship
+                        # or export eligibility of the existing label bytes.
+                        review.setdefault('annotation_observations', {})[key] = dict(
+                            evidence, revision=item['revision'],
+                            **content_approval(image_snapshot['sha256'], item['label_bytes']),
+                        )
+                        observed_labels[label_path] = label_snapshot
                 else:
+                    review.get('annotation_observations', {}).pop(key, None)
                     if additive and 'uncertain' not in evidence['signals']:
                         evidence['signals'].append('uncertain')
                     evidence_records[key] = dict(
@@ -799,7 +888,7 @@ def _run_annotation(args: argparse.Namespace) -> int:
                 elif not (delete_empty and protected_label and not rows):
                     staged_labels[label_path] = label_text
             emit("progress", current=index, total=len(image_paths), file=path.name, annotations=len(consensus), segmentation=sum(bool(item.polygon) for item in consensus),
-                 passes=max(1,args.passes), timing={key:round(value,1) for key,value in timing.items()},
+                 passes=total_passes, timing={key:round(value,1) for key,value in timing.items()},
                  elapsed_ms=round((time.monotonic()-image_started)*1000,1))
     names = extend_class_names(names, highest_class)
     # IDs already in the dataset never change meaning. Publish the append-only
@@ -823,10 +912,11 @@ def _run_annotation(args: argparse.Namespace) -> int:
         from annotation_output import held_directory
         source_guards.enter_context(held_directory(images))
         if additive:
-            for label,(expected,_data) in original_labels.items():
-                if label not in updates and expected is not None:
-                    if source_guards.enter_context(HeldFile(label,read_only=True)).snapshot()!=expected:
-                        raise ValueError('Existing labels changed during annotation.')
+            observed_labels.update((label, expected) for label, (expected, _) in original_labels.items()
+                                   if label not in updates and expected is not None)
+        for label, expected in observed_labels.items():
+            if source_guards.enter_context(HeldFile(label, read_only=True)).snapshot() != expected:
+                raise ValueError('Existing labels changed during annotation.')
         removal_paths={item['image'] for item in removals}
         for path,snapshot in source_snapshots.items():
             if path in removal_paths:continue  # transaction holds/rechecks its removal handles
@@ -837,7 +927,7 @@ def _run_annotation(args: argparse.Namespace) -> int:
             expected_updates={p:v for p,v in expected_labels.items() if p in updates})
     emit("complete", images=len(image_paths), annotated=annotated, removed=result['removed'],
          protected=protected, failed=0, cleanup_pending=result['cleanup_pending'], classes=names, segmentation=True,
-         additive=additive, preserved_labels=preserved_total, added_labels=added_total, suppressed_labels=suppressed_total)
+         additive=additive, preserved_labels=preserved_total, added_labels=added_total, suppressed_labels=suppressed_total, **run_counts)
     if getattr(args, 'variations_enabled', False):
         if result['cleanup_pending']:
             emit('effects_skipped', code='RECOVERY_REQUIRED', labels_committed=True)
@@ -1005,8 +1095,11 @@ def variation_options(args):
         strength=args.variation_strength, effects=tuple(args.variation_effects), extra_copies=args.extra_copies).validate()
 
 
-def add_annotation_arguments(parser):
+def add_annotation_arguments(parser, *, ensemble=False):
     parser.add_argument('--model', required=True)
+    if ensemble:
+        parser.add_argument('--additional-model', action='append', default=[])
+        parser.add_argument('--expected-additional-model-sha256', action='append', default=[])
     parser.add_argument('--provider', choices=BACKENDS, default='auto')
     parser.add_argument('--batch-size', type=int, choices=(1,2,4,8), default=1)
     parser.add_argument('--passes', type=int, default=2)
@@ -1041,13 +1134,13 @@ def command_parser():
     add_annotation_arguments(priority)
     annotate = commands.add_parser('annotate')
     annotate.add_argument('--dataset', required=True)
-    add_annotation_arguments(annotate)
+    add_annotation_arguments(annotate, ensemble=True)
     annotate.add_argument('--replace', action='store_true')
     annotate.add_argument('--additive', action='store_true')
     annotate.add_argument('--delete-unannotated', action='store_true')
     preview = commands.add_parser('platform-preview')
     preview.add_argument('--dataset', required=True)
-    add_annotation_arguments(preview)
+    add_annotation_arguments(preview, ensemble=True)
     preview.add_argument('--owner', required=True)
     preview.add_argument('--cloud-dataset', required=True)
     preview.add_argument('--limit', type=int, default=100)
@@ -1086,7 +1179,7 @@ def main() -> int:
         if args.command in ('annotate','platform-preview'):
             variation_options(args)
             if args.command=='platform-preview' and args.batch_size!=1: raise ValueError('Cloud annotation batch size must be 1.')
-            if (not 1 <= args.passes <= 10 or not .01 <= args.confidence <= .99
+            if (not 1 <= args.passes <= MAX_RUNS or not .01 <= args.confidence <= .99
                     or not .05 <= args.consensus_iou <= .99 or not .01 <= args.nms_iou <= .99):
                 raise ValueError('Invalid annotation settings.')
         if args.command.startswith('platform-'):

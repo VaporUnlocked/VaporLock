@@ -60,6 +60,22 @@ feed against **Minimum capture confidence** before saving a sample. Privacy
 masks keep their positions in the source frame. Check the wider area for
 sensitive content when enlarging samples.
 
+## Annotate with multiple models
+
+In **Training Data → Annotation Suite**, choose a primary ONNX model and add
+the other models you want to use. The **Ultralytics** annotation tab has its
+own selection. Set the number of runs each model makes on each image. For
+example, three models with four runs each perform twelve inferences per image.
+
+VaporLock matches each object by class and position in the original image.
+Every run that finds it counts once, including later runs from the same
+model. With two models, run each at least twice and require half of all runs
+to agree. With three or more, each model runs at least as many times as there
+are models, and the box needs 60% of all runs, rounded up. Three models with
+three runs each need six matching detections out of nine. Five matches leave
+the box in local Review, where dashed amber outlines show its position and
+vote count.
+
 ## Build from source
 
 Requires Windows x64, Python 3.12 x64, CMake 3.24+, and an installed Visual Studio
@@ -158,6 +174,35 @@ and SHA-256, and never loads the downloaded checkpoint.
 
 The refresh command regenerates local safety inventories. No original publisher key or
 historical official-build authorization is required for your changes.
+
+## Magic Auto-Tune
+
+Open **Models & Profiles → Profiles → Magic Auto-Tune** with your model and
+usual optic selected. Choose your practice window, face a textured wall and
+switch back to the game during the three-second countdown. Follow the input
+instructions shown for your output device.
+
+The tuner measures camera response and times your capture and inference
+pipeline. It compares profiles on stationary, moving, crossing, hidden and
+distant simulated targets. A separate practice check measures settling on a
+stationary dummy. **Review all profile settings** shows the evidence for each
+change and identifies settings that need a different test or a user choice.
+After verification, **Save tuned copy** creates a new profile. Select that
+copy to use **Recheck camera response** or **Restore before Auto-Tune**.
+
+## True Capture
+
+During a regular Control or Observe session, True Capture saves a lossless PNG when
+the active model detects a box at **95% confidence or higher**. It saves at most
+one image every **120 ms**. The matching YOLO label file contains the qualifying
+boxes from that image. These are model predictions and can be reviewed before training.
+
+Find the images under `captures/true detect/images` in your VaporLock folder,
+the matching text files in `labels`, and the class list in `captures/true detect/classes.txt`.
+True Capture starts enabled. Its switch and saved-image count are in
+**Training Data → Collection**. The ordinary source-image collector has its own switch.
+If the drive cannot keep up, the counter shows how many captures were skipped.
+Normal Stop lets pending image and label pairs finish writing.
 
 ## Capture rate
 

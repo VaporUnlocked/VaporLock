@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QEvent,Qt,QRectF,QPointF,Signal
-from PySide6.QtGui import QColor,QGuiApplication,QImage,QPainter,QPen
+from PySide6.QtGui import QBitmap,QColor,QGuiApplication,QImage,QPainter,QPen,QRegion
 from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QComboBox,QSpinBox,QDialogButtonBox)
 from batch4_geometry import anchor_point,anchor_offsets,region_pixels,region_offsets,enumerate_displays
@@ -51,6 +51,7 @@ class TargetingSample(QWidget):
         self.settings = settings
         resource_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
         self.artwork = QImage(str(resource_root / "assets/targeting-sample.png"))
+        self.body_bounds = self.silhouette_bounds(self.artwork)
         self.dragging = False
         self.fit_capture = False
         self.displays = ()
@@ -96,6 +97,17 @@ class TargetingSample(QWidget):
             self.video_geometry = geometry
             self.update()
 
+    @staticmethod
+    def silhouette_bounds(artwork):
+        if not artwork.isNull():
+            # Ignore the nearly transparent remnants of the original backdrop.
+            mask = artwork.createAlphaMask(Qt.ImageConversionFlag.ThresholdAlphaDither)
+            body = QRegion(QBitmap.fromImage(mask)).boundingRect()
+            if not body.isEmpty():
+                return QRectF(body.x() / artwork.width(), body.y() / artwork.height(),
+                              body.width() / artwork.width(), body.height() / artwork.height())
+        return QRectF(0, 0, 1, 1)
+
     def geometry_for_sample(self):
         settings = self.settings
         width, height = max(1, settings.region_width), max(1, settings.region_height)
@@ -124,11 +136,14 @@ class TargetingSample(QWidget):
         frame.moveCenter(QRectF(self.rect()).center())
         reference = self.point(frame, reference_x / width, reference_y / height)
         side = min(self.SAMPLE_SIDE_PX, width, height) * scale
-        art = QRectF(0, 0, side, side)
-        art.moveCenter(frame.center())
-        # Bounds of the skeleton in the square image, with room for the box outline.
-        box = QRectF(self.point(art, 410 / 1254, 108 / 1254),
-                     self.point(art, 827 / 1254, 1192 / 1254))
+        # Put the visible body at the range origin, regardless of the transparent
+        # margins. An off-capture reference still leaves a sample inside the crop.
+        body_center = reference if frame.contains(reference) else frame.center()
+        bounds = self.body_bounds
+        art = QRectF(body_center.x() - side * bounds.center().x(),
+                     body_center.y() - side * bounds.center().y(), side, side)
+        box = QRectF(self.point(art, bounds.left(), bounds.top()),
+                     self.point(art, bounds.right(), bounds.bottom()))
         return frame, art, box, reference, scale
 
     @staticmethod
@@ -172,8 +187,8 @@ class TargetingSample(QWidget):
         self.picked.emit(*anchor_offsets(self.settings.anchor_mode, x, y))
 
     def mousePressEvent(self, event):
-        _, _, box, _, _ = self.geometry_for_sample()
-        if event.button() == Qt.MouseButton.LeftButton and box.contains(event.position()):
+        frame, _, box, _, _ = self.geometry_for_sample()
+        if event.button() == Qt.MouseButton.LeftButton and frame.contains(event.position()) and box.contains(event.position()):
             self.dragging = True
             self.pick(event.position())
 

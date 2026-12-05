@@ -124,6 +124,7 @@ internal static class Program
                 driver_resources_verified = ControllerResources.Files.Length,
                 windows_signed_packages_verified = signedPackages,
                 signed_usb_transport_verified = true,
+                signed_usb_ready_protocol = 1,
                 neutralization = "verified",
             }));
             return 0;
@@ -239,7 +240,7 @@ internal static class Program
         try
         {
             await RunControllerAsync(platform, options.Profile, options.PipeName!, null,
-                (state, message, slot) => WriteStatus(options, state, message, slot, options.Profile), stop.Token);
+                (state, message, slot, _) => WriteStatus(options, state, message, slot, options.Profile), stop.Token);
         }
         finally
         {
@@ -251,14 +252,14 @@ internal static class Program
     }
 
     private static async Task ServeSessionAsync(ControllerServiceRequest request, SecurityIdentifier user,
-        Action<string, string> report, CancellationToken stopping)
+        Action<string, string, bool> report, CancellationToken stopping)
     {
         if (!ValidPipeName(request.Pipe) || request.Profile is null || !CompatibleProfiles.Contains(request.Profile))
             throw new ArgumentException("The controller session request is invalid.");
         stopping.ThrowIfCancellationRequested();
         using var platform = new WindowsControllerComponentPlatform();
         await RunControllerAsync(platform, request.Profile, request.Pipe, user,
-            (state, message, _) => report(state, message), stopping);
+            (state, message, _, signedUsb) => report(state, message, signedUsb), stopping);
     }
 
     private static async Task<int> RunSessionClientAsync(Options options)
@@ -266,19 +267,24 @@ internal static class Program
         WriteStatus(options, "starting", "Starting the approved Windows controller service.", null, options.Profile);
         var slotsBefore = ControllerXInputSlots.Capture();
         var failed = false;
-        await ControllerSessionService.RunClientAsync(new(options.PipeName!, options.Profile), options.StopFile!, async update =>
+        var request = new ControllerServiceRequest(options.PipeName!, options.Profile);
+        await ControllerSessionService.RunClientAsync(request, options.StopFile!, async (update, sessionCurrent) =>
         {
             var slot = update.State == "ready" ? await ControllerXInputSlots.WaitForAttachmentAsync(slotsBefore, TimeSpan.FromSeconds(8),
                 () => WriteStatus(options, "creating", "Move a stick on the physical controller to identify it.", null, options.Profile)) : null;
             var message = slot is int index ? $"Xbox-compatible controller ready in Controller {index + 1}." : update.Message;
             if (update.State == "failed") failed = true;
-            WriteStatus(options, update.State, message, slot, options.Profile);
+            var current = update.State == "ready" && sessionCurrent();
+            if (update.State == "ready" && !current) return;
+            WriteStatus(options, update.State, message, slot, options.Profile, update.ConfirmsSignedUsb(request, current));
         });
         return failed ? 1 : 0;
     }
 
+    private delegate void SessionReport(string state, string message, int? virtualSlot, bool signedUsb = false);
+
     private static async Task RunControllerAsync(WindowsControllerComponentPlatform platform, string profileId,
-        string pipeName, SecurityIdentifier? serviceUser, Action<string, string, int?> report, CancellationToken stopping)
+        string pipeName, SecurityIdentifier? serviceUser, SessionReport report, CancellationToken stopping)
     {
         report("starting", "Opening the installed controller support.", null);
         if (ControllerUsbTransport.Approved(platform.Storage))
@@ -320,7 +326,7 @@ internal static class Program
     }
 
     private static async Task RunUsbControllerAsync(string profileId, string pipeName, SecurityIdentifier? serviceUser,
-        Action<string, string, int?> report, CancellationToken stopping)
+        SessionReport report, CancellationToken stopping)
     {
         using var context = new Usb.HMContext(Usb.HMBackend.Usbip);
         ControllerUsbTransport.AssertInstalled(context);
@@ -340,7 +346,9 @@ internal static class Program
         }
         Submit(default);
         var slot = slotsBefore is null ? null : await ControllerXInputSlots.WaitForAttachmentAsync(slotsBefore, TimeSpan.FromSeconds(2));
-        report("ready", $"Xbox-compatible controller ready through the signed Xbox One transport.", slot);
+        stopping.ThrowIfCancellationRequested();
+        report("ready", "Xbox-compatible controller ready through the signed Xbox One transport.", slot,
+            signedUsb: serviceUser is not null);
         try
         {
             await WaitForEngineAsync(pipe, stopping);
@@ -592,17 +600,22 @@ internal static class Program
             (PipeAccessRights)0);
     }
 
-    private static void WriteStatus(Options options, string state, string message, int? virtualSlot, string? profile = null)
-    {
-        var payload = JsonSerializer.Serialize(new
+    internal static string SerializeStatus(string state, string message, int? virtualSlot, string? profile,
+        bool serviceSession, bool signedUsb) =>
+        JsonSerializer.Serialize(new
         {
             state,
             message,
             profile,
             virtual_slot = virtualSlot,
+            signed_usb_transport = serviceSession && state == "ready" && signedUsb,
             bridge = "xbox-one-hid",
             protocol_version = ControllerFrameReader.Version,
         });
+    private static void WriteStatus(Options options, string state, string message, int? virtualSlot, string? profile = null,
+        bool signedUsb = false)
+    {
+        var payload = SerializeStatus(state, message, virtualSlot, profile, options.ServiceSession, signedUsb);
         Console.WriteLine(payload);
         Console.Out.Flush();
         if (string.IsNullOrWhiteSpace(options.StatusFile))

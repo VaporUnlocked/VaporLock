@@ -94,8 +94,8 @@
       "file": "ui_system/runtime/live-adapter.js",
       "mime": "text/javascript",
       "requestType": "Script",
-      "bytes": 136675,
-      "sha256": "dab309d735d729209a7e1f005b59f7a39b89fb6cf118cd94bb5b2c74e076b4cc"
+      "bytes": 136680,
+      "sha256": "838affefe07d32baec19ba36b4b4e662f5ac80d3301af79b645dcfed1a7aa21f"
     },
     {
       "url": "vlapp://client/ui/live.html",

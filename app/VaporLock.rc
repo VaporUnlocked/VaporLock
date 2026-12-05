@@ -21,6 +21,8 @@ IDI_VAPORLOCK_ICON ICON "..\\assets\\VaporLock.ico"
 203 RCDATA { 1 }
 204 RCDATA { 1 } // Source-rate capture (capture FPS zero)
 205 RCDATA { 1 } // Independent training capture dimensions
+208 RCDATA { 1 } // True Capture labeled frame pairs
+209 RCDATA { 1 } // Stop output and drain accepted capture jobs over stdin
 #if VAPORLOCK_FORCE_DML || (VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS)
 206 RCDATA { 1 } // Optional desktop and selected-window GPU input
 #endif

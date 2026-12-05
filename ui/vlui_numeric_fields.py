@@ -5,7 +5,7 @@ CATALOG_SOURCE_SHA256 = '73b6fbc839eaa30b782327939a3b26af6199a08c18506372a750f15
 FIELD_ROWS = (
     ('dataset_effects_copies', 'int', 1, 10, 1, 10, 0, True),
     ('ultralytics_effects_copies', 'int', 1, 10, 1, 10, 0, True),
-    ('ultralytics_annotation_passes', 'int', 1, 10, 1, 10, 0, True),
+    ('ultralytics_annotation_passes', 'int', 1, 1000000, 1, 10, 0, True),
     ('ultralytics_annotation_confidence', 'float', .01, .99, .01, .99, 2, True),
     ('ultralytics_annotation_iou', 'float', .05, .99, .05, .99, 2, True),
     ('ultralytics_annotation_nms_iou', 'float', .01, .99, .01, .99, 2, True),
@@ -23,7 +23,7 @@ FIELD_ROWS = (
     ('confidence', 'float', 0, 1000000, 0.01, 0.99, 2, False),
     ('dataset_annotation_confidence', 'float', 0, 1000000, 0.01, 0.99, 2, True),
     ('dataset_annotation_iou', 'float', 0, 1000000, 0.05, 0.99, 2, True),
-    ('dataset_annotation_passes', 'int', 0, 1000000, 1, 10, 0, True),
+    ('dataset_annotation_passes', 'int', 1, 1000000, 1, 10, 0, True),
     ('dataset_export_val_split', 'float', 0, 1000000, 0.01, 0.5, 2, True),
     ('dataset_interval_ms', 'int', 100, 1000000, 100, 1000000, 0, True),
     ('dataset_jpeg_quality', 'int', 30, 100, 30, 100, 0, True),

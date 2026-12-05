@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winsvc.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <d3d11.h>
@@ -16,6 +17,9 @@
 #include "app/SharedPreview.h"
 #include "app/CaptureSettingParse.h"
 #include "app/CaptureQualification.h"
+#include "app/TrueCaptureGate.h"
+#include "app/TrueCaptureWriter.h"
+#include "app/ModelClassNames.h"
 #include "app/CaptureFile.h"
 #include "app/BgraTensorCopy.h"
 #include "app/BgraTensorResize.h"
@@ -438,6 +442,8 @@ struct AppConfig {
     int previewQuality = 80;
     bool previewLossless = false;
     bool datasetEnabled = false;
+    bool trueCaptureEnabled = true;
+    std::filesystem::path trueCaptureRoot;
     vaporlock::collection::SampleSize datasetCaptureSize{};
     AimTime datasetSampleNotBefore{};
     vaporlock::collection::SampleRequest captureSampleRequest() const {
@@ -1742,6 +1748,19 @@ std::vector<unsigned char> visualizedFrame(int width, int height, std::vector<un
 #include "app/DatasetWriter.h"
 #include "app/CloudPipeDetector.h"
 
+template<class Writer>
+bool submitTrueCapture(Writer& writer, const DesktopCapture::Frame& frame, bool privacyMasked,
+                       vaporlock::true_capture::Observations& observations) {
+    if (!frame.freshFrame() || observations.boxes.empty()) return false;
+    std::function<bool(std::vector<unsigned char>&)> readback;
+    if (frame.pixels.empty()) {
+        if (privacyMasked || !frame.texture || frame.texture->width != static_cast<UINT>(frame.width())
+            || frame.texture->height != static_cast<UINT>(frame.height())) return false;
+        readback = [texture = frame.texture](auto& pixels) { return texture->readback(pixels); };
+    }
+    return writer.submit(frame.width(), frame.height(), frame.bgra(), std::move(observations.boxes), std::move(readback));
+}
+
 void validateNativeFrameSize(const AppConfig& config, std::pair<int, int> frameSize, std::pair<int, int> modelSize) {
     const auto [width, height] = frameSize;
     const auto [inputWidth, inputHeight] = modelSize;
@@ -2047,20 +2066,8 @@ public:
             try {
                 auto names = session->GetModelMetadata().LookupCustomMetadataMapAllocated("names", allocator);
                 if (names && names.get()) {
-                    const std::string text(names.get());
-                    const std::regex dictionaryKey(R"((^|[\{,])\s*['\"]?[0-9]+['\"]?\s*:)");
-                    modelClassCount = static_cast<int>(std::distance(
-                        std::sregex_iterator(text.begin(), text.end(), dictionaryKey), std::sregex_iterator()));
-                    if (modelClassCount <= 0 && text.size() >= 2 && text.front() == '[' && text.back() == ']') {
-                        modelClassCount = text == "[]" ? 0 : 1 + static_cast<int>(std::count(text.begin(), text.end(), ','));
-                    }
-                    const std::regex dictionaryValue(R"(['\"]?([0-9]+)['\"]?\s*:\s*['\"]([^'\"]+)['\"])");
-                    for (std::sregex_iterator match(text.begin(), text.end(), dictionaryValue), end; match != end; ++match) {
-                        const int classId = std::stoi((*match)[1].str());
-                        if (classId < 0 || classId >= 4096) continue;
-                        if (static_cast<std::size_t>(classId) >= modelLabels.size()) modelLabels.resize(static_cast<std::size_t>(classId) + 1);
-                        modelLabels[static_cast<std::size_t>(classId)] = narrowToWide((*match)[2].str());
-                    }
+                    modelLabels = modelClassNames(narrowToWide(names.get()));
+                    if (!modelLabels.empty()) modelClassCount = static_cast<int>(modelLabels.size());
                 }
             } catch (const std::exception&) {
                 // Class metadata is optional. Shape/runtime validation remains authoritative.
@@ -2229,7 +2236,8 @@ public:
     }
 
     DetectionBatch<Detection> detectTexture([[maybe_unused]] const DesktopCapture::Frame& frame, [[maybe_unused]] const AppConfig& config,
-                                            [[maybe_unused]] CaptureFrameIdentity identity) {
+                                            [[maybe_unused]] CaptureFrameIdentity identity,
+                                            [[maybe_unused]] vaporlock::true_capture::Observations* observations = nullptr) {
 #if VAPORLOCK_FORCE_DML || (VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS)
         if (!frame.texture || !supportsCaptureTexture(config, frame.width(), frame.height()))
             throw std::runtime_error("GPU capture settings changed before inference.");
@@ -2237,7 +2245,7 @@ public:
         DetectionBatch<Detection> batch;
         batch.capture.identity = identity;
         m_feedObserved = false;
-        batch.targeting = detectOnnx(frame.width(), frame.height(), frame.bgra(), config, nullptr, frame.texture->texture.Get());
+        batch.targeting = detectOnnx(frame.width(), frame.height(), frame.bgra(), config, nullptr, frame.texture->texture.Get(), observations);
         if (config.requiresDatasetQualification())
             batch.capture.observeFeed(batch.targeting, config.datasetMinConfidence, m_feedObserved);
         return batch;
@@ -2247,12 +2255,13 @@ public:
     }
 
     DetectionBatch<Detection> detectBatch(int width, int height, const std::vector<unsigned char>& bgra,
-                                         const AppConfig& config, CaptureFrameIdentity identity) {
+                                         const AppConfig& config, CaptureFrameIdentity identity,
+                                         vaporlock::true_capture::Observations* observations = nullptr) {
         DetectionBatch<Detection> batch;
         batch.capture.identity = identity;
         m_feedObserved = false;
         m_cloudIdentity = identity;
-        batch.targeting = detect(width, height, bgra, config, nullptr);
+        batch.targeting = detect(width, height, bgra, config, nullptr, observations);
         if (config.requiresDatasetQualification()) {
             if(m_cloud && m_feedObserved) {
                 batch.capture.observed=true;
@@ -2268,21 +2277,22 @@ public:
     }
 
     std::vector<Detection> detect(int width, int height, const std::vector<unsigned char>& bgra, const AppConfig& config,
-                                  CaptureQualification* captureQualification = nullptr) {
+                                  CaptureQualification* captureQualification = nullptr,
+                                  vaporlock::true_capture::Observations* observations = nullptr) {
         if (captureQualification) {
             captureQualification->observed = captureQualification->qualifies = false;
             if (!config.requiresDatasetQualification()) captureQualification = nullptr;
         }
         prepareFrameInput(width, height, config);
         if(m_cloud) {
-            auto result=m_cloud->detect(width,height,bgra,config,m_cloudIdentity);
+            auto result=m_cloud->detect(width,height,bgra,config,m_cloudIdentity,observations);
             m_preprocessMs=m_cloud->last.preprocess;m_modelMs=m_cloud->last.model;m_postprocessMs=m_cloud->last.postprocess;
             m_feedObserved=config.requiresDatasetQualification();return result;
         }
 #if VAPORLOCK_HAS_ONNXRUNTIME
         if (m_runtime && !bgra.empty()) {
             try {
-                return detectOnnx(width, height, bgra, config, captureQualification);
+                return detectOnnx(width, height, bgra, config, captureQualification, nullptr, observations);
             } catch (const std::exception& ex) {
                 // Some dynamic graphs only discover incompatible spatial dimensions at Run.
                 const auto path = m_modelPath;
@@ -2290,7 +2300,8 @@ public:
                 if (!tryResizeFallback(path, config, preferredModelSize(config, {width, height}), error))
                     throw std::runtime_error(wideToUtf8(error));
                 if (captureQualification) *captureQualification = {};
-                return detectOnnx(width, height, bgra, config, captureQualification);
+                if (observations) observations->boxes.clear();
+                return detectOnnx(width, height, bgra, config, captureQualification, nullptr, observations);
             }
         }
 #else
@@ -2328,6 +2339,15 @@ public:
     }
 
     double preprocessMilliseconds() const { return m_preprocessMs; }
+    std::vector<std::string> classNames() const {
+        if (m_cloud) return {"player"};
+        std::vector<std::string> names;
+#if VAPORLOCK_HAS_ONNXRUNTIME
+        names.reserve(m_modelLabels.size());
+        for (const auto& label : m_modelLabels) names.push_back(wideToUtf8(label));
+#endif
+        return names;
+    }
     double modelMilliseconds() const { return m_modelMs; }
     double postprocessMilliseconds() const { return m_postprocessMs; }
     const cloud_native::FrameTiming* cloudFrameTiming() const noexcept {
@@ -2431,7 +2451,8 @@ private:
 
 #if VAPORLOCK_HAS_ONNXRUNTIME
     std::vector<Detection> detectOnnx(int width, int height, const std::vector<unsigned char>& bgra, const AppConfig& config,
-                                      CaptureQualification* captureQualification, ID3D11Texture2D* texture = nullptr) {
+                                      CaptureQualification* captureQualification, ID3D11Texture2D* texture = nullptr,
+                                      vaporlock::true_capture::Observations* observations = nullptr) {
 #if VAPORLOCK_HAS_CUDA_PREPROCESS
         if(m_usingCudaDevice && !vaporlock::cuda::activateDevice(m_inferenceDevice))
             throw std::runtime_error("The selected CUDA GPU is no longer available.");
@@ -2502,7 +2523,7 @@ private:
         };
         if (m_detectionOutputIndex < 0) {
             if (m_semanticOutputIndex >= 0 && static_cast<std::size_t>(m_semanticOutputIndex) < outputs.size()) {
-                return finish(decodeSemanticMasks(outputs[static_cast<std::size_t>(m_semanticOutputIndex)], transform, width, height, config, captureQualification));
+                return finish(decodeSemanticMasks(outputs[static_cast<std::size_t>(m_semanticOutputIndex)], transform, width, height, config, captureQualification, observations));
             }
             return finish({});
         }
@@ -2572,6 +2593,8 @@ private:
         };
         const auto classFilter = parseDetectionClassFilter(config.classFilter);
         std::vector<DecodedCandidate> candidates;
+        std::vector<DecodedCandidate> captureOnly;
+        const double decodeThreshold = observations ? std::min(config.confidence, vaporlock::true_capture::minimumScore) : config.confidence;
         candidates.reserve(static_cast<std::size_t>(rows));
         for (int row = 0; row < rows; ++row) {
             float x1, y1, x2, y2, score;
@@ -2619,7 +2642,7 @@ private:
                     classId >= 0 && classFilter.accepts(classId), captureX1, captureY1, captureX2, captureY2);
             }
             if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)
-                || !std::isfinite(score) || score < config.confidence || score > 1.0001F
+                || !std::isfinite(score) || score < decodeThreshold || score > 1.0001F
                 || classId < 0 || !classFilter.accepts(classId)) continue;
             if (normalizedCoordinates) {
                 x1 *= m_inputWidth; x2 *= m_inputWidth; y1 *= m_inputHeight; y2 *= m_inputHeight;
@@ -2629,7 +2652,8 @@ private:
             y1 = std::clamp((y1 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
             y2 = std::clamp((y2 - transform.padY) / transform.scaleY, 0.0F, static_cast<float>(height));
             if (x2 <= x1 || y2 <= y1) continue;
-            candidates.push_back({{x1, y1, x2 - x1, y2 - y1}, score, classId, row, maskStart});
+            auto& destination = score < config.confidence ? captureOnly : candidates;
+            destination.push_back({{x1, y1, x2 - x1, y2 - y1}, score, classId, row, maskStart});
         }
         std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
             return left.confidence > right.confidence;
@@ -2661,6 +2685,22 @@ private:
                 ? m_modelLabels[labelIndex] : L"class-" + std::to_wstring(candidate.classId);
             if (kept.size() >= static_cast<std::size_t>(config.maxDetections)) break;
         }
+        if (observations) {
+            for (const auto& d : kept)
+                observations->observe(d.classId, d.confidence, d.box.x, d.box.y, d.box.w, d.box.h);
+            // Higher-confidence tracking boxes were processed first. Leave the original
+            // targeting candidate order, NMS, mask budget and detection limit untouched.
+            std::sort(captureOnly.begin(), captureOnly.end(), [](const auto& a, const auto& b) {
+                return a.confidence > b.confidence;
+            });
+            for (const auto& d : captureOnly) {
+                if (observations->boxes.size() >= static_cast<std::size_t>(config.maxDetections)) break;
+                if (config.nmsEnabled && !endToEnd && std::any_of(observations->boxes.begin(), observations->boxes.end(), [&](const auto& b) {
+                    return (config.nmsClassAgnostic || b.classId == d.classId) && boxIou({b.x,b.y,b.w,b.h}, d.box) >= config.iou;
+                })) continue;
+                observations->observe(d.classId, d.confidence, d.box.x, d.box.y, d.box.w, d.box.h);
+            }
+        }
         if (config.previewEnabled && config.overlayEnabled && config.overlaySegmentationMasks && m_prototypeOutputIndex >= 0
             && static_cast<std::size_t>(m_prototypeOutputIndex) < outputs.size()) {
             decodeInstanceMasks(kept, outputs[static_cast<std::size_t>(m_prototypeOutputIndex)], config);
@@ -2669,7 +2709,8 @@ private:
     }
 
     std::vector<Detection> decodeSemanticMasks(const Ort::Value& output, const Transform& transform, int sourceWidth, int sourceHeight, const AppConfig& config,
-                                               CaptureQualification* captureQualification) {
+                                               CaptureQualification* captureQualification,
+                                               vaporlock::true_capture::Observations* observations) {
         if (!output.IsTensor()) return {};
         const auto info = output.GetTensorTypeAndShapeInfo();
         if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) return {};
@@ -2709,6 +2750,7 @@ private:
         }
         std::vector<std::uint8_t> visited(plane, 0);
         std::vector<Detection> detections;
+        vaporlock::true_capture::Observations extra;
         const int minimumPixels = std::max(4, static_cast<int>(plane / 20000));
         std::vector<std::size_t> queue;
         const auto classFilter = parseDetectionClassFilter(config.classFilter);
@@ -2740,10 +2782,20 @@ private:
                 captureQualification->observe(average, config.datasetMinConfidence,
                     classFilter.accepts(classId), x1, y1, x2, y2);
             }
+            const auto limit = static_cast<std::size_t>(config.maxDetections);
+            if (observations && classFilter.accepts(classId) && queue.size() >= static_cast<std::size_t>(minimumPixels)) {
+                // Components arrive in raster order. Prioritize the actual target set,
+                // then use spare slots for high-confidence capture-only components.
+                const bool targetBox = detections.size() < limit && average >= config.confidence;
+                auto& destination = targetBox ? *observations : extra;
+                if (destination.boxes.size() < limit) destination.observe(classId, average, x1, y1, x2-x1, y2-y1);
+            }
+            const bool captureComplete = (!observations || observations->boxes.size() + extra.boxes.size() >= limit)
+                && (!captureQualification || !captureQualification->observed || captureQualification->qualifies);
             // After the original first-max target set, bounded continuation
             // visits capture-only components without Detection/mask allocation.
             if (detections.size() >= static_cast<std::size_t>(config.maxDetections)) {
-                if (!captureQualification || !captureQualification->observed || captureQualification->qualifies) break;
+                if (captureComplete) break;
                 continue;
             }
             if (static_cast<int>(queue.size()) < minimumPixels || average < config.confidence || !classFilter.accepts(classId)) continue;
@@ -2766,8 +2818,9 @@ private:
             detection.segmentationInputHeight = m_inputHeight;
             detections.push_back(std::move(detection));
             if (detections.size() >= static_cast<std::size_t>(config.maxDetections)
-                && (!captureQualification || !captureQualification->observed || captureQualification->qualifies)) break;
+                && captureComplete) break;
         }
+        if (observations) observations->supplement(extra, static_cast<std::size_t>(config.maxDetections));
         return detections;
     }
 
@@ -4290,6 +4343,7 @@ bool applyLiveSetting(AppConfig& config, const std::wstring& field, const std::w
     if (field == L"overlay_metadata") return boolean(config.overlayMetadata);
 
     if (field == L"dataset_enabled") return boolean(config.datasetEnabled);
+    if (field == L"true_capture_enabled") return boolean(config.trueCaptureEnabled);
     if (field == L"dataset_capture_confidence_enabled") return boolean(config.datasetCaptureConfidenceEnabled);
     if (field == L"dataset_capture_requires_activation") return boolean(config.datasetCaptureRequiresActivation);
     if (field == L"dataset_directory") { config.datasetDirectory = value; return true; }
@@ -4304,6 +4358,7 @@ bool applyLiveSetting(AppConfig& config, const std::wstring& field, const std::w
 
 class LiveConfigReader {
 public:
+    bool stopRequested() const { return m_stopRequested; }
     std::uint64_t takeRejectedEpoch() { return std::exchange(m_rejectedEpoch, 0); }
     bool applyAvailable(AppConfig& config) {
         bool changed = false;
@@ -4326,6 +4381,10 @@ public:
             std::string line = m_buffer.substr(0, newline);
             m_buffer.erase(0, newline + 1);
             if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == "STOP_CAPTURE") {
+                m_stopRequested = true;
+                return false;
+            }
             const std::size_t tab = line.find('\t');
             if (tab == std::string::npos || tab == 0) continue;
             const auto epochTab = line.find('\t', tab + 1);
@@ -4364,6 +4423,7 @@ private:
     std::string m_buffer;
     std::uint64_t m_rejectedEpoch = 0;
     bool m_rejectionLatched = false;
+    bool m_stopRequested = false;
 };
 
 #pragma pack(push, 1)
@@ -4399,6 +4459,25 @@ public:
     [[nodiscard]] bool connected() const { return m_pipe != INVALID_HANDLE_VALUE; }
     [[nodiscard]] bool unavailableTooLong() const { return m_failed || (!connected() && GetTickCount64() - m_started > 6000); }
     [[nodiscard]] const std::wstring& lastError() const { return m_lastError; }
+
+    // Guarded trials accept only the frame pipe hosted by the installed service.
+    // The control center separately requires the session-specific signed USB receipt.
+    bool verifyTrialEndpoint() {
+        if (!ensureConnected()) return false;
+        ULONG peer = 0;
+        if (!GetNamedPipeServerProcessId(m_pipe, &peer) || !peer) return false;
+        const auto manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!manager) return false;
+        const auto service = OpenServiceW(manager, L"VaporLockControllerBridge", SERVICE_QUERY_STATUS);
+        SERVICE_STATUS_PROCESS status{};
+        DWORD bytes = 0;
+        const bool ok = service && QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<BYTE*>(&status), sizeof(status), &bytes)
+            && status.dwCurrentState == SERVICE_RUNNING && status.dwProcessId == peer;
+        if (service) CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        return ok;
+    }
 
     bool send(const ControllerSnapshot& physical, SHORT trackingX, SHORT trackingY,
               bool proxyMode, bool leftStick, bool trackingActive, bool manualPriority) {
@@ -4529,8 +4608,12 @@ void updateFrameReference(AppConfig& config, const Capture& capture,
 }
 
 #include "app/PreviewWorker.h"
+#include "app/AutoTuneTrial.h"
+#include "app/AutoTuneDrills.h"
 
 int runHeadless(int argc, wchar_t* argv[]) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--headless" && std::wstring_view(argv[2]) == L"--auto-tune-drills")
+        return auto_tune::runDrills(std::cin, std::cout);
     if (argc == 3 && std::wstring_view(argv[1]) == L"--headless" && std::wstring_view(argv[2]) == L"--list-video-devices") {
         std::vector<vaporlock::video::Device> devices;
         if (!vaporlock::video::listDevices(devices)) {
@@ -4551,7 +4634,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
     // Exact read-only query, with no model/runtime initialization, capture,
     // input request. Extra arguments never reach this path.
     if (argc == 3 && std::wstring_view(argv[1]) == L"--headless" && std::wstring_view(argv[2]) == L"--capabilities") {
-        std::cout << "{\"type\":\"capabilities\",\"protocol_version\":1,\"cuda_preprocess\":"
+        std::cout << "{\"type\":\"capabilities\",\"protocol_version\":1,\"auto_tune_trial\":1,\"auto_tune_xbox_trial\":1,\"true_capture\":1,\"cuda_preprocess\":"
 #if VAPORLOCK_HAS_ONNXRUNTIME && (VAPORLOCK_HAS_CUDA || VAPORLOCK_FORCE_TENSORRT_RTX) && VAPORLOCK_HAS_CUDA_PREPROCESS && !VAPORLOCK_FORCE_DML
                   << "true"
 #else
@@ -4571,12 +4654,36 @@ int runHeadless(int argc, wchar_t* argv[]) {
     }
     AppConfig config;
     std::wstring previewSharedToken;
+    AutoTuneTrial trial;
+    std::string trialSample;
     bool inspectModel = false;
-    bool running = true;
     bool graphReplaySpecified = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
         auto next = [&]() -> std::wstring { return ++index < argc ? argv[index] : L""; };
+        if (argument == L"--true-capture") {
+            config.trueCaptureRoot = next();
+            if (!config.trueCaptureRoot.is_absolute()) {
+                std::cout << R"({"type":"error","message":"True Capture requires an absolute dataset folder."})" << std::endl;
+                return 2;
+            }
+            continue;
+        }
+        if (argument == L"--true-capture-disabled") { config.trueCaptureEnabled = false; continue; }
+        if (argument == L"--auto-tune-trial") {
+            if (!trial.open(next())) {
+                std::cout << R"({"type":"error","message":"Practice verification requires a focused window and an active control center."})" << std::endl;
+                return 2;
+            }
+            continue;
+        }
+        if (argument == L"--auto-tune-xbox-slot") {
+            if (!trial.setPadSlot(next())) {
+                std::cout << R"({"type":"error","message":"Choose a single physical Xbox controller slot for the practice check."})" << std::endl;
+                return 2;
+            }
+            continue;
+        }
         if (argument == L"--preview-shared") { previewSharedToken = next(); continue; }
         if(argument==L"--cloud-pipe"){config.cloudPipe=next();continue;}
         if(argument==L"--cloud-worker-pid"){config.cloudWorkerPid=static_cast<DWORD>(_wcstoui64(next().c_str(),nullptr,10));continue;}
@@ -4996,6 +5103,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
     }
 
     if (!vaporlock::validTriggerThresholds(config.controllerTriggerPress, config.controllerTriggerRelease)) return 2;
+    if ((trial.xbox() && !trial.requested()) || (trial.requested() && !trial.accepts(config))) {
+        std::cout << R"({"type":"error","message":"Practice verification requires the guarded output device and a no-fire session with a local model."})" << std::endl;
+        return 2;
+    }
+    if (trial.xbox()) config.controllerSlot = trial.padSlot()+1;
 
     if (config.provider == InferenceProvider::TensorRtRtx && graphReplaySpecified)
         config.trtNativeGraph = config.cudaGraphReplay;
@@ -5078,6 +5190,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
     }
     std::optional<ControllerHostOutput> controllerHostOutput;
     if (usingControllerHost) controllerHostOutput.emplace(config.controllerHostPipe);
+    if (trial.xbox() && (!controllerHostOutput || !controllerHostOutput->verifyTrialEndpoint())) {
+        std::cout << R"({"type":"error","message":"The Xbox practice session could not verify the installed controller service."})" << std::endl;
+        return 2;
+    }
+    bool trialPadNeutral = true;
 
     std::optional<vaporlock::hardware::HardwareMovementOutput> hardwareOutput;
     if (usingHardwareOutput) {
@@ -5149,6 +5266,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
     bool manualLockWasDown = false;
     vaporlock::InferenceCadence previewCadence;
     PhysicalMouseMonitor physicalMouse;
+    if (trial.requested() && !trial.arm(physicalMouse, config)) {
+        std::cout << R"({"type":"error","message":"Keep the practice window focused and hold the requested control beside a dummy."})" << std::endl;
+        return 2;
+    }
     MouseSnapEventAction eventAction(physicalMouse);
     using Telemetry = vaporlock::io::AsyncTelemetry;
     Telemetry telemetry(GetStdHandle(STD_OUTPUT_HANDLE));
@@ -5161,6 +5282,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
             telemetry.publish(Telemetry::Kind::Dataset, "{\"type\":\"dataset\",\"samples\":" + std::to_string(count)
                 + ",\"path\":\"" + wideToUtf8(jsonEscape(path)) + "\"}");
         });
+    std::optional<TrueCaptureWriter> trueWriter;
+    vaporlock::true_capture::Cadence trueCadence;
     AimOutputScheduler output(
         [&](const AimReport& report, const AimInputs& input, const AppConfig& settings, AimOutputStatus& status) {
             if (telemetry.failed() && report.active) {
@@ -5168,6 +5291,20 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 return false;
             }
             if (usingControllerHost) {
+                if (trial.xbox()) {
+                    const bool movement = report.stickX || report.stickY;
+                    const bool held = trial.check() && trial.padMatches(input.controller);
+                    const bool authorized = held && (!movement || trial.allowWrite(report));
+                    const auto zoom = authorized ? AutoTuneTrial::zoomOnly(input.controller) : ControllerSnapshot{};
+                    const bool proxy = authorized && settings.virtualControllerMode == 1;
+                    const bool ok = controllerHostOutput->send(zoom, authorized ? report.stickX : 0,
+                        authorized ? report.stickY : 0, proxy, settings.controllerOutputStick==0,
+                        authorized && movement, false);
+                    trialPadNeutral = ok && !proxy && !(authorized && movement);
+                    status.controllerReady = ok;
+                    if (!ok) status.fatalError = L"The practice controller stopped accepting reports.";
+                    return ok && (authorized || !movement);
+                }
                 const bool ok = controllerHostOutput->send(input.controller, report.stickX, report.stickY,
                     settings.virtualControllerMode == 1, settings.controllerOutputStick == 0,
                     report.active && (report.stickX || report.stickY), settings.virtualControllerManualPriority);
@@ -5200,9 +5337,16 @@ int runHeadless(int argc, wchar_t* argv[]) {
                     status.movementError += L" Windows error " + std::to_wstring(reply.error) + L".";
                 return false;
             }
+            if (trial.requested() && (report.dx || report.dy)
+                    && (!trial.accepts(settings) || !trial.allowWrite(report))) return false;
             return usingHardwareOutput ? true : submitWindowsAim(report, input, settings, status);
         }, {},
         [&](const AppConfig& settings, bool authorized, bool insideSnap, AimTime now, AimOutputStatus& status) {
+            if (trial.requested()) {
+                if (!trial.check() && trial.xbox() && !trialPadNeutral)
+                    trialPadNeutral = controllerHostOutput->send({},0,0,false,false,false,false);
+                return;
+            }
             if (telemetry.failed()) {
                 authorized = insideSnap = false;
                 status.fatalError = L"The control center connection was closed.";
@@ -5229,6 +5373,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
         telemetry.publish(Telemetry::Kind::Control,
             "{\"type\":\"setting-rejected\",\"control_epoch\":" + std::to_string(epoch)
             + ",\"code\":\"SETTING_REJECTED\"}");
+    }, [&] {
+        if (usingControllerHost) controllerHostOutput->send({}, 0, 0, false, false, false, false);
+        telemetry.publish(Telemetry::Kind::Control, R"({"type":"capture-stopping"})");
     });
     vaporlock::io::SharedPreview sharedPreview(previewSharedToken);
     PreviewWorker previewWorker(
@@ -5262,7 +5409,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
         }, retireSource);
 
     InferenceBenchmarkTrace benchTrace(config.observeOnly);
-    output.start();
+    liveConfig.startOutput();
     const auto fail = [&](std::string line, int code) {
         output.stop();
         if (captureWorker) captureWorker->stop();
@@ -5272,6 +5419,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
             while (!datasetWriter.stop()) {} // remain closing; no freed graph/detach
         }
         previewWorker.configure(false);
+        if (trueWriter) trueWriter->stop();
+        if (liveConfig.stopRequested()) {
+            const auto saved = trueWriter ? trueWriter->status() : TrueCaptureStatus{};
+            line = "{\"type\":\"capture-stopped\",\"true_capture_saved\":" + std::to_string(saved.saved)
+                + ",\"true_capture_dropped\":" + std::to_string(saved.dropped)
+                + ",\"true_capture_errors\":" + std::to_string(saved.errors)
+                + ",\"true_capture_last_error\":\"" + wideToUtf8(jsonEscape(narrowToWide(saved.lastError))) + "\"}";
+        }
         telemetry.finish(std::move(line));
         return code;
     };
@@ -5290,7 +5445,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
     bool retireGpuCapture = false;
     std::uint64_t gpuCaptureFrames = 0;
     bool lastInferenceUsedGpuCapture = false;
-    while (running) {
+    while (!liveConfig.stopRequested()) {
+        if (trial.requested() && !trial.check()) {
+            output.stop();
+            const auto status = output.status();
+            if (trial.xbox() && !controllerHostOutput->send({},0,0,false,false,false,false))
+                return fail(R"({"type":"error","message":"The controller did not accept its final neutral report."})", 1);
+            return fail(trial.finish(status.sent, status.failed), 0);
+        }
         if (telemetry.failed()) return fail("{\"type\":\"error\",\"message\":\"The control center connection was closed.\"}", 1);
         const auto frameStarted = std::chrono::steady_clock::now();
         const auto now = frameStarted;
@@ -5298,7 +5460,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
         const auto waitForCaptureRate = [&](AimTime deadline) {
             const auto waitStarted = AimClock::now();
             const bool reached = frameWait.until(deadline, liveConfig.changedEvent(),
-                [&] { return telemetry.failed(); });
+                [&] { return telemetry.failed() || liveConfig.stopRequested(); });
             // Only count completed positive rate waits. Source polling and
             // interrupted waits do not measure this rate deadline.
             if (timingReady && reached && waitStarted < deadline) {
@@ -5406,8 +5568,16 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if ((video || window || freshCapturePaced || captureWorker) && captureCancelled()) {++retiredCaptureAttempts;continue;}
         if (rateViolation) return fail("{\"type\":\"error\",\"message\":\"Capture violated its fresh-frame rate boundary.\"}", 1);
         if(!captureOk)return fail("{\"type\":\"error\",\"message\":\"Desktop capture failed\"}",1);
-        if (capture.freshFrame() && !config.capturePrivacyMasks.empty())
+        if (capture.freshFrame() && !config.capturePrivacyMasks.empty()) {
+            // A texture produced before a live privacy change may arrive without CPU pixels.
+            // Convert that exact crop before redaction and retire its unmasked representation.
+            if (capture.texture) {
+                if (capture.pixels.empty() && !capture.texture->readback(capture.pixels))
+                    return fail(R"({"type":"error","message":"Could not read the frame to apply its privacy masks."})",1);
+                capture.texture.reset();
+            }
             privacyRedactor.apply(capture.pixels, capture.width(), capture.height(), config.capturePrivacyMasks);
+        }
         if (timingReady && capture.attempted) pipelineTiming.captureAcquire.record(capture.acquireMs);
         const auto sourceIdentity = capture.frameIdentity(outputGeneration);
         const bool sourceChanged = capture.freshFrame() && (trackingSource != sourceIdentity.sourceGeneration
@@ -5497,6 +5667,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
             std::vector<Detection> currentDetections;
             DetectionBatch<Detection> detectionBatch;
             const auto captureIdentity = capture.frameIdentity(outputGeneration);
+            std::optional<vaporlock::true_capture::Observations> trueObservations;
+            if (config.trueCaptureEnabled && !config.trueCaptureRoot.empty() && !config.modelPath.empty() && !benchTrace.active()
+                && capture.freshFrame() && trueCadence.due(afterCapture))
+                trueObservations.emplace();
+            auto* captureBoxes = trueObservations ? &*trueObservations : nullptr;
             updateFrameReference(config,capture,crosshairMatcher,outputGeneration);
             output.observeReference(config.frameReference,captureIdentity,outputGeneration);
             if (desktopModelCapture) captureWorker->submit(captureRequest);
@@ -5506,10 +5681,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
                     // A model shape change must succeed before trying the optional texture transport.
                     detector.prepareFrameInput(capture.width(), capture.height(), config);
                     try {
-                        detectionBatch = detector.detectTexture(capture, config, captureIdentity);
+                        detectionBatch = detector.detectTexture(capture, config, captureIdentity, captureBoxes);
                         usedGpuCapture = true;
                         ++gpuCaptureFrames;
                     } catch (const std::exception& ex) {
+                        if (captureBoxes) captureBoxes->boxes.clear();
                         retireGpuCapture = true;
                         telemetry.publish(Telemetry::Kind::Notice, "{\"type\":\"notice\",\"message\":\"GPU capture switched to pixel readback: "
                             + wideToUtf8(jsonEscape(narrowToWide(ex.what()))) + "\"}");
@@ -5518,7 +5694,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 if (!usedGpuCapture) {
                     if (capture.texture && !capture.texture->readback(capture.pixels))
                         throw std::runtime_error("Could not recover the GPU capture frame for CPU readback.");
-                    detectionBatch = detector.detectBatch(capture.width(), capture.height(), capture.bgra(), config, captureIdentity);
+                    detectionBatch = detector.detectBatch(capture.width(), capture.height(), capture.bgra(), config, captureIdentity, captureBoxes);
                 }
                 currentDetections = std::move(detectionBatch.targeting);
             } catch (const std::exception& exception) {
@@ -5547,6 +5723,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 previousReference=r;
                 tracks = tracker.update(currentDetections, config, capture.observedAt());
                 selected = config.frameReference.usable(AimClock::now()) ? selector.select(tracks, capture.width(), capture.height(), config) : std::optional<Track>{};
+                if (trial.requested())
+                    trialSample = trial.sample(selected, config, capture.left(), capture.top(), capture.width(),
+                                               capture.height(), captureIdentity, capture.observedAt());
                 output.publish(selected, capture.width(), capture.height(), capture.observedAt(), outputGeneration,
                                motionCompensation.update(tracks, config, capture.observedAt()), captureIdentity, config.frameReference);
             };
@@ -5606,7 +5785,21 @@ int runHeadless(int argc, wchar_t* argv[]) {
             }
             previousCompletion = afterTracking;
 
-            if (accepted && config.overlayMetadata) {
+            if (accepted && captureBoxes && !captureBoxes->boxes.empty()) {
+                if (!trueWriter) trueWriter.emplace(config.trueCaptureRoot, detector.classNames(), config.modelPath, encodePreviewPng);
+                // Recheck the config/source generation immediately before admission. Only
+                // the writer owns encoding and any texture readback for an accepted frame.
+                withCurrentCapture([&] {
+                    trueCadence.admit(AimClock::now(), [&] {
+                        return submitTrueCapture(*trueWriter, capture, !config.capturePrivacyMasks.empty(), *captureBoxes);
+                    });
+                });
+            }
+
+            if (accepted && trial.requested()) {
+                if (!trialSample.empty())
+                    withCurrentCapture([&] { telemetry.publish(Telemetry::Kind::Overlay, std::move(trialSample)); });
+            } else if (accepted && config.overlayMetadata) {
                 auto line = overlayMetadata(capture.width(), capture.height(), tracks, selected,
                     selector.manuallyLocked(), config, capture.left(), capture.top(), capture.observedAt(),
                     captureIdentity, output.visualSnapshot(captureIdentity));
@@ -5655,6 +5848,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
             const char* outputReason = outputStatus.reason.c_str();
             const char* eventActionReason = outputStatus.eventReason.c_str();
             const auto collectionStatus = datasetWriter.status();
+            const auto trueStatus = trueWriter ? trueWriter->status() : TrueCaptureStatus{};
             const double uptime = std::max(0.001, std::chrono::duration<double>(reportNow - started).count());
             const bool virtualControllerReady = usingVirtualXbox && outputStatus.controllerReady;
             const int virtualControllerSlot = usingVirtualXbox && config.controllerHostVirtualSlot >= 0
@@ -5770,7 +5964,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
                        << ",\"collection_owned_bgra_bytes\":" << collectionStatus->ownedBgraBytes
                        << ",\"collection_highwater_bgra_bytes\":" << collectionStatus->highWaterBgraBytes;
             }
-            report << ",\"configured_capture_fps\":" << config.captureFps
+            report << ",\"true_capture_saved\":" << trueStatus.saved
+                   << ",\"true_capture_dropped\":" << trueStatus.dropped
+                   << ",\"true_capture_errors\":" << trueStatus.errors
+                   << ",\"true_capture_last_error\":\"" << wideToUtf8(jsonEscape(narrowToWide(trueStatus.lastError))) << "\""
+                   << ",\"configured_capture_fps\":" << config.captureFps
                    << ",\"configured_inference_fps\":" << config.inferenceFps
                    << ",\"configured_frame_skip\":" << config.frameSkip
                    << ",\"crosshair_status\":\"" << config.frameReference.status << "\""
@@ -5850,7 +6048,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
         }
         int pacingFps = config.captureFps;
         while (!waitForCaptureRate(frameDeadline)) {
-            if (telemetry.failed()) break;
+            if (telemetry.failed() || liveConfig.stopRequested()) break;
             const int updatedFps = liveConfig.captureFps();
             if (updatedFps != pacingFps) {
                 // Recompute from this acquisition's start, not the wake time.
@@ -5862,14 +6060,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
             }
         }
     }
-    output.stop();
-    if (captureWorker) captureWorker->stop();
-    if (windowWorker) windowWorker->stop();
-    if (!datasetWriter.stop()) {
-        telemetry.publish(Telemetry::Kind::Notice, "{\"type\":\"notice\",\"message\":\"Collection is still finishing cleanup.\"}");
-        while (!datasetWriter.stop()) {} // owner and callbacks remain alive
-    }
-    return 0;
+    return fail({}, 0);
 }
 
 struct LabelRow { int y; std::wstring label; std::wstring detail; };

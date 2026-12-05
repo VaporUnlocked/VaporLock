@@ -505,14 +505,14 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>图像已保存，但标签文件夹为空</h3>
-          <p>在采集页面选择<strong>标注模型</strong>，运行<strong>标注已捕获图像</strong>。标注器接受本地<code>.onnx</code>模型；未单独选择模型时，使用当前检测模型。</p>
+          <p>在<strong>训练数据 → 标注套件</strong>中选择主 ONNX 模型，可按需添加其他模型，然后开始标注已采集的图像。Ultralytics 选项卡可单独选择模型。</p>
           <p>观察后台任务状态。如果图像中没有符合条件的检测，可能需要检查模型、标注置信度或一致性重叠阈值。不要只为生成标签而降低阈值；先在审核页面检查多张图像。</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
           <h3>标注器遗漏了模型能检测到的对象</h3>
           <ol>
             <li>检查是否选择了预期模型，以及模型类别是否与图像匹配。</li>
-            <li>尝试将<strong>一致性次数</strong>设为<code>1</code>，查看原图输出。更多次数要求同类检测框在变换后的视图之间保持一致。</li>
+            <li>每次运行对同一对象最多计一票。使用两个模型且每个运行两次时，四次中至少两次检测结果须一致。使用三个模型且每个运行三次时，九次中至少六次须一致。增加每个模型的运行次数也会增加总次数和所需票数。</li>
             <li>谨慎调整<strong>标注置信度</strong>和<strong>一致性重叠</strong>，然后在审核页面检查结果。</li>
           </ol>
           <p>仅在确实要覆盖该数据集已有标签时，启用<strong>替换现有标签</strong>。</p>

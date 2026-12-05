@@ -95,6 +95,27 @@ using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
     await ControllerSessionService.WriteAsync(server, new ControllerServiceEvent("ready", "Local test"), deadline.Token);
     var status = await ControllerSessionService.ReadAsync<ControllerServiceEvent>(client, deadline.Token);
     Require(status.State == "ready", "The broker status did not round trip.");
+    Require(!status.ConfirmsSignedUsb(request, true), "A legacy ready message verified a signed session.");
+    var signed = new ControllerServiceEvent("ready", "Neutral frame accepted", true, request.Pipe, request.Profile);
+    await ControllerSessionService.WriteAsync(server, signed, deadline.Token);
+    var signedReply = await ControllerSessionService.ReadAsync<ControllerServiceEvent>(client, deadline.Token);
+    Require(signedReply.ConfirmsSignedUsb(request, true), "The service lost the current signed USB route.");
+    Require(!signedReply.ConfirmsSignedUsb(request with { Pipe = "different" }, true)
+        && !signedReply.ConfirmsSignedUsb(request with { Profile = "different" }, true)
+        && !signedReply.ConfirmsSignedUsb(request, false)
+        && !(signedReply with { State = "installed" }).ConfirmsSignedUsb(request, true),
+        "Signed readiness escaped its live service session.");
+    var legacy = System.Text.Json.JsonSerializer.Deserialize<ControllerServiceEvent>(
+        """{"State":"ready","Message":"Signed transport is installed."}""")!;
+    Require(!legacy.ConfirmsSignedUsb(request, true), "A message string proved transport identity.");
+    foreach (var (sessionState, service, route, expected) in new[] {
+        ("ready",true,true,true), ("ready",true,false,false), ("ready",false,true,false),
+        ("creating",true,true,false), ("installed",true,true,false), ("stopped",true,true,false) }) {
+        using var json = System.Text.Json.JsonDocument.Parse(
+            VaporLockControllerHost.Program.SerializeStatus(sessionState, "Xbox One", 1, request.Profile, service, route));
+        Require(json.RootElement.GetProperty("signed_usb_transport").GetBoolean() == expected,
+            "Published signed USB evidence was not a session-bound boolean.");
+    }
     using var oversized = new MemoryStream(BitConverter.GetBytes(4097));
     Refuses<InvalidDataException>(() => ControllerSessionService.ReadAsync<ControllerServiceRequest>(oversized, deadline.Token).GetAwaiter().GetResult());
 }

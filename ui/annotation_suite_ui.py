@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget, QScrollArea, QSizePolicy, QTextEdit)
 
 from annotation_variations import EFFECTS, VariationOptions
+from annotation_selection import model_arguments, model_paths
 from ultralytics_credentials import key_state, protect_key, restore_key
 from vlui_native_injection import native_injection
 
@@ -66,12 +67,7 @@ def add_effects_controls(center, layout, prefix):
 def fingerprint(settings):
     fields={k:v for k,v in asdict(settings).items() if k.startswith('ultralytics_')}
     if not settings.ultralytics_annotation_model:fields['fallback_model']=settings.model_path
-    from vapor_lock_gui import resolve_product_path
-    model=resolve_product_path(settings.ultralytics_annotation_model or settings.model_path)
-    try:
-        info=model.stat()
-        fields['model_identity']=(str(model),info.st_ino,info.st_size,info.st_mtime_ns)
-    except OSError:fields['model_identity']=None
+    fields['model_identities'] = _model_identities(settings, 'ultralytics')
     return hashlib.sha256(json.dumps(fields,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
@@ -216,12 +212,9 @@ def add_ultralytics_tab(center, layout):
     browse.clicked.connect(choose);row.addWidget(editor,1);row.addWidget(browse)
     center.setting(layout,'Working folder','Stores local previews and operation reports. This does not change the Collection dataset folder.',center.feature_control(directory))
     section('Annotation settings','ultralytics_annotation_section')
-    model=QComboBox();model.addItem('Use current detection model','')
-    for path in center.discovered_local_models():
-        model.addItem(path.name,str(path))
-    model.setCurrentIndex(max(0,model.findData(center.settings.ultralytics_annotation_model)))
-    model.currentIndexChanged.connect(lambda i:center.change('ultralytics_annotation_model',str(model.itemData(i) or '')))
-    center.setting(layout,'Annotation model','Choose a local ONNX model matching the cloud dataset task and classes.',center.feature_control(model))
+    from annotation_model_picker import AnnotationModels
+    center.ultralytics_annotation_models = AnnotationModels(center, 'ultralytics')
+    center.setting(layout, 'Annotation models', 'Choose local ONNX models whose classes match the cloud dataset. Each run can cast one vote per object.', center.feature_control(center.ultralytics_annotation_models))
     provider=QComboBox()
     for title,value in (('Auto (GPU preferred)','auto'),('DirectML','directml'),('CUDA','cuda'),('CPU','cpu')):
         provider.addItem(title,value)
@@ -231,14 +224,14 @@ def add_ultralytics_tab(center, layout):
     center.ultralytics_annotation_backend=provider
     center.setting(layout,'Annotation backend','Auto tries DirectML, then CPU. CUDA is an explicit choice and requires verified CUDA runtime setup. Explicit GPU choices stop on failure. TensorRT RTX annotation is unavailable.',center.feature_control(provider))
     for title,field,low,high,decimals in (
-            ('Agreement passes','ultralytics_annotation_passes',1,10,0),
+            ('Requested runs per model per image','ultralytics_annotation_passes',1,10,0),
             ('Annotation confidence','ultralytics_annotation_confidence',.01,.99,2),
             ('Agreement overlap','ultralytics_annotation_iou',.05,.99,2),
             ('NMS overlap threshold','ultralytics_annotation_nms_iou',.01,.99,2),
             ('Image limit','ultralytics_image_limit',1,10000,0)):
-        detail='Each pass runs inference again with a different view. Ten passes require ten inferences per image.' if field=='ultralytics_annotation_passes' else 'Used only by this Ultralytics workflow.'
+        detail='Each model runs at least once per selected model. With three models the minimum is three runs each. Type a number to run more than ten times.' if field=='ultralytics_annotation_passes' else 'Used only by this Ultralytics workflow.'
         if field=='ultralytics_annotation_nms_iou':detail='Suppress duplicate boxes in annotation results. Lower values remove more overlaps. Different classes remain separate.'
-        if field=='ultralytics_annotation_iou':detail='Minimum overlap to match the same object between annotation passes. This is separate from duplicate suppression.'
+        if field=='ultralytics_annotation_iou':detail='Minimum overlap for detections of the same class to agree on an object.'
         center.setting(layout,title,detail,center.feature_control(center.range(field,low,high,decimals)))
     effects_card=TaskCard('Image effects','image')
     columns.left_layout.addWidget(effects_card)
@@ -289,10 +282,13 @@ def refresh_run_summary(center):
     target=s.ultralytics_owner+'/'+s.ultralytics_dataset
     activity_target=getattr(center,'_ultralytics_job_target',None) or target
     center.ultralytics_activity_target.setText(center.tf('Target: {target}',target=activity_target))
-    model=Path(s.ultralytics_annotation_model or s.model_path).name
+    from annotation_review import effective_runs_per_model
+    paths = model_paths(s, 'ultralytics')
+    model = ', '.join(path.name for path in paths) or center.t('No model selected')
+    runs = effective_runs_per_model(len(paths), s.ultralytics_annotation_passes) if paths else s.ultralytics_annotation_passes
     mode=center.t('Image effects disabled') if not s.ultralytics_effects_enabled else center.t('Create extra copies' if s.ultralytics_effects_extra_copies else 'Overwrite existing images')
-    center.ultralytics_run_summary.setText(center.t('Settings for next run') + '\n' + center.tf('Target: {target}\nModel: {model} · Backend: {backend} · Passes: {passes}\n{mode}',
-        target=target,model=model,backend=s.ultralytics_annotation_provider,passes=s.ultralytics_annotation_passes,mode=mode))
+    center.ultralytics_run_summary.setText(center.t('Settings for next run') + '\n' + center.tf('Target: {target}\nModels: {model} · Backend: {backend} · Runs per model: {passes}\n{mode}',
+        target=target,model=model,backend=s.ultralytics_annotation_provider,passes=runs,mode=mode))
 
 
 def effect_options(settings,prefix):
@@ -323,31 +319,30 @@ def refresh_local_target(center):
 
 def _context(center,local):
     fields={k:v for k,v in asdict(center.settings).items() if k.startswith(('dataset_','ultralytics_')) or k=='model_path'}
-    model_field=center.settings.dataset_annotation_model if local else center.settings.ultralytics_annotation_model
-    from vapor_lock_gui import resolve_product_path
-    model=resolve_product_path(model_field or center.settings.model_path)
-    try:
-        info=model.stat();model_identity=(str(model),info.st_ino,info.st_size,info.st_mtime_ns)
-    except OSError:model_identity=None
-    fields.update(model_identity=model_identity,profile=str(getattr(center,'_active_profile_path',None)),
+    prefix = 'dataset' if local else 'ultralytics'
+    fields.update(model_identities=_model_identities(center.settings, prefix),profile=str(getattr(center,'_active_profile_path',None)),
         owner_generation=getattr(center,'_start_intent_generation',0),
         closing=bool(getattr(center,'_native_closing',False)),rejected=bool(False))
     return hashlib.sha256(json.dumps(fields,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
-def _model_hash(center,local):
-    from vapor_lock_gui import resolve_product_path
-    from annotation_output import plain,held_directory
-    from dataset_transaction import HeldFile
-    field=center.settings.dataset_annotation_model if local else center.settings.ultralytics_annotation_model
-    path=plain(resolve_product_path(field or center.settings.model_path))
-    value=hashlib.sha256();size=0
-    with held_directory(path.parent),HeldFile(path) as held:
-        for block in held.blocks():
-            size+=len(block)
-            if size>1024**3:raise ValueError('Annotation model too large.')
-            value.update(block)
-    return value.hexdigest()
+def _model_identities(settings, prefix):
+    identities = []
+    for path in model_paths(settings, prefix):
+        try:
+            info = path.stat()
+            identities.append((str(path), info.st_ino, info.st_size, info.st_mtime_ns))
+        except OSError:
+            identities.append((str(path), None))
+    return identities
+
+
+def _model_hashes(center, prefix):
+    from annotation_model_identity import held_annotation_model_hashes
+    paths = model_paths(center.settings, prefix)
+    model_arguments(paths)
+    with held_annotation_model_hashes(paths) as hashes:
+        return list(hashes)
 
 
 class WrappedPreviewPath(QTextEdit):
@@ -451,10 +446,10 @@ def inspect_local(center):
     try:
         stamp=_context(center,True);root=center.dataset_root_for_tools()
         preview=local_preview(root,effect_options(center.settings,'dataset'))
-        preview['modelSHA256']=_model_hash(center,True)
+        preview['modelSHA256s']=_model_hashes(center, 'dataset')
         preview_dialog(center,preview).exec()
         if (_idle(center) and _context(center,True)==stamp and source_signature(root)==preview['signature']
-                and _model_hash(center,True)==preview['modelSHA256']):
+                and _model_hashes(center, 'dataset')==preview['modelSHA256s']):
             center._local_effect_preview={**preview,'context':stamp};return True
     except (ValueError,OSError):
         QMessageBox.warning(center,center.t('Random image effects'),center.t('Refresh the preview after changing the dataset or settings.'))
@@ -481,10 +476,10 @@ def confirm_local_effects(center,root):
         stamp=_context(center,True);preview=getattr(center,'_local_effect_preview',None)
         if not preview or preview['context']!=stamp or source_signature(root)!=preview['signature']:
             preview={**local_preview(root,effect_options(center.settings,'dataset')),'context':stamp}
-            preview['modelSHA256']=_model_hash(center,True)
+            preview['modelSHA256s']=_model_hashes(center, 'dataset')
         accepted=preview_dialog(center,preview,confirm=True).exec()==QDialog.DialogCode.Accepted
         if (accepted and _idle(center) and _context(center,True)==stamp and source_signature(root)==preview['signature']
-                and _model_hash(center,True)==preview['modelSHA256']):
+                and _model_hashes(center, 'dataset')==preview['modelSHA256s']):
             center._local_effect_preview=preview;return True
     except (ValueError,OSError):
         QMessageBox.warning(center,center.t('Random image effects'),center.t('Refresh the preview after changing the dataset or settings.'))
@@ -571,19 +566,24 @@ def run_cloud(center, apply):
                     or fingerprint(center.settings)!=stamp):return False
             from annotation_output import read_bytes,digest
             plan_data=read_bytes(Path(preview['folder'])/'platform-preview.json',4*1024*1024)
-            if digest(plan_data)!=preview['planSHA256'] or json.loads(plan_data)['modelSHA256']!=_model_hash(center,False):return False
+            plan = json.loads(plan_data)
+            expected = plan.get('modelSHA256s', [plan['modelSHA256']])
+            if digest(plan_data)!=preview['planSHA256'] or expected != _model_hashes(center, 'ultralytics'):
+                raise ValueError('The annotation models changed. Run Preview again.')
             arguments=['platform-apply','--dataset',preview['folder'],'--plan-sha256',preview['planSHA256'],'--options-fingerprint',stamp]
             center._ultralytics_preview=None;center.ultralytics_apply_button.setEnabled(False)
             center.ultralytics_inspect_button.setEnabled(False)
             center.ultralytics_output_status.setText(str(Path(preview['folder'])/'platform-apply.jsonl'))
         else:
-            model=resolve_product_path(center.settings.ultralytics_annotation_model or center.settings.model_path)
-            if not model.is_file() or model.suffix.lower()!='.onnx':
-                raise ValueError('Choose an ONNX annotation model, or load a current ONNX model first.')
+            try:
+                paths = model_paths(center.settings, 'ultralytics')
+                model_args = model_arguments(paths, _model_hashes(center, 'ultralytics'))
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(center, center.t('Annotation models'), str(error))
+                return False
             working=resolve_product_path(center.settings.ultralytics_output_directory) if center.settings.ultralytics_output_directory else ROOT/'ultralytics-work'
             if not working.exists():working.mkdir(parents=True)
-            arguments=['platform-preview','--dataset',str(working),'--model',str(model),
-                '--expected-model-sha256',_model_hash(center,False),
+            arguments=['platform-preview','--dataset',str(working),*model_args,
                 '--owner',center.settings.ultralytics_owner,'--cloud-dataset',center.settings.ultralytics_dataset,
                 '--provider',center.settings.ultralytics_annotation_provider,'--passes',str(center.settings.ultralytics_annotation_passes),
                 '--confidence',str(center.settings.ultralytics_annotation_confidence),'--consensus-iou',str(center.settings.ultralytics_annotation_iou),

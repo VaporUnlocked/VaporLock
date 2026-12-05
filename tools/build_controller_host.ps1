@@ -246,7 +246,8 @@ try {
         throw "The controller host failed its pre-package self-test."
     }
     $testResult = $testOutput | ConvertFrom-Json
-    if (!$testResult.signed_usb_transport_verified -or $testResult.windows_signed_packages_verified -ne [bool]$driverRoot) {
+    if (!$testResult.signed_usb_transport_verified -or $testResult.windows_signed_packages_verified -ne [bool]$driverRoot -or
+        $testResult.signed_usb_ready_protocol -ne 1) {
         throw "The controller host contains different driver resources than requested."
     }
     $testOutput | Write-Output
@@ -261,6 +262,7 @@ try {
         schema_version = 1
         version = (Get-Content -LiteralPath (Join-Path $ProjectRoot "product_version.txt") -Raw).Trim()
         driver_signing = "windows-signed"
+        signed_usb_ready_protocol = 1
         driver_transport = if ($driverRoot) { "signed-umdf" } else { "signed-usbip" }
         files = $files
     } | ConvertTo-Json -Depth 4

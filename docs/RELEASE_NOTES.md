@@ -1,5 +1,24 @@
 # VaporLock Community release notes
 
+## 2.0.7 (unreleased)
+
+- **Virtual mouse setup** imports the official Interception package when its
+  installer or x64 DLL is missing. VaporLock verifies the package before
+  offering Windows administrator approval.
+- **Targeting** centers the sample skeleton and its box on the range rings in
+  both Actual size and Fit whole capture.
+- **True Capture** saves a lossless image and matching YOLO labels for detections
+  at or above 95% confidence, at most once every 120 ms. Find the dataset in
+  `captures/true detect` and its switch under **Training Data → Collection**.
+- **Magic Auto-Tune** in **Models & Profiles → Profiles** starts with a three-second
+  countdown, measures camera and model response, and compares the current profile
+  with alternatives. A successful practice check unlocks **Save tuned copy**.
+
+- Local Annotation Suite and Ultralytics annotation previews can use multiple
+  ONNX models on each image. Every run counts once per object. With two
+  models, a box needs half of all runs. With three or more, it needs 60%,
+  rounded up. For three models at three runs each, six of nine must agree.
+
 ## 2.0.6
 
 - **Local annotation** keeps detections found in later views and flags

@@ -12,6 +12,8 @@ _MOUSE_HOST_PROTOCOL_RESOURCE = 202
 _SOURCE_CAPTURE_RATE_RESOURCE = 204
 _DATASET_CAPTURE_SIZE_RESOURCE = 205
 _GPU_CAPTURE_RESOURCE = 206
+_TRUE_CAPTURE_RESOURCE = 208
+_CAPTURE_STOP_RESOURCE = 209
 _MOUSE_HOST_PROTOCOL = 2
 _RT_RCDATA = 10
 _ONNX_SUPPORT = 1
@@ -154,6 +156,20 @@ def supports_dataset_capture_size(path):
 def supports_gpu_capture(path):
     try:
         return path.is_file() and _plain(path) and _resource_word(path, _GPU_CAPTURE_RESOURCE) == 1
+    except OSError:
+        return False
+
+
+def supports_true_capture(path):
+    try:
+        return path.is_file() and _plain(path) and _resource_word(path, _TRUE_CAPTURE_RESOURCE) == 1
+    except OSError:
+        return False
+
+
+def supports_capture_stop(path):
+    try:
+        return path.is_file() and _plain(path) and _resource_word(path, _CAPTURE_STOP_RESOURCE) == 1
     except OSError:
         return False
 

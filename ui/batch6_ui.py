@@ -98,6 +98,7 @@ def show_batch_report(center,backend_status,worker_status,payload):
     if type(requested) is not int or requested not in (1,2,4,8) or type(effective) is not int or not 1<=effective<=requested:return False
     text=center.tf('Annotation batch: requested {requested}, effective {effective}.',requested=requested,effective=effective)
     if effective!=requested:text+=' '+center.t('The model uses a fixed batch size.')
+    if payload.get('model'):text=str(payload['model'])+' · '+text
     backend_status.setText(backend_status.text()+'\n'+text)
     worker_status.setText(text);center.log('INFO',text)
     return True

@@ -10,7 +10,12 @@ using Microsoft.Win32.SafeHandles;
 namespace VaporLockControllerHost;
 
 internal sealed record ControllerServiceRequest(string Pipe, string Profile);
-internal sealed record ControllerServiceEvent(string State, string Message);
+internal sealed record ControllerServiceEvent(string State, string Message, bool SignedUsb = false,
+    string? SessionPipe = null, string? Profile = null)
+{
+    internal bool ConfirmsSignedUsb(ControllerServiceRequest request, bool sessionCurrent)
+        => sessionCurrent && State == "ready" && SignedUsb && SessionPipe == request.Pipe && Profile == request.Profile;
+}
 
 internal static class ControllerSessionService
 {
@@ -18,7 +23,7 @@ internal static class ControllerSessionService
     private const int MessageLimit = 4096;
 
     internal static async Task ServeAsync(
-        Func<ControllerServiceRequest, SecurityIdentifier, Action<string, string>, CancellationToken, Task> session,
+        Func<ControllerServiceRequest, SecurityIdentifier, Action<string, string, bool>, CancellationToken, Task> session,
         CancellationToken stopping)
     {
         using var storage = new ControllerProtectedStorage();
@@ -46,7 +51,7 @@ internal static class ControllerSessionService
         var disconnected = WatchClientAsync(pipe, lifetime);
         try
         {
-            await session(request, user, (state, message) => Report(state, message), lifetime.Token);
+            await session(request, user, Report, lifetime.Token);
             Report("stopped", "The virtual controller was removed.");
         }
         catch (Exception error)
@@ -59,15 +64,16 @@ internal static class ControllerSessionService
             await disconnected;
         }
 
-        void Report(string state, string message)
+        void Report(string state, string message, bool signedUsb = false)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            WriteAsync(pipe, new ControllerServiceEvent(state, message), deadline.Token).GetAwaiter().GetResult();
+            WriteAsync(pipe, new ControllerServiceEvent(state, message, signedUsb && state == "ready",
+                request.Pipe, request.Profile), deadline.Token).GetAwaiter().GetResult();
         }
     }
 
     internal static async Task RunClientAsync(ControllerServiceRequest request, string stopFile,
-        Func<ControllerServiceEvent, Task> update)
+        Func<ControllerServiceEvent, Func<bool>, Task> update)
     {
         using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var pipe = await ConnectAsync(startup.Token);
@@ -80,7 +86,12 @@ internal static class ControllerSessionService
             while (true)
             {
                 var status = await ReadAsync<ControllerServiceEvent>(pipe, ready ? lifetime.Token : startup.Token);
-                await update(status);
+                // Slot identification happens on the client and may take seconds.
+                // Recheck the authenticated pipe afterwards: a later service event
+                // or disconnect supersedes its earlier "ready" report.
+                await update(status, () => !File.Exists(stopFile) && pipe.IsConnected &&
+                    PeekNamedPipe(pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var queued, IntPtr.Zero)
+                    && queued == 0);
                 if (status.State is "stopped" or "failed") return;
                 if (status.State == "ready") ready = true;
             }
@@ -192,4 +203,7 @@ internal static class ControllerSessionService
     private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PeekNamedPipe(SafePipeHandle pipe, IntPtr buffer, uint size,
+        IntPtr read, out uint available, IntPtr remaining);
 }

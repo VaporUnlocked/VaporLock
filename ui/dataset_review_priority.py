@@ -15,6 +15,36 @@ MAX_REPORT = 8 * 1024 * 1024
 SIGNALS = ("disagreement", "uncertain", "rare", "unreadable")
 
 
+def vote_review_boxes(evidence, image_hash, label_bytes, width, height):
+    """Return display-only boxes for the exact annotation revision being reviewed."""
+    from annotation_labels import MAX_ROWS
+    from annotation_review import approval_matches, required_run_votes
+
+    if (not isinstance(evidence, dict) or evidence.get('mode') != 'pass-vote'
+            or not approval_matches(evidence, image_hash, label_bytes) or width <= 0 or height <= 0):
+        return []
+    models, runs = evidence.get('models'), evidence.get('runs')
+    rejected = evidence.get('rejected')
+    if (type(models) is not int or type(runs) is not int or not 2 <= models <= runs <= 1_000_000
+            or evidence.get('required') != required_run_votes(models, runs)
+            or not isinstance(rejected, list) or len(rejected) > MAX_ROWS):
+        return []
+    total_runs = models * runs
+    result = []
+    for item in rejected:
+        if not isinstance(item, dict):
+            continue
+        class_id, box, votes = item.get('class_id'), item.get('box'), item.get('votes')
+        if (type(class_id) is not int or class_id < 0 or type(votes) is not int or not 1 <= votes < evidence['required']
+                or not isinstance(box, list) or len(box) != 4
+                or not all(type(n) in (int, float) and 0 <= n <= max(width, height) for n in box)):
+            continue
+        x1, y1, x2, y2 = box
+        if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height:
+            result.append((class_id, votes, total_runs, x1 / width, y1 / height, x2 / width, y2 / height))
+    return result
+
+
 def read_json(path, limit=MAX_REPORT):
     if not path.is_file():
         return {}

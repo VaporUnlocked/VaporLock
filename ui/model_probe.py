@@ -164,7 +164,7 @@ def inert_settings(settings):
     """A new settings object: no output, driver, preview, event, or dataset job."""
     result = deepcopy(settings)
     for name in ("movement_enabled", "motion_compensation_enabled", "event_action_enabled",
-                 "dataset_enabled", "preview_enabled", "preview_lossless", "desktop_overlay_enabled"):
+                 "dataset_enabled", "true_capture_enabled", "preview_enabled", "preview_lossless", "desktop_overlay_enabled"):
         if hasattr(result, name):
             setattr(result, name, False)
     from collection_limits import SAMPLE_SIZE_FIELDS

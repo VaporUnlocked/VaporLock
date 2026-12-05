@@ -17,7 +17,10 @@ remapping, device-identity, masking, or input-blocking controls.
 
 ## Optional virtual mouse transport
 
-`interception/` contains the administrator-installed driver component used by
-the **Virtual mouse - driver-level input** transport. It is disabled by default.
-Installing it requires Windows administrator approval and a restart before the
-transport can be used. The component accepts relative movement only.
+Virtual mouse uses the separately supplied Interception driver and library. In
+**Aim & Output → Virtual mouse settings**, choose **Set up virtual mouse** and
+select the official `Interception.zip` from the v1.0.1 release. VaporLock checks
+the package before copying the installer and x64 DLL into `hardware/interception/`.
+Installation then requires Windows administrator approval and a restart.
+Enable the virtual mouse transport before starting a session.
+[Official Interception release](https://github.com/oblitum/Interception/releases/tag/v1.0.1)

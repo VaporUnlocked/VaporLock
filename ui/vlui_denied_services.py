@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QProcessEnvironment, Signal
 
 class DeniedEngine(QObject):
     telemetry = Signal(dict)
+    true_capture_finished = Signal(dict)
     preview = Signal(bytes, int, int)
     preview_invalidated = Signal()
     startup_rejected = Signal()

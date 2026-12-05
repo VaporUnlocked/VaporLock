@@ -34,6 +34,7 @@ from vlui_c014_settings import CAPTURE_FIELDS, validated_capture_field, validate
 from frame_rate import FRAME_RATE_FIELDS, MAX_FRAME_RATE, SOURCE_CAPTURE_RATE, valid_frame_rate
 from default_profile import DEFAULT_CAPTURE_REGION
 from annotation_provider import BACKENDS as ANNOTATION_BACKENDS
+from annotation_selection import MAX_RUNS, MODEL_FIELDS, RUN_FIELDS, model_arguments, model_paths, validate_additional_models
 _NATIVE_INJECTION = native_injection()
 from dataset_storage import atomic_text, dataset_lock, recover_annotations
 
@@ -659,6 +660,7 @@ class Settings:
     local_api_lan_enabled: bool = False
     local_api_port: int = DEFAULT_PORT
     dataset_enabled: bool = False
+    true_capture_enabled: bool = True
     dataset_capture_confidence_enabled: bool = False
     dataset_capture_width: int = 0
     dataset_capture_height: int = 0
@@ -670,6 +672,7 @@ class Settings:
     dataset_capture_requires_activation: bool = True
     dataset_jpeg_quality: int = 92
     dataset_annotation_model: str = ""
+    dataset_annotation_additional_models: list[str] = field(default_factory=list)
     dataset_annotation_provider: str = "auto"
     dataset_annotation_passes: int = 2
     dataset_annotation_confidence: float = 0.55
@@ -692,6 +695,7 @@ class Settings:
     ultralytics_dataset: str = ""
     ultralytics_key_protected: str = ""
     ultralytics_annotation_model: str = ""
+    ultralytics_annotation_additional_models: list[str] = field(default_factory=list)
     ultralytics_annotation_provider: str = "auto"
     ultralytics_annotation_passes: int = 2
     ultralytics_annotation_confidence: float = 0.55
@@ -2303,14 +2307,28 @@ class XboxCompatibleBridgeManager(QObject):
         return self._operation is not None
 
     @staticmethod
-    def _host_executable() -> Path | None:
-        candidates = (
+    def _source_checkout() -> bool:
+        return not getattr(sys, "frozen", False) and (ROOT / "controller_host/VaporLockControllerHost.csproj").is_file()
+
+    @classmethod
+    def _host_executable(cls) -> Path | None:
+        development = ROOT / "build" / "controller-host" / "VaporLockControllerHost.exe"
+        bundled = (
             COMPONENT_ROOT / "controller-host" / "VaporLockControllerHost.exe",
             ROOT / "app" / "controller-host" / "VaporLockControllerHost.exe",
-            ROOT / "build" / "controller-host" / "VaporLockControllerHost.exe",
-            ROOT / "controller_host" / "bin" / "Release" / "net10.0-windows10.0.26100.0" / "win-x64" / "VaporLockControllerHost.exe",
         )
+        candidates = (development, *bundled) if cls._source_checkout() else (*bundled, development)
+        candidates += (ROOT / "controller_host/bin/Release/net10.0-windows10.0.26100.0/win-x64/VaporLockControllerHost.exe",)
         return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+    @classmethod
+    def install_package_error(cls) -> str:
+        executable = cls._host_executable()
+        if executable and executable.with_name("CONTROLLER_BUILD.json").is_file():
+            return ""
+        if cls._source_checkout():
+            return "Build the controller component in this checkout with tools/build_controller_host.ps1, then retry controller setup."
+        return "Restore the controller-host folder from this VaporLock release, then retry controller setup."
 
     @staticmethod
     def _session_directory() -> Path:
@@ -2454,7 +2472,7 @@ class XboxCompatibleBridgeManager(QObject):
         if self._operation == "session" and state == "ready" and self._pending_session is not None:
             protocol = data.get("protocol_version")
             if type(protocol) is not int or protocol != self.PROTOCOL_VERSION:
-                self._finish(False, "The controller bridge and engine are from different builds. Restore the controller component bundled with this Vapor Lock release.")
+                self._finish(False, "The controller bridge and engine are from different builds. Restore the controller host for this build, then open Aim & Output → Xbox One controller settings and choose Install controller support.")
                 return
             raw_slot = data.get("virtual_slot")
             slot = int(raw_slot) if isinstance(raw_slot, int) and 0 <= raw_slot <= 3 else None
@@ -2542,6 +2560,7 @@ class XboxCompatibleBridgeManager(QObject):
 
 
 class EngineBridge(QObject):
+    true_capture_finished = Signal(dict)
     observation_packet = Signal(dict,int,int,int,bool)
     telemetry = Signal(dict)
     preview = Signal(bytes, int, int)
@@ -2576,7 +2595,7 @@ class EngineBridge(QObject):
         "virtual_controller_manual_priority",
         "virtual_controller_stick", "virtual_controller_strength", "invert_x", "invert_y", "response_curve",
         "preview_enabled", "preview_fps", "preview_quality", "preview_lossless", "overlay_enabled", "overlay_boxes", "overlay_motion", "overlay_fov", "overlay_segmentation_masks", "segmentation_mask_limit", "segmentation_mask_threshold",
-        "dataset_enabled", "dataset_capture_confidence_enabled", "dataset_directory", "dataset_min_confidence", "dataset_interval_ms",
+        "dataset_enabled", "true_capture_enabled", "dataset_capture_confidence_enabled", "dataset_directory", "dataset_min_confidence", "dataset_interval_ms",
         "dataset_capture_requires_activation", "dataset_jpeg_quality", "dataset_max_images", "dataset_max_mib",
         "desktop_overlay_enabled",
     })
@@ -2592,8 +2611,14 @@ class EngineBridge(QObject):
     })
     LIVE_FIELD_ALIASES = {"desktop_overlay_enabled": "overlay_metadata"}
 
-    def __init__(self, parent: QObject) -> None:
+    def __init__(self, parent: QObject, *, true_capture_directory: Path | None = None) -> None:
         super().__init__(parent)
+        self.true_capture_directory = true_capture_directory
+        self._true_capture_supported = False
+        self._capture_stop_supported = False
+        self._stop_timer = QTimer(self)
+        self._stop_timer.setSingleShot(True)
+        self._stop_timer.timeout.connect(self._force_stop_timeout)
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         self.process.readyReadStandardOutput.connect(self._read_output)
@@ -2798,6 +2823,8 @@ class EngineBridge(QObject):
 
     def apply_live_setting(self, field: str, value: object) -> bool:
         """Mirror a safe setting into the running native session, if any."""
+        if field == "true_capture_enabled" and type(value) is not bool:
+            return False
         if field == "desktop_overlay_visible":
             field = "desktop_overlay_enabled"
         if field in FRAME_RATE_FIELDS and not valid_frame_rate(value, allow_source_rate=field == 'capture_fps'):
@@ -2829,6 +2856,8 @@ class EngineBridge(QObject):
             return False
         if field in self.LIVE_LOCAL_SETTINGS:
             return True
+        if field == "true_capture_enabled" and not self._true_capture_supported:
+            return False
         if field not in self.LIVE_NATIVE_SETTINGS:
             return False
         # A virtual target has to be created before the session begins. Mouse
@@ -2972,8 +3001,9 @@ class EngineBridge(QObject):
         controller_host_session: ControllerHostSession | None = None,
         observe_only: bool = False,
         api_observations: bool = False,
-        *, executable: Path | None = None, notify=None,
+        *, executable: Path | None = None, notify=None, true_capture_directory: Path | None = None,
     ) -> list[str]:
+        from virtual_mouse_component import library_path
         validate_batch3(asdict(settings))
         if not (valid_frame_rate(settings.capture_fps, allow_source_rate=True) and valid_frame_rate(settings.inference_fps)):
             raise ValueError("Capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
@@ -3046,7 +3076,7 @@ class EngineBridge(QObject):
             "--event-action-mode", settings.event_action_mode, "--event-action-button", settings.event_action_button,
             "--event-action-cooldown-ms", str(settings.event_action_cooldown_ms),
             "--output-transport", settings.output_transport,
-            "--virtual-mouse-library", str(ROOT / "hardware" / "interception" / "x64" / "interception.dll"),
+            "--virtual-mouse-library", str(library_path(ROOT)),
             "--virtual-controller-mode", settings.virtual_controller_mode,
             "--virtual-controller-stick", settings.virtual_controller_stick,
             "--virtual-controller-strength", str(settings.virtual_controller_strength),
@@ -3120,6 +3150,10 @@ class EngineBridge(QObject):
         if api_observations or settings.desktop_overlay_enabled:
             args.append("--overlay-metadata")
         args.append("--dataset" if settings.dataset_enabled else "--no-dataset")
+        if true_capture_directory is not None:
+            args.extend(("--true-capture", str(true_capture_directory)))
+            if not settings.true_capture_enabled:
+                args.append("--true-capture-disabled")
         args.append("--dataset-capture-confidence" if settings.dataset_capture_confidence_enabled else "--no-dataset-capture-confidence")
         args.append("--dataset-requires-activation" if settings.dataset_capture_requires_activation else "--dataset-anytime")
         args.append("--virtual-controller-manual-priority" if settings.virtual_controller_manual_priority else "--no-virtual-controller-manual-priority")
@@ -3156,7 +3190,7 @@ class EngineBridge(QObject):
         from native_engine_layout import (
             supports_capture_controls, supports_dataset_capture_size, supports_lossless_preview,
             supports_mouse_host, supports_shared_preview,
-            supports_source_capture_rate,
+            supports_source_capture_rate, supports_true_capture, supports_capture_stop,
         )
         while self._provider_index < len(self._providers):
             provider = self._providers[self._provider_index]
@@ -3217,6 +3251,10 @@ class EngineBridge(QObject):
             self._active_provider = provider
             self._has_telemetry = False
             self._preview_lossless_supported = supports_lossless_preview(executable)
+            self._true_capture_supported = self.true_capture_directory is not None and supports_true_capture(executable)
+            self._capture_stop_supported = self.true_capture_directory is not None and supports_capture_stop(executable)
+            if self.true_capture_directory is not None and not self._true_capture_supported and self._settings.true_capture_enabled:
+                self.message.emit("True Capture is unavailable with this engine. Update the engine to 2.0.7 to save labeled detections.")
             self._last_error = ""
             self.state_changed.emit(f"Starting {self.provider_label(provider)} engine")
             self.process.setProcessEnvironment(environment)
@@ -3229,6 +3267,7 @@ class EngineBridge(QObject):
                     self._observe_only,
                     api_observations=bool(getattr(self,'_api_observations',False)),
                     executable=executable, notify=self.message.emit,
+                    true_capture_directory=self.true_capture_directory if self._true_capture_supported else None,
                 )
             except (ValueError,OSError):
                 self.message.emit("Saved execution settings are unavailable. Review CPU placement or select System default before starting.")
@@ -3285,8 +3324,11 @@ class EngineBridge(QObject):
         self._read_output()
         while self.process.bytesAvailable():
             self._read_output()
+        self._stop_timer.stop()
         self._reset_output_stream()
         if self._cloud_session:
+            if self.intentional_stop:
+                self._cloud_session.stop()
             self._cloud_session.native_finished()
             return
         if self.intentional_stop:
@@ -3317,16 +3359,34 @@ class EngineBridge(QObject):
             self.state_changed.emit("Stopped")
             self._release_manual_lock_event()
 
-    def stop(self) -> None:
+    def can_drain_capture(self) -> bool:
+        return self._capture_stop_supported and self.process.state() == QProcess.ProcessState.Running
+
+    def _force_stop_timeout(self) -> None:
+        if self.process.state() != QProcess.ProcessState.NotRunning:
+            self.message.emit("The engine did not finish stopping in time. Pending captures may be incomplete.")
+            self.stop()
+
+    def stop(self, *, graceful: bool = False) -> None:
+        if graceful and self._stop_timer.isActive():
+            return
         self._launch_generation += 1
         self.intentional_stop = True
         self._fallback_pending = False
         self._start_failure_scheduled = False
         self._settings = None
-        if self._cloud_session: self._cloud_session.stop()
         if self.active:
             self._reset_output_stream()
             self.state_changed.emit("Stopping")
+            if graceful and self.can_drain_capture():
+                # Give a responsive native engine time to acknowledge that output
+                # is neutral before granting the longer disk-drain deadline.
+                self._stop_timer.start(1000)
+                command = b"STOP_CAPTURE\n"
+                if self.process.write(command) == len(command):
+                    return
+            self._stop_timer.stop()
+            if self._cloud_session: self._cloud_session.stop()
             self.process.kill()
             self.process.waitForFinished(1500)
         if not self.active:
@@ -3404,6 +3464,22 @@ class EngineBridge(QObject):
         # for the newest visual record; lifecycle and dataset events stay ordered.
         chunk = bytes(self.process.read(4 * 1024 * 1024))
         if self.intentional_stop:
+            if self._stop_timer.isActive():
+                for line in self._output_lines.feed(chunk):
+                    if not line or len(line) > 16384:
+                        continue
+                    try:
+                        receipt = json.loads(line)
+                    except (ValueError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(receipt, dict):
+                        continue
+                    if receipt.get("type") == "capture-stopping" and self._stop_timer.interval() == 1000:
+                        self._stop_timer.start(25000)
+                    elif receipt.get("type") == "capture-stopped":
+                        self.true_capture_finished.emit(receipt)
+                if self.process.bytesAvailable():
+                    self._read_timer.start(0)
             return
         for line in self._output_lines.feed(chunk):
             if self.intentional_stop:
@@ -3445,6 +3521,9 @@ class EngineBridge(QObject):
                             self.preview_invalidated.emit()
                         self._confirm_live_setting(payload.get('control_epoch'), self._stream_generation)
                     self._pending_visuals[payload["type"]] = (self._stream_generation, payload)
+            elif payload["type"] in ("trial-sample", "trial-end"):
+                if (trial_record := getattr(self, "practice_trial_record", None)) is not None:
+                    trial_record.emit(payload)
             elif payload.get('type') == 'setting-rejected':
                 if payload.get('code') == 'SETTING_REJECTED':
                     self._reject_live_setting(payload.get('control_epoch'), self._stream_generation)
@@ -3746,7 +3825,8 @@ class ControlCenter(QMainWindow):
         # landscape minimum after the chrome reflows for portrait/DPI changes.
         self.layout().setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         services = _NATIVE_INJECTION.services if _NATIVE_INJECTION is not None else None
-        self.engine = services.engine(self) if services is not None else EngineBridge(self)
+        self.engine = services.engine(self) if services is not None else EngineBridge(
+            self, true_capture_directory=ROOT / "captures" / "true detect")
         self.engine_capabilities = services.capabilities(self) if services is not None else EngineCapabilities(self)
         self.engine_capabilities.changed.connect(self.refresh_cuda_preprocess_controls)
         self.acceleration = services.acceleration(self) if services is not None else AccelerationManager(self)
@@ -3767,6 +3847,7 @@ class ControlCenter(QMainWindow):
                           LocalControlApi(lambda command: self.local_api_command.emit(
                               self.stamp_local_api_command(command))))
         self.engine.telemetry.connect(self.apply_telemetry)
+        self.engine.true_capture_finished.connect(self.apply_true_capture_status)
         self.engine.preview.connect(self.apply_preview)
         if hasattr(self.engine, "preview_pixels"):
             self.engine.preview_pixels.connect(lambda image: self._show_preview(image, "Lossless RGB"))
@@ -5007,6 +5088,8 @@ class ControlCenter(QMainWindow):
             detail = "Hidden areas and crosshair matching require standard capture. Diagnostics shows the path in use."
         elif settings.preview_enabled or settings.dataset_enabled:
             detail = "On the next start, compatible models receive GPU frames. Preview and training collection can still copy the pixels they need."
+        elif settings.true_capture_enabled:
+            detail = "Compatible models receive GPU frames on the next start. True Capture reads back qualifying frames for saving."
         else:
             detail = "Applies on the next start. Matching-size float models on the capture GPU can skip the CPU copy. Diagnostics shows the path in use."
         self.gpu_capture_hint.setText(self.t(detail))
@@ -5879,7 +5962,7 @@ class ControlCenter(QMainWindow):
         self.setting(mouse_options.body, "Virtual mouse opt-in", "Disabled by default. This route uses an administrator-installed local input driver so compatible software receives driver-level relative movement instead of Windows synthetic input.", virtual_mouse_opt_in)
         self.virtual_mouse_install_button = QPushButton("Install virtual mouse component")
         self.virtual_mouse_install_button.clicked.connect(self.install_virtual_mouse_component)
-        self.setting(mouse_options.body, "Virtual mouse component", "Installs the bundled local driver after a Windows administrator prompt. A Windows restart is required before the virtual mouse transport can start.", self.virtual_mouse_install_button)
+        self.setting(mouse_options.body, "Virtual mouse component", "Import the official Interception package and install its driver with Windows administrator approval. Restart Windows after installation.", self.virtual_mouse_install_button)
         self.virtual_mouse_remove_button = QPushButton("Remove")
         self.virtual_mouse_remove_button.setAccessibleName(self.t("Remove virtual mouse component"))
         self.virtual_mouse_remove_button.setObjectName("dangerButton")
@@ -6577,6 +6660,15 @@ class ControlCenter(QMainWindow):
         requires_activation.toggled.connect(lambda state: self.change("dataset_capture_requires_activation", state))
         self._discrete_registry.register('discrete.dataset_capture_requires_activation.1', 'dataset_capture_requires_activation', requires_activation)
         self.setting(collection, "Capture gate", "Use the same hold or lock input selected for movement. Disable only when intentionally collecting an untimed source set.", requires_activation)
+        true_capture = QCheckBox("Save detections at 95% or higher")
+        true_capture.setObjectName("trueCapture")
+        true_capture.setChecked(self.settings.true_capture_enabled)
+        true_capture.toggled.connect(lambda state: self.change("true_capture_enabled", state))
+        self.setting(collection, "True Capture", "Save the detection frame and its YOLO boxes at most once every 120 ms during a session.", true_capture)
+        self.true_capture_status = QLabel("True Capture saves to captures/true detect.")
+        self.true_capture_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.true_capture_status.setWordWrap(True)
+        status_card.body.addWidget(self.true_capture_status)
         self.dataset_status = QLabel("No samples saved in this session.")
         self.dataset_status.setObjectName("detail")
         self.dataset_status.setWordWrap(True)
@@ -6607,21 +6699,12 @@ class ControlCenter(QMainWindow):
         self.dataset_backend_status.setWordWrap(True)
         self.dataset_backend_status.setObjectName('detail')
         annotation_actions.body.addWidget(self.dataset_backend_status)
-        self.annotation_model_library = QComboBox()
-        self.populate_annotation_model_library()
-        self.annotation_model_library.currentIndexChanged.connect(self.select_annotation_model)
-        annotation_row = QWidget()
-        annotation_layout = QHBoxLayout(annotation_row)
-        annotation_layout.setContentsMargins(0, 0, 0, 0)
-        annotation_layout.addWidget(self.annotation_model_library, 1)
-        annotation_refresh = QPushButton("Refresh")
-        annotation_refresh.setProperty('missionIcon','refresh')
-        annotation_refresh.clicked.connect(self.refresh_model_library)
-        annotation_layout.addWidget(annotation_refresh)
-        self.setting(annotation, "Annotation model", "Choose a discovered local ONNX model for later label creation. Use the current detection model when no separate model is selected.", annotation_row)
-        self.setting(annotation, "Agreement passes", "Compare original, mirrored, and exposure-adjusted views. Suggestions from any view are kept for review. One pass uses the original image.", self.range("dataset_annotation_passes", 1, 10, 0))
+        from annotation_model_picker import AnnotationModels
+        self.dataset_annotation_models = AnnotationModels(self, 'dataset')
+        self.setting(annotation, "Annotation models", "Select ONNX models trained to recognize your dataset classes. Each run can cast one vote per object.", self.dataset_annotation_models)
+        self.setting(annotation, "Requested runs per model per image", "Each model runs at least once per selected model. With three models the minimum is three runs each. Type a number to run more than ten times.", self.range("dataset_annotation_passes", 1, 10, 0))
         self.setting(annotation, "Annotation confidence", "Discard model outputs below this confidence while creating reviewable YOLO labels.", self.range("dataset_annotation_confidence", 0.01, 0.99, 2))
-        self.setting(annotation, "Agreement overlap", "Minimum overlap for a suggestion to count as stable across views. Disagreements stay in the review queue.", self.range("dataset_annotation_iou", 0.05, 0.99, 2))
+        self.setting(annotation, "Agreement overlap", "Minimum overlap for detections of the same class to agree on an object. Suggestions below the required agreement stay available for review.", self.range("dataset_annotation_iou", 0.05, 0.99, 2))
         self.setting(annotation, "NMS overlap threshold", "Suppress duplicate boxes in annotation results. Lower values remove more overlaps. Different classes remain separate.", self.range("dataset_annotation_nms_iou", 0.01, 0.99, 2))
         from batch7_ui import add_annotation_mode
         add_annotation_mode(self,annotation)
@@ -6641,7 +6724,7 @@ class ControlCenter(QMainWindow):
         self.setting(annotation, "Run annotation", "Create YOLO labels in the background. The control center and active capture session remain usable while it runs.", annotate)
         self.setting(archive, "Validation split", "Fraction of annotated images placed in the validation split when the archive is built.", self.range("dataset_export_val_split", 0.01, 0.50, 2))
         self.dataset_include_provisional = QCheckBox("Include stable automatic labels")
-        self.setting(archive, "Automatic labels", "Include matching multi-view positive suggestions. Imported positives and current reviewed labels are included automatically.", self.dataset_include_provisional)
+        self.setting(archive, "Automatic labels", "Include positive suggestions that meet the configured agreement. Imported positives and current reviewed labels are included automatically.", self.dataset_include_provisional)
         package = QPushButton("Build Ultralytics ZIP")
         package.setProperty('missionIcon', 'package')
         package.clicked.connect(self.package_dataset)
@@ -7021,6 +7104,8 @@ class ControlCenter(QMainWindow):
         compare.setProperty('missionIcon','search')
         compare.clicked.connect(self.compare_profiles)
         self.setting(layout, "Compare tuning", "Compare the current workspace or any two saved profiles field by field.", compare)
+        from auto_tune_ui import add_profile_actions
+        add_profile_actions(self, layout)
         layout.addSpacing(16)
         reset = QPushButton("Reset to defaults")
         reset.setProperty('missionIcon', 'restore')
@@ -7243,6 +7328,8 @@ class ControlCenter(QMainWindow):
 
     def range(self, field: str, low: float, high: float, decimals: int = 0, suffix: str = "") -> RangeControl:
         expert_range = None
+        if field in RUN_FIELDS:
+            expert_range = (1, MAX_RUNS)
         if field in FRAME_RATE_FIELDS:
             minimum = SOURCE_CAPTURE_RATE if field == "capture_fps" else 1
             expert_range = (minimum, MAX_FRAME_RATE)
@@ -7337,6 +7424,12 @@ class ControlCenter(QMainWindow):
 
     @tuning_guard
     def change(self, field: str, value: object) -> None:
+        if field == "true_capture_enabled" and type(value) is not bool:
+            raise ValueError("True Capture must be on or off.")
+        if field in MODEL_FIELDS:
+            validate_additional_models(value)
+        if field in RUN_FIELDS and (type(value) is not int or not 1 <= value <= MAX_RUNS):
+            raise ValueError('Runs per model must be between 1 and 1,000,000.')
         if field == "desktop_overlay_visible":
             field = "desktop_overlay_enabled"
         if field == "desktop_overlay_enabled" and type(value) is not bool:
@@ -7475,6 +7568,11 @@ class ControlCenter(QMainWindow):
                 control=getattr(self,'_annotation_effect_counts',{}).get(prefix)
                 if control is not None:
                     control.setEnabled(getattr(self.settings,prefix+'_effects_enabled') and getattr(self.settings,prefix+'_effects_extra_copies'))
+            for prefix in ('dataset', 'ultralytics'):
+                if field in {'model_path', prefix + '_annotation_model', prefix + '_annotation_additional_models', prefix + '_annotation_passes'}:
+                    picker = getattr(self, prefix + '_annotation_models', None)
+                    if picker is not None:
+                        picker.refresh_summary()
             if field.startswith('dataset_') or field=='model_path':
                 self._local_effect_preview=None
                 if hasattr(self,'dataset_effects_target'):
@@ -7524,7 +7622,7 @@ class ControlCenter(QMainWindow):
         """Return readable settings without disclosing local system details."""
         blocked = {
             "crosshair_enabled", "crosshair_calibration",
-            "dataset_annotation_additive", "inference_cpu_placement",
+            *MODEL_FIELDS, "dataset_annotation_additive", "inference_cpu_placement",
             "inference_dml_device", "inference_cuda_device", "inference_trt_device", "dataset_annotation_batch",
             "exclusion_zones",
             "model_class_aliases",
@@ -7627,7 +7725,7 @@ class ControlCenter(QMainWindow):
     def remote_api_writable_fields() -> set[str]:
         return set(Settings.__dataclass_fields__) - {
             "crosshair_enabled", "crosshair_calibration",
-            "dataset_annotation_additive", "inference_cpu_placement",
+            *MODEL_FIELDS, "dataset_annotation_additive", "inference_cpu_placement",
             "inference_dml_device", "inference_cuda_device", "inference_trt_device", "dataset_annotation_batch",
             "local_api_enabled", "local_api_lan_enabled", "local_api_port",
         }
@@ -8193,6 +8291,14 @@ class ControlCenter(QMainWindow):
         self.synchronize_motion_compensation_for_start()
         session_settings = self.session_settings()
         observe_only = self.session_mode == "observe" or session_settings.capture_source == "file"
+        if not observe_only and session_settings.output_transport == "virtual-mouse":
+            from virtual_mouse_component import library_ready
+            if not library_ready(ROOT):
+                message = self.t("Virtual mouse setup is incomplete. Open Aim & Output and choose Set up virtual mouse.")
+                self.log("WARN", message)
+                self.show_page("output")
+                self.refresh_controller_bridge_controls()
+                return
         if not observe_only and self.settings.output_transport == "virtual-mouse" and not self.settings.virtual_mouse_opt_in:
             if self._tuning_locked:
                 self.log('INFO', self.t('Unlock tuning to change settings.'))
@@ -8264,7 +8370,7 @@ class ControlCenter(QMainWindow):
         self.settings.motion_compensation_vertical = preset.vertical
         self.settings.motion_compensation_horizontal = preset.horizontal
 
-    def stop_capture(self, *, _profile_transition=False) -> None:
+    def stop_capture(self, *, _profile_transition=False, immediate=False) -> None:
         if hasattr(self,'observation_sharing'):self.observation_sharing.change(False)
         self.cancel_model_probes()
         if self._live_owner is not None and not _profile_transition:
@@ -8273,6 +8379,9 @@ class ControlCenter(QMainWindow):
         self._policy_start_pending = False
         self._policy_start_generation = None
         self._pending_controller_start = None
+        if self.engine.active and not immediate and self.engine.can_drain_capture():
+            self.engine.stop(graceful=True)
+            return
         self.relative_mouse_elevation.stop()
         self.xbox_compatible_bridge.stop_session()
         if self.engine.active:
@@ -8512,12 +8621,17 @@ class ControlCenter(QMainWindow):
             self.controller_deadzone_status.setText(self.t('0% is off. Raises nonzero virtual-stick output; neutral stays neutral. Start low. Physical input and trigger thresholds are separate.' if self.settings.output_transport == 'virtual-xbox' else 'Inactive for this transport. Saved value applies only to virtual-controller output.'))
         if not hasattr(self, "output_transport_status"):
             return
-        if self.settings.output_transport == "virtual-mouse":
-            self.output_transport_status.setText(
-                "Virtual mouse transport is selected. Install the bundled component with administrator approval, restart Windows, then start capture."
-            )
-            if hasattr(self, "virtual_mouse_install_button"):
-                self.virtual_mouse_install_button.setEnabled(True)
+        virtual_mouse = self.settings.output_transport == "virtual-mouse"
+        if hasattr(self, "virtual_mouse_install_button"):
+            from virtual_mouse_component import installer_ready, library_ready
+            component_present = installer_ready(ROOT) and library_ready(ROOT)
+            self.virtual_mouse_install_button.setEnabled(not self.engine.active and not self._native_closing)
+            self.virtual_mouse_install_button.setText(
+                self.t("Install virtual mouse component" if component_present else "Set up virtual mouse"))
+        if virtual_mouse:
+            self.output_transport_status.setText(self.t(
+                "Virtual mouse requires Interception. Use the setup button below to import the package and install the driver."
+            ))
             if hasattr(self, "controller_install_button"):
                 self.controller_install_button.setEnabled(True)
             if hasattr(self, "controller_uninstall_button"):
@@ -8549,7 +8663,7 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('device-install')
     def install_virtual_mouse_component(self, *, native_guard=lambda: True) -> None:
-        from virtual_mouse_component import launch_installation
+        from virtual_mouse_component import installer_path, installer_ready, launch_installation, library_ready
         def permitted():
             return (not self._native_closing and not self.engine.active and not self._policy_start_pending
                     and self._pending_controller_start is None and not self.xbox_compatible_bridge.preparing
@@ -8558,9 +8672,7 @@ class ControlCenter(QMainWindow):
         if not permitted():
             self.log("WARN", "Stop the active or pending session before installing the virtual mouse component.")
             return
-        installer = ROOT / "hardware" / "interception" / "install-interception.exe"
-        if not installer.is_file():
-            QMessageBox.warning(self, "Virtual mouse", "The bundled virtual mouse installer is missing. Rebuild or repair this Vapor Lock copy.")
+        if not (installer_ready(ROOT) and library_ready(ROOT)) and not self.import_virtual_mouse_component(permitted):
             return
         answer = QMessageBox.question(
             self,
@@ -8573,9 +8685,11 @@ class ControlCenter(QMainWindow):
             self.log("INFO", "Virtual mouse component installation was cancelled.")
             return
         try:
-            result = launch_installation(installer, guard=permitted)
+            result = launch_installation(installer_path(ROOT), guard=permitted)
         except (AttributeError, OSError, ValueError) as error:
             self.log("WARN", f"Windows could not start the virtual mouse installer: {error}")
+            QMessageBox.warning(self, self.t("Virtual mouse"),
+                                self.t("The Interception installer could not start. Try setup again."))
             return
         if result <= 32:
             self.log("WARN", "Windows did not start the virtual mouse installer. Administrator approval may have been declined.")
@@ -8583,9 +8697,43 @@ class ControlCenter(QMainWindow):
         self.log("INFO", "Virtual mouse installer started. Restart Windows after it completes, then return to this transport.")
         self.output_transport_status.setText("Virtual mouse component installer started. Restart Windows after it completes before starting capture.")
 
+    def import_virtual_mouse_component(self, permitted) -> bool:
+        from virtual_mouse_component import ARCHIVE_URL, import_archive
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(self.t("Set up virtual mouse"))
+        dialog.setText(self.t("Download Interception v1.0.1 and select the Interception.zip file. VaporLock verifies the installer and x64 library before Windows asks for administrator approval."))
+        select = dialog.addButton(self.t("Select ZIP…"), QMessageBox.ButtonRole.AcceptRole)
+        download = dialog.addButton(self.t("Download Interception"), QMessageBox.ButtonRole.ActionRole)
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel)
+        while permitted():
+            dialog.exec()
+            if not permitted():
+                break
+            if dialog.clickedButton() is download:
+                if not QDesktopServices.openUrl(QUrl(ARCHIVE_URL)):
+                    QMessageBox.warning(self, self.t("Virtual mouse"),
+                                        self.t("Windows could not open the Interception download page."))
+                continue
+            if dialog.clickedButton() is not select:
+                break
+            path, _ = QFileDialog.getOpenFileName(self, self.t("Select Interception.zip"), "",
+                                                  self.t("Interception ZIP (*.zip)"))
+            if not path or not permitted():
+                break
+            try:
+                import_archive(Path(path), ROOT)
+            except (OSError, ValueError) as error:
+                self.log("WARN", f"Could not import Interception: {error}")
+                QMessageBox.warning(self, self.t("Virtual mouse"), str(error))
+                continue
+            self.refresh_controller_bridge_controls()
+            return True
+        return False
+
     @disposable_deny('device-install')
     def remove_virtual_mouse_component(self, *, native_guard=lambda: True):
-        from virtual_mouse_component import launch_removal
+        from virtual_mouse_component import installer_path, installer_ready, launch_removal
         def busy():
             return (self._native_closing or self.engine.active or self._policy_start_pending or self._pending_controller_start is not None
                     or self.xbox_compatible_bridge.preparing or self._profile_transition_pending)
@@ -8597,6 +8745,10 @@ class ControlCenter(QMainWindow):
             return 'BUSY'
         if False or getattr(self, '_manual_services', False) or native_guard() is not True:
             return 'STALE'
+        def permitted():
+            return not busy() and not getattr(self, '_manual_services', False) and native_guard() is True
+        if not installer_ready(ROOT) and not self.import_virtual_mouse_component(permitted):
+            return 'CANCELLED'
         dialog = QMessageBox(self)
         dialog.setWindowTitle(self.t("Remove virtual mouse component"))
         dialog.setText(self.t("Remove the shared Interception mouse and keyboard driver? Other applications using this driver will be affected. Windows will request administrator approval. Restart Windows after the removal tool completes."))
@@ -8614,9 +8766,7 @@ class ControlCenter(QMainWindow):
             feedback("The native state changed. Try again", "WARN")
             return 'STALE'
         try:
-            result = launch_removal(ROOT / "hardware" / "interception" / "install-interception.exe",
-                guard=lambda: not busy() and not False
-                    and not getattr(self, '_manual_services', False) and native_guard() is True)
+            result = launch_removal(installer_path(ROOT), guard=permitted)
         except (AttributeError, OSError, ValueError):
             feedback("The virtual mouse removal tool could not be started. Check the installed files and administrator approval.", "WARN")
             return 'MOUSE_REMOVAL_FAILED'
@@ -8654,6 +8804,11 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('device-install')
     def install_controller_bridge(self) -> None:
+        error = self.xbox_compatible_bridge.install_package_error()
+        if error:
+            self.log("WARN", error)
+            QMessageBox.warning(self, self.t("Controller setup"), self.t(error))
+            return
         locally_signed = not self.xbox_compatible_bridge.includes_signed_controller_packages()
         if not self._confirm_controller_component(remove=False, local_signing=locally_signed):
             self.log("INFO", "Controller component installation was cancelled.")
@@ -9002,9 +9157,9 @@ class ControlCenter(QMainWindow):
             self.log("INFO", f"Desktop overlay {'enabled' if not previous else 'disabled'} by global shortcut.")
 
     def hotkey_emergency_stop(self) -> None:
-        if self.engine.active or self.xbox_compatible_bridge.preparing:
+        if self.engine.active or self.xbox_compatible_bridge.preparing or self.auto_tune_busy():
             self.log("WARN", "Global emergency stop requested. Native capture and output are stopping.")
-            self.stop_capture()
+            self.stop_capture(immediate=True)
         else:
             self.log("INFO", "Global emergency stop received while the engine was already idle.")
 
@@ -9203,22 +9358,10 @@ class ControlCenter(QMainWindow):
         self.model_library.setCurrentIndex(max(0, selected))
         self.model_library.blockSignals(False)
         self.sync_model_selection_views()
-        if hasattr(self, "annotation_model_library"):
-            self.populate_annotation_model_library(models)
-
-    def populate_annotation_model_library(self, models: list[Path] | None = None) -> None:
-        if not hasattr(self, "annotation_model_library"):
-            return
-        models_root = ROOT / "models"
-        models = self.discovered_local_models() if models is None else models
-        self.annotation_model_library.blockSignals(True)
-        self.annotation_model_library.clear()
-        self.annotation_model_library.addItem("Use current detection model", "")
-        for model in (p for p in models if p.suffix.lower()==".onnx"):
-            self.annotation_model_library.addItem(str(model.relative_to(models_root)), str(model))
-        selected = self.annotation_model_library.findData(self._canonical_model_aliases.get(self.settings.dataset_annotation_model, self.settings.dataset_annotation_model))
-        self.annotation_model_library.setCurrentIndex(max(0, selected))
-        self.annotation_model_library.blockSignals(False)
+        for prefix in ('dataset', 'ultralytics'):
+            picker = getattr(self, prefix + '_annotation_models', None)
+            if picker is not None:
+                picker.populate(models)
 
     def sync_model_selection_views(self, _index=None) -> None:
         """Synchronize presentation after signal-blocked model refresh/commit."""
@@ -9243,10 +9386,6 @@ class ControlCenter(QMainWindow):
     def _select_header_model(self,index: int) -> None:
         if hasattr(self,'model_library') and not self.model_library.signalsBlocked():
             self.model_library.setCurrentIndex(index)
-
-    def select_annotation_model(self, index: int) -> None:
-        path = str(self.annotation_model_library.itemData(index) or "")
-        self.change("dataset_annotation_model", path)
 
     def refresh_model_library(self) -> None:
         self._api_catalog_cache = None
@@ -9473,7 +9612,12 @@ class ControlCenter(QMainWindow):
                 explicit=frame_skip, limited=rate_limited))
         return '\n'.join(lines)
 
+    def auto_tune_busy(self) -> bool:
+        dialog = getattr(self, '_auto_tune_dialog', None)
+        return dialog is not None and dialog.busy
+
     def model_probe_busy(self) -> bool:
+        if self.auto_tune_busy(): return True
         if self.cloud_background_busy():return True
         return (bool(getattr(self, '_model_probes', [])) or self._benchmark_active or self._validation_active
                 or bool(getattr(self, '_model_selection', None) and self._model_selection.busy))
@@ -9491,6 +9635,8 @@ class ControlCenter(QMainWindow):
         self.log('INFO', self.t('Another background task is active.'))
 
     def cancel_model_probes(self) -> None:
+        if self.auto_tune_busy():
+            self._auto_tune_dialog.cancel_run()
         job=getattr(self,'_cloud_model_check_job',None)
         if job is not None and not job.done:job.stop()
         if getattr(self, '_model_selection', None) is not None: self._model_selection.cancel()
@@ -9797,7 +9943,8 @@ class ControlCenter(QMainWindow):
                 except (OSError, ValueError):
                     stale.add(key)
         self._dataset_review_digests = digests
-        return effective, stale, manifest.get("annotation_evidence", {})
+        evidence = {**manifest.get("annotation_evidence", {}), **manifest.get("annotation_observations", {})}
+        return effective, stale, evidence
 
     def dataset_review_key(self, image: Path) -> str:
         try:
@@ -9825,6 +9972,7 @@ class ControlCenter(QMainWindow):
         ) if images.is_dir() else []
         self.dataset_review_decisions, stale_approvals, annotation_evidence = self.load_dataset_review_status(
             root, self.dataset_review_records)
+        self._dataset_vote_evidence = annotation_evidence
         from dataset_review_priority import load_priorities, review_order, signals_for
         priorities = load_priorities(root, annotation_evidence=annotation_evidence)
         signals = {image: signals_for(priorities, self.dataset_review_key(image), image)
@@ -10770,6 +10918,8 @@ class ControlCenter(QMainWindow):
                     else:
                         text = self.tf('Annotation backend: {backend} · Adapter {device}. Some operations may run on CPU.',
                             backend='DirectML' if selected == 'directml' else 'CUDA', device=payload.get('device_index', 0))
+                    if payload.get('model'):
+                        text = str(payload['model']) + ' · ' + text
                     backend_status.setText(text)
                     self.log('INFO',text)
                     initialization=payload.get('initialization_ms')
@@ -11006,12 +11156,12 @@ class ControlCenter(QMainWindow):
 
     def annotate_dataset(self) -> None:
         root = self.dataset_root_for_tools()
-        model_setting = self.settings.dataset_annotation_model or self.settings.model_path
-        model = resolve_product_path(model_setting)
-        if not model.is_file():
-            QMessageBox.information(self, "Training data", "Choose an ONNX annotation model, or load a current ONNX model first.")
+        try:
+            model_args = model_arguments(model_paths(self.settings, 'dataset'))
+        except ValueError as error:
+            QMessageBox.information(self, self.t("Training data"), str(error))
             return
-        arguments = ["annotate", "--batch-size", str(self.settings.dataset_annotation_batch), "--provider", self.settings.dataset_annotation_provider, "--dataset", str(root), "--model", str(model), "--passes", str(self.settings.dataset_annotation_passes),
+        arguments = ["annotate", "--batch-size", str(self.settings.dataset_annotation_batch), "--provider", self.settings.dataset_annotation_provider, "--dataset", str(root), *model_args, "--passes", str(self.settings.dataset_annotation_passes),
                      "--confidence", str(self.settings.dataset_annotation_confidence), "--consensus-iou", str(self.settings.dataset_annotation_iou),
                      "--nms-iou", str(self.settings.dataset_annotation_nms_iou)]
         if self.settings.dataset_annotation_additive:
@@ -11028,8 +11178,10 @@ class ControlCenter(QMainWindow):
         if self.settings.dataset_effects_enabled:
             preview=self._local_effect_preview
             arguments.extend(['--variation-seed',str(preview['seed']),'--expected-source-signature',preview['signature'],
-                '--expected-model-sha256',preview['modelSHA256'],
+                '--expected-model-sha256',preview['modelSHA256s'][0],
                 '--expected-preview-samples',json.dumps({sample['name']:sample['sourceSHA256'] for sample in preview['samples']},separators=(',',':'))])
+            for digest in preview['modelSHA256s'][1:]:
+                arguments.extend(['--expected-additional-model-sha256', digest])
         self.dataset_worker_status.setText(self.tf("Starting background annotation from {dataset}…", dataset=root.name))
         self.start_dataset_worker(arguments)
 
@@ -11145,6 +11297,18 @@ class ControlCenter(QMainWindow):
         if path:
             self.write_profile(Path(path).with_suffix(".json"))
 
+    @staticmethod
+    def portable_profile(settings: Settings) -> dict:
+        payload = asdict(settings)
+        for name in ("model_path", "dataset_directory", "dataset_annotation_model",
+                     "ultralytics_annotation_model", "ultralytics_output_directory",
+                     "training_base_model", "training_dataset", "cloud_project", "cloud_output",
+                     "cloud_initial_model", "cloud_checkpoint", "motion_compensation_library"):
+            payload[name] = profile_path(getattr(settings, name))
+        for name in MODEL_FIELDS:
+            payload[name] = [profile_path(value) for value in getattr(settings, name)]
+        return payload
+
     def write_profile(self, path: Path, *, native_guard=None) -> bool:
         if self._live_owner is not None and native_guard is None:
             owner = self._live_owner
@@ -11156,17 +11320,7 @@ class ControlCenter(QMainWindow):
             path = writable_native_path(path)
             if native_guard is not None and native_guard() is not True:
                 return False
-            payload = asdict(self.settings)
-            payload["model_path"] = profile_path(self.settings.model_path)
-            payload["dataset_directory"] = profile_path(self.settings.dataset_directory)
-            payload["dataset_annotation_model"] = profile_path(self.settings.dataset_annotation_model)
-            payload['ultralytics_annotation_model']=profile_path(self.settings.ultralytics_annotation_model)
-            payload['ultralytics_output_directory']=profile_path(self.settings.ultralytics_output_directory)
-            payload["training_base_model"] = profile_path(self.settings.training_base_model)
-            payload["training_dataset"] = profile_path(self.settings.training_dataset)
-            for cloud_field in ("cloud_project","cloud_output","cloud_initial_model","cloud_checkpoint"):
-                payload[cloud_field]=profile_path(getattr(self.settings,cloud_field))
-            payload["motion_compensation_library"] = profile_path(self.settings.motion_compensation_library)
+            payload = self.portable_profile(self.settings)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as output:
                 temporary = Path(output.name)
                 json.dump(payload, output, indent=2, allow_nan=False)
@@ -11298,6 +11452,10 @@ class ControlCenter(QMainWindow):
             for path_field in ("model_path", "dataset_directory", "dataset_annotation_model", "ultralytics_annotation_model", "ultralytics_output_directory", "training_base_model", "training_dataset", "motion_compensation_library", "cloud_project", "cloud_output", "cloud_initial_model", "cloud_checkpoint"):
                 if path_field in allowed and allowed[path_field]:
                     allowed[path_field] = str(resolve_product_path(str(allowed[path_field])))
+            for model_field in MODEL_FIELDS:
+                if model_field in allowed:
+                    paths = validate_additional_models(allowed[model_field])
+                    allowed[model_field] = [str(resolve_product_path(value)) for value in paths]
             allowed["class_policies"] = validated_policies(allowed.get("class_policies", []))
             defaults = Settings()
             for name, value in allowed.items():
@@ -11319,7 +11477,7 @@ class ControlCenter(QMainWindow):
             from annotation_suite_ui import effect_options
             effect_options(replacement,'dataset').validate()
             effect_options(replacement,'ultralytics').validate()
-            if (not 1<=replacement.ultralytics_annotation_passes<=10 or not 1<=replacement.ultralytics_image_limit<=10000
+            if (not 1<=replacement.ultralytics_annotation_passes<=MAX_RUNS or not 1<=replacement.dataset_annotation_passes<=MAX_RUNS or not 1<=replacement.ultralytics_image_limit<=10000
                     or not .01<=replacement.ultralytics_annotation_confidence<=.99 or not .05<=replacement.ultralytics_annotation_iou<=.99):
                 raise ValueError('Invalid Ultralytics profile settings.')
             if not (valid_frame_rate(replacement.capture_fps, allow_source_rate=True)
@@ -11393,6 +11551,11 @@ class ControlCenter(QMainWindow):
     def update_model_start_feedback(self, state: str) -> None:
         previous = getattr(self, '_last_engine_state', '')
         if state.startswith('Starting'):
+            if hasattr(self, 'true_capture_status'):
+                if getattr(self.engine, '_true_capture_supported', False):
+                    self.true_capture_status.setText('True Capture saves to captures/true detect.')
+                else:
+                    self.true_capture_status.setText('True Capture is unavailable with this engine.')
             if (self.engine.active_provider == 'trt' and self.settings.trt_native_graph_replay
                     and Path(self.settings.model_path).suffix.lower() == '.onnx'):
                 self.show_model_selection_status('Loading the selected model and preparing TensorRT RTX native replay.', {})
@@ -11478,7 +11641,19 @@ class ControlCenter(QMainWindow):
         self.refresh_local_api_snapshot()
         self.log("INFO", state)
 
+    def apply_true_capture_status(self, data: dict) -> None:
+        if hasattr(self, "true_capture_status"):
+            counts = [data.get(k) for k in ("true_capture_saved", "true_capture_dropped", "true_capture_errors")]
+            if all(type(n) is int and n >= 0 for n in counts):
+                saved, dropped, errors = counts
+                status = f"True Capture · {saved} saved · {dropped} skipped while busy · captures/true detect"
+                if errors:
+                    reason = str(data.get("true_capture_last_error") or "Could not save the frame.")[:200]
+                    status += f"\n{errors} save errors. {reason}"
+                self.true_capture_status.setText(status)
+
     def apply_telemetry(self, data: dict) -> None:
+        self.apply_true_capture_status(data)
         if hasattr(self, "targeting_sample"):
             self.targeting_sample.set_video_geometry(data)
         from crosshair_ui import refresh_status as crosshair_status

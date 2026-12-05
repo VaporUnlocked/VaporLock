@@ -499,14 +499,14 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Images were saved but the labels folder is empty</h3>
-          <p>Choose an <strong>Annotation model</strong> in Collection and run <strong>Annotate captured images</strong>. The annotator accepts a local <code>.onnx</code> model; if no separate model is selected, it uses the current detection model.</p>
+          <p>In <strong>Training Data → Annotation Suite</strong>, choose a primary ONNX model and any additional models, then select <strong>Annotate captured images</strong>. The Ultralytics tab has its own model selection.</p>
           <p>Watch the background task status. If the images contain no qualifying detections, the model, annotation confidence, or agreement overlap may need review. Do not lower thresholds merely to produce labels: check several images in Review first.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
           <h3>The annotator misses objects the model can see</h3>
           <ol>
             <li>Check that the intended model is selected and its classes match the images.</li>
-            <li>Try <strong>Agreement passes</strong> at <code>1</code> to see the original-image output. More passes require the same-class box to agree across altered views.</li>
+            <li>With multiple models, every run can contribute one matching detection per object. Two models run at least twice each and need 2 of 4 detections at that minimum. Three models run at least three times each and need 6 of 9. Increasing <strong>Runs per model per image</strong> increases both the total and the required count.</li>
             <li>Adjust <strong>Annotation confidence</strong> and <strong>Agreement overlap</strong> conservatively, then inspect the results in Review.</li>
           </ol>
           <p>Enable <strong>Replace existing labels</strong> only when you intend to overwrite labels already saved in that dataset.</p>

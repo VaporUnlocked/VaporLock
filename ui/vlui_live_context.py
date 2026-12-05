@@ -80,7 +80,7 @@ def validated_native_settings(settings, field_specs):
     for name, kind in field_specs:
         value = settings[name]
         expected = {'str': str, 'bool': bool, 'int': int, 'float': float,
-                    'list[dict]': list, 'list[int]': list, 'list[list[int]]': list, 'dict': dict}[kind]
+                    'list[dict]': list, 'list[int]': list, 'list[str]': list, 'list[list[int]]': list, 'dict': dict}[kind]
         if kind == 'float':
             require(type(value) in (float, int))
             require(type(value) is not int or abs(value) <= MAX_SEQUENCE)
@@ -88,6 +88,7 @@ def validated_native_settings(settings, field_specs):
             settings[name] = float(value)
         else:
             require(type(value) is expected)
+        if kind == 'list[str]': require(all(type(v) is str for v in value))
         if kind == 'list[int]': require(all(type(v) is int for v in value))
         if kind == 'list[dict]': require(all(type(v) is dict for v in value))
     # The caller supplies the exact code-owned dataclass fields. Validate each
@@ -96,6 +97,11 @@ def validated_native_settings(settings, field_specs):
     for value in settings.values():canonical(value)
     from cloud_settings import validate as validate_cloud
     validate_cloud(settings)
+    from annotation_selection import MAX_RUNS, MODEL_FIELDS, RUN_FIELDS, validate_additional_models
+    for field in MODEL_FIELDS:
+        validate_additional_models(settings.get(field, []))
+    for field in RUN_FIELDS:
+        require(1 <= settings[field] <= MAX_RUNS)
     from batch6_settings import validate
     validate(settings)
     from batch7_settings import validate as validate7

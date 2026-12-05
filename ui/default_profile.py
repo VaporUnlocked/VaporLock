@@ -183,6 +183,7 @@ DEFAULT_PROFILE_JSON = br"""{
   "local_api_lan_enabled": false,
   "local_api_port": 47631,
   "dataset_enabled": false,
+  "true_capture_enabled": true,
   "dataset_capture_confidence_enabled": true,
   "dataset_directory": "datasets",
   "dataset_min_confidence": 0.72,

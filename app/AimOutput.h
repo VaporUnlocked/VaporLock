@@ -211,7 +211,7 @@ public:
         });
     }
 
-    void stop() {
+    void requestStop() {
         {
             std::lock_guard lock(m_mutex);
             if (!m_stopped) cancelLocked();
@@ -220,6 +220,9 @@ public:
         }
         m_wake.notify_all();
         if (m_stopEvent) SetEvent(m_stopEvent);
+    }
+    void stop() {
+        requestStop();
         if (m_thread.joinable()) m_thread.join();
     }
 
@@ -619,8 +622,8 @@ bool submitWindowsAim(const AimReport& report, const AimInputs&, const AppConfig
 class LiveConfigPump {
 public:
     LiveConfigPump(const AppConfig& initial, AimOutputScheduler& output,
-                   std::function<void(std::uint64_t)> rejected = {})
-        : m_config(initial), m_output(output), m_rejected(std::move(rejected)) {
+                   std::function<void(std::uint64_t)> rejected = {}, std::function<void()> stopped = {})
+        : m_config(initial), m_output(output), m_rejected(std::move(rejected)), m_stopped(std::move(stopped)) {
         m_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         m_generation = m_output.configure(m_config);
         m_thread = std::thread([this] {
@@ -633,7 +636,16 @@ public:
                         m_generation = m_output.configure(m_config);
                         if (m_changed) SetEvent(m_changed);
                     }
+                    if (reader.stopRequested()) {
+                        m_stopRequested = true;
+                        m_output.requestStop();
+                        if (m_changed) SetEvent(m_changed);
+                    }
                     rejectedEpoch = reader.takeRejectedEpoch();
+                }
+                if (m_stopRequested) {
+                    if (m_stopped) m_stopped();
+                    return;
                 }
                 // No telemetry serialization or callback under config/output locks.
                 if (rejectedEpoch && m_rejected) m_rejected(rejectedEpoch);
@@ -654,11 +666,16 @@ public:
         }
         return m_generation;
     }
-    bool current(std::uint64_t generation) { std::lock_guard lock(m_mutex); return generation == m_generation; }
+    bool stopRequested() const { return m_stopRequested.load(); }
+    void startOutput() {
+        std::lock_guard lock(m_mutex);
+        if (!m_stopRequested) m_output.start();
+    }
+    bool current(std::uint64_t generation) { std::lock_guard lock(m_mutex); return !m_stopRequested && generation == m_generation; }
     template<class Action>
     bool withCurrent(std::uint64_t generation, Action action) {
         std::lock_guard lock(m_mutex);
-        if (generation != m_generation) return false;
+        if (m_stopRequested || generation != m_generation) return false;
         action();
         return true;
     }
@@ -670,6 +687,8 @@ private:
     AppConfig m_config;
     AimOutputScheduler& m_output;
     std::function<void(std::uint64_t)> m_rejected;
+    std::function<void()> m_stopped;
+    std::atomic<bool> m_stopRequested{false};
     std::uint64_t m_generation = 0;
     std::atomic<bool> m_stop{false};
     std::thread m_thread;

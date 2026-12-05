@@ -1,5 +1,6 @@
 #pragma once
 #include "CloudAccess.h"
+#include "TrueCaptureGate.h"
 #include <optional>
 // Included after the engine's Detection/AppConfig and UTF conversion helpers.
 // Only inference crosses this private pipe. Native capture/identity/tracking,
@@ -63,7 +64,7 @@ public:
         }
     }
     std::vector<Detection> detect(int width,int height,const std::vector<unsigned char>& bgra,const AppConfig& config,
-                                  CaptureFrameIdentity identity) {
+                                  CaptureFrameIdentity identity, vaporlock::true_capture::Observations* observations = nullptr) {
         if(!validOperation(Operation::Infer))throw std::runtime_error("Invalid Cloud model operation.");
         if(pipe==INVALID_HANDLE_VALUE||WaitForSingleObject(peer,0)!=WAIT_TIMEOUT)
             throw std::runtime_error("The .cloud runtime stopped. Start again to reload the model.");
@@ -77,7 +78,9 @@ public:
         frame.captured=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         frame.width=width;frame.height=height;frame.stride=width*4;frame.bytes=static_cast<std::uint32_t>(bgra.size());
-        frame.confidence=static_cast<float>(config.confidence);frame.iou=config.nmsEnabled?static_cast<float>(config.iou):1.0F;
+        const float targetThreshold=static_cast<float>(config.confidence);
+        frame.confidence=observations?std::min(targetThreshold,static_cast<float>(vaporlock::true_capture::minimumScore)):targetThreshold;
+        frame.iou=config.nmsEnabled?static_cast<float>(config.iou):1.0F;
         frame.maximum=std::clamp(config.maxDetections,1,256);
         const ULONGLONG deadline=GetTickCount64()+std::clamp(config.outputMaxObservationAgeMs,1,2000);
         const auto exchangeStarted = std::chrono::steady_clock::now();
@@ -131,7 +134,10 @@ public:
                 if(!std::isfinite(xy[0])||!std::isfinite(xy[1])||xy[0]<0||xy[0]>width||xy[1]<0||xy[1]>height)
                     throw std::runtime_error("Invalid .cloud contour coordinate.");
             }
-            if(allowed)detections.push_back(std::move(detection));
+            if(allowed) {
+                if(observations) observations->observe(0,item.score,item.x1,item.y1,item.x2-item.x1,item.y2-item.y1);
+                if(frame.confidence==targetThreshold || item.score>=targetThreshold) detections.push_back(std::move(detection));
+            }
         }
         if(offset!=body.size())throw std::runtime_error("Trailing .cloud result data.");
         if(GetTickCount64()>=deadline)throw std::runtime_error("The .cloud observation expired; output was stopped.");

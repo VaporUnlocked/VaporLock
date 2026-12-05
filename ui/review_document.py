@@ -184,6 +184,15 @@ def show(center,row):
         center._review_stamp=(center._active_profile_path,id(center.settings),center._tuning_epoch,
                               0)
         canvas.set_review_image(image,to_annotations(document.rows));canvas.notice('Labels loaded. Edits save after a valid finish.')
+        key = document.image.relative_to(document.root).as_posix()
+        if center.dataset_review_decisions.get(key) not in ('accepted', 'rejected'):
+            from dataset_review_priority import vote_review_boxes
+            evidence = getattr(center, '_dataset_vote_evidence', {}).get(key)
+            canvas.vote_boxes = vote_review_boxes(evidence, document.image_snapshot['sha256'],
+                                                  document.label_bytes, image.width(), image.height())
+            if canvas.vote_boxes:
+                canvas.notice('Dashed amber boxes need review. Each count shows how many runs detected the object out of all runs on this image.')
+                canvas.update()
     except (OSError,ValueError,UnicodeError):
         center._review_document=None;canvas.set_review_image(QImage(),[])
         canvas.notice('Image or labels are invalid or busy. Refresh before editing; files were preserved.')

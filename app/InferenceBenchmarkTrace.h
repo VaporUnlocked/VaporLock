@@ -14,6 +14,7 @@ public:
     ~InferenceBenchmarkTrace() {
         if (m_file != INVALID_HANDLE_VALUE) { flush(); CloseHandle(m_file); }
     }
+    bool active() const { return m_file != INVALID_HANDLE_VALUE; }
     void record(std::uint64_t id, AimTime observed, AimTime inferred, AimTime result, bool gpu,
                 const char* source, const std::vector<Detection>& detections,
                 double preprocessMs, double modelMs, double postprocessMs) {

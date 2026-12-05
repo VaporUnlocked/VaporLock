@@ -121,7 +121,12 @@ class Jobs:
         else:text+='\n'+c.t('Epochs')+': '+str(s.training_epochs)
         # Local-only display may show paths; public status never includes these.
         text+='\n'+str(s.dataset_directory if kind=='annotation' else s.training_dataset)
-        text+='\n'+str((s.dataset_annotation_model or s.model_path) if kind=='annotation' else s.training_base_model)
+        if kind == 'annotation':
+            from annotation_selection import annotation_run_summary, model_paths
+            paths = model_paths(s, 'dataset')
+            text += '\n' + '\n'.join(map(str, paths)) + '\n' + annotation_run_summary(c, 'dataset', len(paths))
+        else:
+            text += '\n' + str(s.training_base_model)
         dialog.setText(text);dialog.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No);record['dialog']=dialog
         dialog.finished.connect(lambda result:self.confirm(record,result==int(QMessageBox.StandardButton.Yes)))

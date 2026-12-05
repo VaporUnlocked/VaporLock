@@ -24,7 +24,7 @@ GROUPS = {
     'snap-action': 'event_action_enabled event_action_mode event_action_button event_action_cooldown_ms event_action_requires_activation snap_radius',
     'compensation': 'motion_compensation_enabled motion_compensation_mode motion_compensation_strength motion_compensation_vertical motion_compensation_horizontal',
     'no-samples': 'dataset_enabled dataset_directory dataset_capture_confidence_enabled dataset_min_confidence dataset_interval_ms dataset_capture_requires_activation dataset_jpeg_quality',
-    'annotation-missing-objects': 'dataset_annotation_passes dataset_annotation_confidence dataset_annotation_iou dataset_annotation_nms_iou',
+    'annotation-missing-objects': 'dataset_annotation_passes dataset_annotation_confidence dataset_annotation_iou dataset_annotation_nms_iou dataset_annotation_additional_models ultralytics_annotation_additional_models ultralytics_annotation_passes',
     'no-labels': 'dataset_annotation_provider dataset_annotation_model dataset_annotation_replace',
     'dataset-archive': 'dataset_export_val_split',
     'training-runtime': 'training_device training_batch training_workers training_cache training_amp',
@@ -44,7 +44,7 @@ TITLES = {
     'Controller activation': 'controller-activation', 'Activation source': 'controller-activation',
     'Activation mode': 'controller-activation', 'Activation key': 'controller-activation',
     'Controller slot': 'controller-activation', 'Trigger thresholds': 'controller-activation',
-    'Annotation backend': 'no-labels', 'Profile name': 'settings-not-sticking',
+    'Annotation backend': 'no-labels', 'Annotation models': 'annotation-missing-objects', 'Profile name': 'settings-not-sticking',
 }
 TOPICS = frozenset(GROUPS) | frozenset(TITLES.values())
 

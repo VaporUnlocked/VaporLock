@@ -95,7 +95,13 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "test_public_source_export.py", "test_public_client_access.py", "test_public_build_tools.py",
     "test_community_bundle.py", "test_community_package.py", "test_cloud_studio.py",
     "test_cloud_editor_save.py", "test_control_desk.py", "test_annotation_export.py",
-    "test_annotation_evidence.py"))
+    "test_annotation_evidence.py", "test_annotation_model_votes.py", "test_ensemble_worker.py",
+    "test_ensemble_workflow.py", "test_annotation_model_picker.py",
+    "auto_tune_drill_tests.h", "test_auto_tune_fields.py", "test_auto_tune_measure.py",
+    "test_auto_tune_drills.py", "test_auto_tune_trial.py", "test_auto_tune_cloud_trial.py",
+    "test_auto_tune_workflow.py", "true_capture_gate_tests.h", "true_capture_writer_tests.cpp",
+    "test_true_capture_replay.py", "test_true_capture_cloud_replay.py", "test_true_capture_ui.py",
+    "test_true_capture_stop.py", "test_virtual_mouse_component.py"))
 CLOUD_BRANCHES = ("runtime_sdk", "training_source", "config")
 CLOUD_FILES = frozenset({"IMPORT_MANIFEST.json", "requirements-runtime.txt",
     "requirements-training.txt", "RUN_CLOUD.md", "TRAIN_CLOUD.md", "run_cloud.py", "train_cloud.py"})

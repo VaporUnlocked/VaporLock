@@ -505,14 +505,14 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Bilder wurden gespeichert, aber der Labelordner ist leer</h3>
-          <p>Wählen Sie in Sammlung ein <strong>Annotationsmodell</strong> und starten Sie <strong>Aufgenommene Bilder annotieren</strong>. Der Annotator akzeptiert ein lokales <code>.onnx</code>-Modell; ohne separate Auswahl nutzt er das aktuelle Erkennungsmodell.</p>
+          <p>Wählen Sie unter <strong>Trainingsdaten → Annotationssuite</strong> ein primäres ONNX-Modell und bei Bedarf weitere Modelle aus. Starten Sie dann die Annotation der erfassten Bilder. Im Ultralytics-Tab können Sie eigene Modelle auswählen.</p>
           <p>Beobachten Sie den Hintergrundauftrag. Fehlen geeignete Erkennungen, prüfen Sie Modell, Annotationskonfidenz oder Übereinstimmungsüberlappung. Senken Sie Schwellen nicht nur, um Labels zu erzeugen: Prüfen Sie zuerst mehrere Bilder.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
           <h3>Der Annotator übersieht Objekte, die das Modell erkennen kann</h3>
           <ol>
             <li>Prüfen Sie Modellwahl und Übereinstimmung der Klassen mit den Bildern.</li>
-            <li>Setzen Sie <strong>Übereinstimmungsdurchläufe</strong> versuchsweise auf <code>1</code>, um die Ausgabe des Originalbilds zu sehen. Weitere Durchläufe verlangen übereinstimmende Boxen derselben Klasse in veränderten Ansichten.</li>
+            <li>Jeder Durchlauf kann pro Objekt eine Stimme liefern. Bei zwei Modellen mit je zwei Durchläufen sind mindestens 2 von 4 Treffern nötig. Bei drei Modellen mit je drei Durchläufen sind es 6 von 9. Mehr Durchläufe pro Modell erhöhen die Gesamtzahl und die erforderliche Trefferzahl.</li>
             <li>Ändern Sie <strong>Annotationskonfidenz</strong> und <strong>Übereinstimmungsüberlappung</strong> vorsichtig und prüfen Sie danach die Ergebnisse.</li>
           </ol>
           <p>Aktivieren Sie <strong>Vorhandene Labels ersetzen</strong> nur, wenn Sie gespeicherte Labels dieses Datensatzes überschreiben möchten.</p>

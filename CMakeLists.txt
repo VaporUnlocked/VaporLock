@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(VaporLock
-    VERSION 2.0.6
+    VERSION 2.0.7
     DESCRIPTION "ONNX-based user-controlled aim assistance"
     LANGUAGES CXX)
 
@@ -122,6 +122,12 @@ if(BUILD_TESTING)
     target_link_libraries(DatasetWriterTests PRIVATE bcrypt advapi32 runtimeobject)
     add_test(NAME DatasetWriter COMMAND DatasetWriterTests)
     set_tests_properties(DatasetWriter PROPERTIES TIMEOUT 20)
+    add_executable(TrueCaptureWriterTests tests/true_capture_writer_tests.cpp app/HardwareOutput.cpp app/WindowCapture.cpp)
+    target_include_directories(TrueCaptureWriterTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(TrueCaptureWriterTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VAPORLOCK_HAS_ONNXRUNTIME=0)
+    target_link_libraries(TrueCaptureWriterTests PRIVATE user32 gdi32 comdlg32 comctl32 shcore shell32 ole32 windowscodecs d3d11 dxgi ws2_32 mfplat mf mfreadwrite mfuuid bcrypt advapi32 runtimeobject)
+    add_test(NAME TrueCaptureWriter COMMAND TrueCaptureWriterTests)
+    set_tests_properties(TrueCaptureWriter PROPERTIES TIMEOUT 35)
     add_executable(DatasetWriterPremiumTests tests/dataset_writer_tests.cpp app/HardwareOutput.cpp app/WindowCapture.cpp)
     target_include_directories(DatasetWriterPremiumTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(DatasetWriterPremiumTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VAPORLOCK_HAS_ONNXRUNTIME=0)

@@ -43,6 +43,63 @@ def control_desk(root):
 
 
 class ControlDeskTests(unittest.TestCase):
+    def test_targeting_sample_centers_its_visible_pixels_on_the_ranges(self):
+        import numpy as np
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage
+        from PySide6.QtTest import QTest
+        import vapor_lock_gui as gui
+        from visual_geometry_ui import TargetingSample
+
+        with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)):
+            settings = gui.Settings(capture_source='file', aim_reference='crosshair-offset',
+                                    aim_reference_x=36, aim_reference_y=-20,
+                                    anchor_mode='center', anchor_x=0, anchor_y=0,
+                                    snap_radius=42, near_radius=65, acquisition_radius=88, retention_radius=113)
+            sample = TargetingSample(settings)
+            sample.resize(410, 328)
+            alpha = sample.artwork.convertToFormat(QImage.Format.Format_RGBA8888)
+            pixels = np.frombuffer(alpha.constBits(), np.uint8).reshape(alpha.height(), alpha.bytesPerLine())
+            y, x = np.nonzero(pixels[:, 3:alpha.width()*4:4] >= 128)
+            # Use the PNG's visible pixels as an independent oracle, including asymmetric transparent margins.
+            center_x = (int(x.min()) + int(x.max()) + 1) / (2*alpha.width())
+            center_y = (int(y.min()) + int(y.max()) + 1) / (2*alpha.height())
+            picked = []
+            sample.picked.connect(lambda x, y: picked.append((x, y)))
+            for fit in (False, True):
+                sample.set_fit_capture(fit)
+                frame, art, box, reference, scale = sample.geometry_for_sample()
+                with self.subTest(fit=fit):
+                    self.assertEqual(art.width(), art.height())
+                    self.assertAlmostEqual(art.x()+art.width()*center_x, reference.x())
+                    self.assertAlmostEqual(art.y()+art.height()*center_y, reference.y())
+                    self.assertAlmostEqual(box.left(), art.x()+art.width()*x.min()/alpha.width())
+                    self.assertAlmostEqual(box.bottom(), art.y()+art.height()*(y.max()+1)/alpha.height())
+                    self.assertAlmostEqual(scale, min(sample.width(),sample.height())/640 if fit else 1/sample.devicePixelRatioF())
+
+                    # Measure the actual painted green snap ring in physical display pixels.
+                    image = sample.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+                    rgba = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(),image.bytesPerLine()//4,4)
+                    snap_pixels = np.abs(rgba[:,:,:3].astype(np.int16) - [179,239,136]).max(axis=2) < 26
+                    ys, xs = np.nonzero(snap_pixels)
+                    dpr = image.devicePixelRatio()
+                    for low, high, center in ((xs.min(), xs.max(), reference.x()), (ys.min(), ys.max(), reference.y())):
+                        self.assertAlmostEqual((high-low+1)/2, settings.snap_radius*scale*dpr, delta=2)
+                        self.assertAlmostEqual((low+high+1)/2, center*dpr, delta=1.5)
+                    point = sample.point(box, .75, .25).toPoint()
+                    QTest.mouseClick(sample,Qt.MouseButton.LeftButton,pos=point)
+                    self.assertAlmostEqual(picked[-1][0], .25, delta=1/box.width())
+                    self.assertAlmostEqual(picked[-1][1], -.25, delta=1/box.height())
+            settings.aim_reference = 'screen-center'
+            sample.set_video_geometry(dict(capture_backend='window',capture_width=640,capture_height=480,
+                                           reference_x=210,reference_y=190))
+            frame, art, box, reference, scale = sample.geometry_for_sample()
+            self.assertAlmostEqual(reference.x(), frame.left()+210*scale)
+            self.assertAlmostEqual(reference.y(), frame.top()+190*scale)
+            self.assertAlmostEqual(box.center().x(), reference.x())
+            self.assertAlmostEqual(box.center().y(), reference.y())
+            sample.close()
+
     def test_gpu_capture_profile_control_and_launch_routes(self):
         import vapor_lock_gui as gui
 

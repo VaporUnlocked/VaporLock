@@ -19,15 +19,19 @@ static Track subject(int id, int classId, double x, double confidence = 0.9) {
 }
 
 #include "tests/aim_output_tests.h"
+#include "tests/auto_tune_drill_tests.h"
 #include "tests/compensation_output_tests.h"
 #include "tests/controller_pipe_tests.h"
 #include "tests/feature_batch3_tests.h"
 #include "tests/feature_batch5_tests.h"
 
 #include "tests/crosshair_reference_tests.h"
+#include "tests/true_capture_gate_tests.h"
 
 int main() {
+    runAutoTuneDrillTests();
     runCrosshairReferenceTests();
+    runTrueCaptureGateTests();
     {
         auto track=subject(17,42,290);
         track.observedBox={12,34,56,78};
@@ -126,8 +130,42 @@ int main() {
             std::cout.rdbuf(previous);
             require(result == 0, "capability query attempted licensing or capture");
             require(rejected == 2, "capability query allowed extra operational arguments");
-            require(stream.str().find("{\"type\":\"capabilities\",\"protocol_version\":1,\"cuda_preprocess\":false,\"cuda_graph_replay\":false}") != std::string::npos,
-                    "non-CUDA build advertised GPU preprocessing");
+            require(stream.str().find("{\"type\":\"capabilities\",\"protocol_version\":1,\"auto_tune_trial\":1,\"auto_tune_xbox_trial\":1,\"true_capture\":1,\"cuda_preprocess\":false,\"cuda_graph_replay\":false}") != std::string::npos,
+                    "wrong practice trial protocol or unexpected GPU capability on a non-CUDA build");
+        }
+        {
+            AutoTuneTrial guard;
+            require(!guard.setPadSlot(L"4") && !guard.setPadSlot(L"1x") && guard.setPadSlot(L"1")
+                    && !guard.setPadSlot(L"2"), "ambiguous Xbox practice slot");
+            AppConfig c;
+            c.movementEnabled=true; c.eventActionEnabled=false; c.motionCompensationEnabled=false;
+            c.datasetEnabled=false; c.previewEnabled=false; c.overlayMetadata=true;
+            c.controllerBinding=14; c.activationMode=0; c.activationSource=1;
+            c.outputTransport=vaporlock::hardware::kVirtualXboxTransport;
+            c.controllerHostVirtualSlot=0; c.modelPath=L"test.onnx";
+            c.controllerHostPipe=L"VaporLockController-00112233445566778899aabbccddeeff";
+            require(guard.accepts(c), "rejected a correctly scoped Xbox practice configuration");
+            c.controllerHostVirtualSlot=1;
+            require(!guard.accepts(c), "trial allowed feedback from the virtual slot");
+            c.controllerHostVirtualSlot=0; c.controllerBinding=15;
+            require(!guard.accepts(c), "right trigger authorized the practice session");
+            c.controllerBinding=14; c.controllerHostPipe=L"other";
+            require(!guard.accepts(c), "trial accepted an unrelated controller frame pipe");
+            ControllerSnapshot pad{}; pad.connected=true; pad.slot=1; pad.gamepad.leftTrigger=128;
+            require(AutoTuneTrial::permittedPad(pad,1,0,100), "physical aim hold was rejected");
+            require(!AutoTuneTrial::permittedPad(pad,1,1,30) && !AutoTuneTrial::permittedPad(pad,2,0,30)
+                    && !AutoTuneTrial::permittedPad(pad,1,0,150), "unverified controller input authorized the trial");
+            pad.gamepad.thumbRX=6000;
+            require(!AutoTuneTrial::permittedPad(pad,1,0,30), "manual stick movement accepted");
+            pad.gamepad.thumbRX=0; pad.gamepad.rightTrigger=1;
+            require(!AutoTuneTrial::permittedPad(pad,1,0,30), "physical firing trigger accepted");
+            pad.gamepad.rightTrigger=0; pad.gamepad.buttons=kPadA;
+            require(!AutoTuneTrial::permittedPad(pad,1,0,30), "physical button press accepted");
+            pad.gamepad.rightTrigger=255; pad.gamepad.thumbLX=1000; pad.gamepad.thumbRY=-1400;
+            const auto zoom=AutoTuneTrial::zoomOnly(pad);
+            require(zoom.connected && zoom.gamepad.leftTrigger==128 && !zoom.gamepad.rightTrigger
+                    && !zoom.gamepad.buttons && !zoom.gamepad.thumbLX && !zoom.gamepad.thumbLY
+                    && !zoom.gamepad.thumbRX && !zoom.gamepad.thumbRY, "trial forwarded physical input beyond zoom");
         }
         {
             const auto serialize = [](AimTime observedAt) {

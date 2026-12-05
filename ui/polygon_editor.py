@@ -1,6 +1,6 @@
 """Native Review tools. Draft geometry is never a dataset write."""
 from copy import deepcopy
-from PySide6.QtCore import QPointF, Qt,QEvent
+from PySide6.QtCore import QPointF, QRectF, Qt,QEvent
 from PySide6.QtGui import QColor,QPainter,QPainterPath,QPen
 from PySide6.QtWidgets import QComboBox,QHBoxLayout,QLabel,QPushButton,QVBoxLayout,QWidget
 from annotation_labels import polygon_valid
@@ -11,6 +11,7 @@ def create_canvas(base,center):
         def __init__(self):
             super().__init__();self.mode='box';self.draft=[];self.vertex=-1;self.drag=False
             self._saved=[];self._editing_index=-1;self.status=None
+            self.vote_boxes = []
             self.assistance=None;self.draft_kind='polygon'
         def notice(self,text):
             if self.status:self.status.setText(center.t(text))
@@ -19,9 +20,11 @@ def create_canvas(base,center):
             return allowed(center) and getattr(center,'_review_document',None) is not None
         def annotations(self):return deepcopy(self._annotations)
         def set_review_image(self,image,annotations):
+            self.vote_boxes = []
             if self.assistance:self.assistance.cancel()
             self.cancel();super().set_review_image(image,deepcopy(annotations));self._saved=deepcopy(annotations)
         def accept_saved(self,annotations):
+            self.vote_boxes = []
             self._annotations=deepcopy(annotations);self._saved=deepcopy(annotations)
             self.draft=[];self._editing_index=-1;self.vertex=-1;self.drag=False;self.update()
             self.notice('Labels saved.')
@@ -149,6 +152,16 @@ def create_canvas(base,center):
             return super().event(event)
         def paintEvent(self,event):
             super().paintEvent(event)
+            if self.vote_boxes:
+                painter = QPainter(self)
+                painter.setClipRect(self._display_rect())
+                painter.setPen(QPen(QColor('#ffce64'), 2, Qt.PenStyle.DashLine))
+                for class_id, votes, total, x1, y1, x2, y2 in self.vote_boxes:
+                    top_left = self._screen_point(QPointF(x1, y1))
+                    painter.drawRect(QRectF(top_left, self._screen_point(QPointF(x2, y2))))
+                    painter.drawText(top_left + QPointF(3, painter.fontMetrics().ascent() + 2),
+                                     f'{class_id} · {votes}/{total}')
+                painter.end()
             points=self.draft
             suggestion=False
             a=self.assistance

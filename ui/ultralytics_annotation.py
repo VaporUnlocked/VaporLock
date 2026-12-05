@@ -536,7 +536,11 @@ def preview(args, key, annotate, *, client_factory=PlatformClient, emit=lambda *
         local.replace=False;local.delete_unannotated=False;local.variations_enabled=False
         annotate(local)
         model_sha=getattr(local,'annotation_model_sha256',None)
-        if type(model_sha) is not str or re.fullmatch('[0-9a-f]{64}',model_sha) is None:
+        model_hashes = getattr(local, 'annotation_model_hashes', [model_sha])
+        if (not isinstance(model_hashes, (list, tuple))
+                or len(model_hashes) != 1 + len(getattr(args, 'additional_model', ()) or ())
+                or not all(type(value) is str and re.fullmatch('[0-9a-f]{64}', value) for value in model_hashes)
+                or model_hashes[0] != model_sha or len(set(model_hashes)) != len(model_hashes)):
             raise PlatformError('MODEL_IDENTITY_UNAVAILABLE')
         if read_bytes(root/'classes.txt',1024*1024).decode().splitlines() != target['classNames']:
             raise PlatformError('MODEL_CLASS_MISMATCH')
@@ -555,6 +559,13 @@ def preview(args, key, annotate, *, client_factory=PlatformClient, emit=lambda *
                 'strength':args.variation_strength,'effects':list(args.variation_effects)},
             'seed':secrets.randbits(64),
             'uploadVariations':args.variations_enabled and args.extra_copies}
+        if len(model_hashes) > 1:
+            from annotation_review import effective_runs_per_model, required_run_votes
+            model_count = len(model_hashes)
+            runs = effective_runs_per_model(model_count, args.passes)
+            settings.update(runsPerModel=runs, totalRuns=model_count * runs,
+                            requiredVotes=required_run_votes(model_count, runs))
+            plan['modelSHA256s'] = list(model_hashes)
         encoded=json.dumps(plan,ensure_ascii=False,separators=(',',':')).encode()
         if len(encoded)>MAX_JSON:raise PlatformError('PREVIEW_LIMIT_EXCEEDED')
         write_new(root/'platform-preview.json',encoded)
