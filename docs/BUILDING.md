@@ -295,7 +295,9 @@ if ($LASTEXITCODE) { throw 'Source export failed' }
 Get-FileHash -LiteralPath $archive
 ```
 
-The source archive is separate from the five binary archives. If distributing it alongside them, include its SHA-256 in your final checksum list. Check the [project license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) before sharing any build.
+The source archive is separate from the five binary archives. Building or packaging this revision gives you no permission to upload or redistribute it. The [project license](../LICENSE) allows private builds for personal use. Sharing a binary requires prior written permission from **Cloudy.tired.days | VaporLock**, even if you give it away. [Third-party components](../THIRD_PARTY_NOTICES.md) keep their own terms.
+
+If you have permission to distribute the source archive alongside the binaries, include its SHA-256 in your final checksum list.
 
 ## Troubleshooting
 

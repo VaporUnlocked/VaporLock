@@ -42,5 +42,8 @@ The explicit GitHub / Project source button in Esc opens the project repository
 only when selected: https://github.com/VaporUnlocked/VaporLock
 No detector, input injection or aim correction is included.
 
-Third-party credits and licenses are in LICENSES.txt, which is included
-inside the EXE and written beside it on first launch.
+Personal use only. You may make private changes for yourself. Sharing or
+monetizing this version requires prior written permission under the VaporLock
+Personal Use License 2.0. See the accompanying LICENSE for the full terms.
+The EXE includes those terms and separate third-party notices in LICENSES.txt.
+It writes that file beside the EXE on first launch if the file is missing.

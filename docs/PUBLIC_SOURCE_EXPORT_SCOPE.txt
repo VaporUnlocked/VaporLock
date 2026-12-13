@@ -4,9 +4,10 @@ See docs/BUILDING.md for the build and source export commands.
 tools/export_public_source.py creates a source ZIP and a .zip.verified.json
 receipt outside the checkout. It does not run the product or publish files.
 
-The archive opens at the repository root. It includes the Community license,
-README, build guide, scripts and requirements, active C++ and Python client
-source, static UI assets, public guides, focused tests and UI contract files.
+The archive opens at the repository root. It includes the VaporLock Personal
+Use License 2.0, README, build guide, scripts and requirements, active C++ and
+Python client source, static UI assets, public guides, focused tests and UI
+contract files. Creating an archive grants no redistribution rights.
 
 The UI allowlist consists of the 25 payloads named by runtime/resources.json,
 that resource manifest, the seven contract-v1-r5 schema/default documents and

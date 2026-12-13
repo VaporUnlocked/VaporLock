@@ -33,5 +33,5 @@ Interface.ttf font data is unchanged.
 
 ## Vapor Lock
 Original suite code and branding belong to Cloudy.Tired.Days and are governed
-by the accompanying VaporLock Community License. Third-party components retain
+by the VaporLock Personal Use License 2.0. Third-party components retain
 their own licenses; the project terms do not replace them.

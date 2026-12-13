@@ -2,6 +2,8 @@
 
 A local Windows first-person shooter and testing range. Industrial Yard has container lanes, warehouse cover and a walkable catwalk. The firing range has four connected bays with its original drills and physical settings panels.
 
+**Personal use only.** You may build and modify this revision privately. Sharing it or making money from it requires [prior written permission](LICENSE). [Third-party components](THIRD_PARTY_NOTICES.md) retain their own licenses.
+
 ## Start
 
 Open **VaporLock Proving Grounds.exe** or select **Open Proving Grounds** in the VaporLock Control Center. The portable executable includes its character, font, icon and notices.

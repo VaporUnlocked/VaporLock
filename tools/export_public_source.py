@@ -155,6 +155,7 @@ SDK_NOTICE_ROOTS = ("onnxruntime-gpu", "onnxruntime-directml-1.24.4", "cuda-runt
 MAX_FILE_BYTES = 128 * 1024 * 1024
 TEXT_SCAN_BYTES = 32 * 1024 * 1024
 LIMITATIONS = [
+    "Personal use only. Creating this archive grants no redistribution or monetization rights. See LICENSE for exceptions.",
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",
     "The closed, hash-pinned ABCurves Continuous Planner runtime and its seven pretrained inference assets are included with upstream MIT and provenance notices; recordings and example datasets are excluded.",
@@ -618,7 +619,7 @@ def export_source(source: Path, output: Path, *, suite: Path | None = None) -> d
     if missing:
         raise ExportError("Required public root files are missing: " + ", ".join(sorted(missing)))
     rows = inventory(selected)
-    manifest = {"schema_version": 1, "kind": "noncommercial-client-source-export", "files": rows,
+    manifest = {"schema_version": 1, "kind": "personal-use-client-source-export", "files": rows,
         "file_count": len(rows), "total_source_bytes": sum(row["bytes"] for row in rows),
         "limitations": LIMITATIONS, "publication_performed": False, "product_runtime_tested": False}
     manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

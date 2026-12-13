@@ -20,6 +20,18 @@ SPEC.loader.exec_module(module)
 
 
 class PackageTests(unittest.TestCase):
+    def test_proving_grounds_distributes_the_current_project_license(self):
+        source = Path(__file__).resolve().parents[1]
+        suite = source / 'aim-testing-suite'
+        terms = (source / 'LICENSE').read_bytes()
+        self.assertEqual((suite / 'LICENSE').read_bytes(), terms)
+        marker = b'===== VAPORLOCK PERSONAL USE LICENSE =====\n'
+        for name in ('BUNDLED_LICENSES.txt', 'LICENSES.txt'):
+            with self.subTest(notice=name):
+                notice = (suite / name).read_bytes()
+                self.assertEqual(notice.count(marker), 1)
+                self.assertEqual(notice.partition(marker)[2], terms)
+
     def test_controller_host_selection_rejects_stale_or_missing_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

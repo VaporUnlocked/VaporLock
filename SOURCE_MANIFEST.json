@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "kind": "noncommercial-client-source-export",
+  "kind": "personal-use-client-source-export",
   "files": [
     {
       "path": ".gitattributes",
@@ -34,8 +34,8 @@
     },
     {
       "path": "LICENSE",
-      "bytes": 3757,
-      "sha256": "7537f3338c530bc2ec4fcdcabaee7924a9ee566c1f7583a2119f1b7a39d98168"
+      "bytes": 4823,
+      "sha256": "af29e305d49a7df4145f034a2c7ca28ea356371303abdc26782fc2a36a8c19cd"
     },
     {
       "path": "PRIVACY.md",
@@ -44,8 +44,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 10377,
-      "sha256": "a12431f064e7f5194d5de6feb5cdfdf49578b9ceabcd058340a994a4c26c39c8"
+      "bytes": 11629,
+      "sha256": "8f2285440a7d1e3d7597b29152dfc2ce1738aea2f0ea953d7a54e8544e4f83bd"
     },
     {
       "path": "RunGui.bat",
@@ -59,8 +59,8 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "bytes": 8231,
-      "sha256": "d55bceafe64ad67374630fb076d410569500d474623b97c62858d9212f141eaa"
+      "bytes": 8236,
+      "sha256": "21004c39250887d083f4b3e7a7a544b94ce3a489b95f5f3738f3ae0e68954eed"
     },
     {
       "path": "VaporLock-Settings-Guide.html",
@@ -69,8 +69,8 @@
     },
     {
       "path": "aim-testing-suite/BUNDLED_LICENSES.txt",
-      "bytes": 11023,
-      "sha256": "ef6ba83e6d3c8a63cb4ad21c02f6ee33b97af44e631440b70d3e21ea55a21610"
+      "bytes": 12086,
+      "sha256": "812c1bc49df220375829eff85dccd1f8843872a4578ccdaaf20274720f92cd3d"
     },
     {
       "path": "aim-testing-suite/CMakeLists.txt",
@@ -79,13 +79,13 @@
     },
     {
       "path": "aim-testing-suite/LICENSE",
-      "bytes": 3757,
-      "sha256": "7537f3338c530bc2ec4fcdcabaee7924a9ee566c1f7583a2119f1b7a39d98168"
+      "bytes": 4823,
+      "sha256": "af29e305d49a7df4145f034a2c7ca28ea356371303abdc26782fc2a36a8c19cd"
     },
     {
       "path": "aim-testing-suite/LICENSES.txt",
-      "bytes": 10873,
-      "sha256": "d22ae02b28ac6a523aa9d9ed1ff4e5355d14f3c0b6682bd23cb57b232005fa08"
+      "bytes": 11936,
+      "sha256": "65b550b15a8c8e1e49634d156793fba8a8c9a6d492d5a23fc629618d407d9705"
     },
     {
       "path": "aim-testing-suite/MODEL_GUIDE.txt",
@@ -94,18 +94,18 @@
     },
     {
       "path": "aim-testing-suite/PORTABLE-README.txt",
-      "bytes": 2359,
-      "sha256": "faa1831dbcb1a039fad1ff397b89e790f27249f5141638079df33c599ba55705"
+      "bytes": 2613,
+      "sha256": "13258c9f14837b515f651bf05da66d60b1aeb83e6e2e6e57c7c45817b675941f"
     },
     {
       "path": "aim-testing-suite/README.md",
-      "bytes": 17676,
-      "sha256": "fea7a500424a8aec76338c9c52f796addd1ff3c38a3764629c92e90361866068"
+      "bytes": 17907,
+      "sha256": "b0e1c9dd236f27ab7c2f638a09d954cdfcf627d707a47ea6c525f9a9944160ef"
     },
     {
       "path": "aim-testing-suite/THIRD_PARTY_NOTICES.md",
-      "bytes": 1820,
-      "sha256": "050a73206c2af33f4867a2a022ca5b0f797e5cda2c200d41036ce03814564501"
+      "bytes": 1814,
+      "sha256": "0537989c6a0619c27aab9f55217bcbc80888bb4438a4b97c744a29945110f830"
     },
     {
       "path": "aim-testing-suite/assets/Suite.ico",
@@ -12629,13 +12629,13 @@
     },
     {
       "path": "docs/BUILDING.md",
-      "bytes": 21378,
-      "sha256": "5c433d046ffdc2be764e20ef887dd98cd7355e530929d26ac95e20b393235106"
+      "bytes": 21660,
+      "sha256": "baf7232fa35e632da827d052d7277af4d9da3bb32c8e81f200cabd41cc12f1c5"
     },
     {
       "path": "docs/PUBLIC_SOURCE_EXPORT_SCOPE.txt",
-      "bytes": 5117,
-      "sha256": "c558d6f6598aa5baa048ae6ae4ef3fb4138f22b2b7daf21e7ae92e324dee2ba7"
+      "bytes": 5187,
+      "sha256": "91370ddfc737f18526ddada638a0a8f982f3bbe8c630795faf3da15644f319e1"
     },
     {
       "path": "docs/RELEASE_NOTES.md",
@@ -12969,8 +12969,8 @@
     },
     {
       "path": "tests/test_community_package.py",
-      "bytes": 31252,
-      "sha256": "9b2df02d62c539752f3cd5dc3218ef6307a88e480f1cac298b35fad1daa23efe"
+      "bytes": 31894,
+      "sha256": "ef5c014c5532e3cd9e2797005e2f15be14c1884b90ae28956140b2f01aee9b10"
     },
     {
       "path": "tests/test_control_desk.py",
@@ -13334,8 +13334,8 @@
     },
     {
       "path": "tools/export_public_source.py",
-      "bytes": 41023,
-      "sha256": "5992208bb713a494bb28acde7728578f5fbbe0bc4898b333c5b0ce358812d493"
+      "bytes": 41147,
+      "sha256": "ae5b112eae330d2da9a23f563b5ef66b23c59660af89e88516d65dd573d014c3"
     },
     {
       "path": "tools/fetch_sam_weights.py",
@@ -14724,8 +14724,9 @@
     }
   ],
   "file_count": 2944,
-  "total_source_bytes": 54176736,
+  "total_source_bytes": 54183848,
   "limitations": [
+    "Personal use only. Creating this archive grants no redistribution or monetization rights. See LICENSE for exceptions.",
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",
     "The closed, hash-pinned ABCurves Continuous Planner runtime and its seven pretrained inference assets are included with upstream MIT and provenance notices; recordings and example datasets are excluded.",

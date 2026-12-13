@@ -4,6 +4,8 @@ VaporLock is a Windows x64 desktop app for capturing video, detecting and tracki
 
 **[Download 2.0.8 for Windows x64 · 341 MiB][windows]** · [All downloads][release] · [Build from source](#build-from-source) · [What's new](docs/RELEASE_NOTES.md) · [Community](https://discord.gg/eWVvtuRz4T)
 
+**Personal use only on `main`.** You may build and modify this revision for yourself. Sharing copies or making money from it requires [prior written permission](#use-and-licensing). The [2.0.8 downloads retain their original license](https://github.com/VaporUnlocked/VaporLock/blob/v2.0.8/LICENSE).
+
 ## Which download do I need?
 
 The **Windows app** includes the CPU, DirectML and TensorRT RTX engines, CPU and DirectML annotation, local training tools and Proving Grounds. You can start without a VaporLock account, a key or a separate Python installation. Detection requires a compatible model.
@@ -92,7 +94,15 @@ For more detail, open the [settings guide](https://github.com/VaporUnlocked/Vapo
 
 Use VaporLock only where you have permission. Control mode can send input. Follow the rules of the application and environment you use.
 
-VaporLock Community is **source-available for noncommercial use** under the [project license](LICENSE). Third-party libraries, models and assets have their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md).
+The [VaporLock Personal Use License 2.0](LICENSE) covers the original VaporLock and Proving Grounds material in this revision. You may run, study, build, copy and modify it privately for your own personal, noncommercial use. You can share a link to this repository. The license gives no permission to upload copies to third-party services.
+
+| What you want to do | Whose prior written permission you need |
+| --- | --- |
+| Share modified source code for free with no monetary gain | **Cloudy.tired.days \| VaporLock** or **Socrate** |
+| Share unmodified code, executables or other project assets, even for free | **Cloudy.tired.days \| VaporLock** only |
+| Earn money directly or indirectly, or make any other exception | **Cloudy.tired.days \| VaporLock** only |
+
+Approval to share and approval to earn money are separate. Socrate cannot approve monetary gain. [Third-party components](THIRD_PARTY_NOTICES.md) keep their own licenses. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users) still apply to viewing and forking public repositories. Earlier revisions keep the terms supplied with them.
 
 [windows]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.8/VaporLock-2.0.8-Community-Windows-x64.zip
 [release]: https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.8
