@@ -194,20 +194,22 @@ paid access or hosting, bundled sales, advertising, referrals, sponsorships
 and donations tied to the Work. Offering a copy free of charge does not
 permit any of these activities.
 
-5. Who can grant exceptions
+5. Project ownership and permissions
 
-An exception requires express written permission in advance. It applies only
-to the recipient, material and activities it identifies.
+Cloudy.tired.days | VaporLock is the sole owner of the VaporLock project
+(the "Owner"). The Owner may grant any exception to these terms.
 
-* Cloudy.tired.days | VaporLock may authorize any exception to these terms.
-  Only Cloudy.tired.days | VaporLock may authorize monetary gain. Permission
-  to share does not include permission to earn money, and permission to earn
-  money does not include permission to share. Each requires express approval.
+The Owner delegates one specific authority to Socrate, the co-developer.
+Socrate may approve only the free, noncommercial sharing of modified source
+code. This delegation grants no ownership rights. Socrate cannot delegate
+this authority to anyone else.
 
-* Socrate, the co-developer, may authorize only the free, noncommercial
-  redistribution of modified source code. Socrate cannot authorize monetary
-  gain, distribution of unmodified copies, binaries or other assets, or any
-  other exception. Socrate cannot delegate this authority.
+Only the Owner may approve monetary gain, sharing unmodified code,
+distributing binaries or other assets, or any other exception. Approval
+to share and approval to earn money are separate.
+
+Every exception requires express written permission in advance. It applies
+only to the recipient, material and activities it identifies.
 
 Keep this license and applicable notices with every authorized copy, identify
 your changes and do not imply endorsement. Permission to share does not give

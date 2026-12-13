@@ -96,13 +96,11 @@ Use VaporLock only where you have permission. Control mode can send input. Follo
 
 The [VaporLock Personal Use License 2.0](LICENSE) covers the original VaporLock and Proving Grounds material in this revision. You may run, study, build, copy and modify it privately for your own personal, noncommercial use. You can share a link to this repository. The license gives no permission to upload copies to third-party services.
 
-| What you want to do | Whose prior written permission you need |
-| --- | --- |
-| Share modified source code for free with no monetary gain | **Cloudy.tired.days \| VaporLock** or **Socrate** |
-| Share unmodified code, executables or other project assets, even for free | **Cloudy.tired.days \| VaporLock** only |
-| Earn money directly or indirectly, or make any other exception | **Cloudy.tired.days \| VaporLock** only |
+**Cloudy.tired.days | VaporLock is the sole owner of the VaporLock project.** The owner may grant exceptions in writing. Socrate, the co-developer, has one delegated role. He may give prior written permission to share modified source code for free, with no monetary gain.
 
-Approval to share and approval to earn money are separate. Socrate cannot approve monetary gain. [Third-party components](THIRD_PARTY_NOTICES.md) keep their own licenses. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users) still apply to viewing and forking public repositories. Earlier revisions keep the terms supplied with them.
+Only the owner may approve **any monetary gain**, distribution of unmodified code, binaries or other assets, or any other exception. Sharing and monetization each require separate, explicit written approval in advance.
+
+[Third-party components](THIRD_PARTY_NOTICES.md) keep their own licenses. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users) still apply to viewing and forking public repositories. Earlier revisions keep the terms supplied with them.
 
 [windows]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.8/VaporLock-2.0.8-Community-Windows-x64.zip
 [release]: https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.8
