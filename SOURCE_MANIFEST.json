@@ -44,8 +44,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 20411,
-      "sha256": "df8e5c9def15d0c905dc63bcee4f528d89a2d98718c02b76f330368a415f0c34"
+      "bytes": 10377,
+      "sha256": "a12431f064e7f5194d5de6feb5cdfdf49578b9ceabcd058340a994a4c26c39c8"
     },
     {
       "path": "RunGui.bat",
@@ -12628,14 +12628,19 @@
       "sha256": "b1aa0d9336f6d4f9560d7a0df9547d2e95b317c17b9fb9e0454b562979658394"
     },
     {
+      "path": "docs/BUILDING.md",
+      "bytes": 21378,
+      "sha256": "5c433d046ffdc2be764e20ef887dd98cd7355e530929d26ac95e20b393235106"
+    },
+    {
       "path": "docs/PUBLIC_SOURCE_EXPORT_SCOPE.txt",
-      "bytes": 5445,
-      "sha256": "7015d0347b0dbd7f6f451d1a94c6eb7fa0e84a6894a4115f8d3b14355974150b"
+      "bytes": 5117,
+      "sha256": "c558d6f6598aa5baa048ae6ae4ef3fb4138f22b2b7daf21e7ae92e324dee2ba7"
     },
     {
       "path": "docs/RELEASE_NOTES.md",
-      "bytes": 19538,
-      "sha256": "376a47a6f9dfbe800b7159345e5ced8d4afe2070575c44a9a3e361fc9c5db684"
+      "bytes": 19559,
+      "sha256": "813be48bbe390a671ae30e9395e47693af10c04c60d65c9f178ef22053d88e9f"
     },
     {
       "path": "docs/settings-guide/source.html",
@@ -12969,8 +12974,8 @@
     },
     {
       "path": "tests/test_control_desk.py",
-      "bytes": 60979,
-      "sha256": "328f417e3165b6855b8e5636e230e67ea487a651a466c3780574e68b399a108e"
+      "bytes": 61311,
+      "sha256": "1875c844f8b69b9ef90b91589adcc55975936cf3a474b790925f756f4417dcdc"
     },
     {
       "path": "tests/test_ensemble_worker.py",
@@ -13009,8 +13014,8 @@
     },
     {
       "path": "tests/test_public_source_export.py",
-      "bytes": 20794,
-      "sha256": "43d47c8a043a092c439abe4d33693ee4df713194297a56c3c883e1312189bbef"
+      "bytes": 21717,
+      "sha256": "a2065201fd8376f4d52782e2a2b40672a69ce0c5c6cbb9f768f2635120d6a94f"
     },
     {
       "path": "tests/test_serial_bridge.py",
@@ -13034,8 +13039,8 @@
     },
     {
       "path": "tests/test_settings208_layout.py",
-      "bytes": 20887,
-      "sha256": "27fb58d7f7dd03732c710dbe74e16270ca0c6fde96685012bec5154b91092463"
+      "bytes": 20803,
+      "sha256": "48cce1db67487a9549e39486757a7acd9b688a71c254df8a2938249ae6b5b776"
     },
     {
       "path": "tests/test_settings208_pages.py",
@@ -13329,8 +13334,8 @@
     },
     {
       "path": "tools/export_public_source.py",
-      "bytes": 40785,
-      "sha256": "04fb0f3a71787e1a06957792faa4dba84088a696b6cdd9397ed7611834091f20"
+      "bytes": 41023,
+      "sha256": "5992208bb713a494bb28acde7728578f5fbbe0bc4898b333c5b0ce358812d493"
     },
     {
       "path": "tools/fetch_sam_weights.py",
@@ -13339,8 +13344,8 @@
     },
     {
       "path": "tools/package_community_release.py",
-      "bytes": 45710,
-      "sha256": "9e9440e491ab5bb664da7a9aa9828d51e6ebfb036eb65fd919a550357a8c7070"
+      "bytes": 45748,
+      "sha256": "6c8334627fa394da24cc13c2aeebd3346a680364440f899636d4a4001be97674"
     },
     {
       "path": "tools/refresh_public_manifests.py",
@@ -14189,8 +14194,8 @@
     },
     {
       "path": "ui/settings_208_layout.py",
-      "bytes": 66185,
-      "sha256": "2f4e67eec8496682bfeb6a6c8200b9883194638b57f485c8582061e5d8980ada"
+      "bytes": 66113,
+      "sha256": "5220fb9a0c3835158d31410dc771dee20343f509b68b5320578496038b79e99a"
     },
     {
       "path": "ui/settings_208_pages.py",
@@ -14284,8 +14289,8 @@
     },
     {
       "path": "ui/vapor_lock_gui.py",
-      "bytes": 719276,
-      "sha256": "bc9b893e194b9357f5586c6f126e20228bf89dd35bc8543826c21e452f82bc35"
+      "bytes": 719142,
+      "sha256": "a764d52e2a07335eecf7557c7c99420f94ae0f247de2e26722e8adc21074c7d7"
     },
     {
       "path": "ui/video_input_ui.py",
@@ -14718,8 +14723,8 @@
       "sha256": "ca445dddffe8b2ed54c8fa5a4dc3f543498a3592375d275adba669ae00e21b1b"
     }
   ],
-  "file_count": 2943,
-  "total_source_bytes": 54164458,
+  "file_count": 2944,
+  "total_source_bytes": 54176736,
   "limitations": [
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",

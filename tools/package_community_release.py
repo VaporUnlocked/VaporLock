@@ -803,7 +803,8 @@ def main():
                 copied(root/name,package/'information/addons'/part/name)
         for name in ('LICENSE-GPL-3.0.txt','LICENSE-LGPL-3.0.txt'):
             copied(root/'third_party/qt'/name,package/'information/third-party/qt'/name)
-        copied(root/'docs/RELEASE_NOTES.md',package/'information/docs/RELEASE_NOTES.md')
+        for name in ('RELEASE_NOTES.md', 'BUILDING.md'):
+            copied(root/'docs'/name, package/'information/docs'/name)
         for directory, dirs, files in os.walk(root/'guides',followlinks=False):
             plain(Path(directory))
             for name in dirs:plain(Path(directory)/name)

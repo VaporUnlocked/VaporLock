@@ -598,7 +598,11 @@ class ControlDeskTests(unittest.TestCase):
                     self.assertGreaterEqual(preview.height(), 100)
                     self.assertTrue(preview.rect().contains(preview.plot_rect().toRect()))
                     self.assertFalse(window._shared_preview_shell.isVisible())
-                    self.assertTrue(window.donation_link.isVisible())
+                    self.assertTrue(window.community_link.isVisible())
+                    footer = window._settings208_layout.footer_actions
+                    links = [label for label in footer.findChildren(QLabel) if "href=" in label.text()]
+                    self.assertEqual(links, [window.community_link])
+                    self.assertIn("https://discord.gg/", window.community_link.text())
                     self.assertGreaterEqual(page.findChild(QLabel, "pageTitle").font().pixelSize(), 22)
                     self.assertGreaterEqual(window._desk_overview.rates["capture_fps"].font().pixelSize(), 14)
             self.assertEqual(window.local_api_token.echoMode(), QLineEdit.EchoMode.Password)

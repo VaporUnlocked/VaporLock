@@ -1,16 +1,12 @@
-VaporLock public source export scope — 2026-10-28
+VaporLock Community 2.0.8 public source export
 
-Use tools/export_public_source.py only after Main has reviewed the final source.
-It creates a source ZIP and a separate verified.json receipt, without executing
-the product, installing components, contacting a service or publishing anywhere.
-Main is owner-authorized to publish only the verified source and latest
-unrestricted community release. This exporter itself never publishes.
+See docs/BUILDING.md for the build and source export commands.
+tools/export_public_source.py creates a source ZIP and a .zip.verified.json
+receipt outside the checkout. It does not run the product or publish files.
 
-The public archive uses Development-relative paths as its repository root.
-Main supplies the community license, README, build instructions, fresh build
-helper and requirements. Active client C++/Python/UI/cloud/controller source,
-static UI assets, public guides, focused tests and exact necessary UI contract
-files are allowlisted. Normal user-safety protections remain client source.
+The archive opens at the repository root. It includes the Community license,
+README, build guide, scripts and requirements, active C++ and Python client
+source, static UI assets, public guides, focused tests and UI contract files.
 
 The UI allowlist consists of the 25 payloads named by runtime/resources.json,
 that resource manifest, the seven contract-v1-r5 schema/default documents and
@@ -44,8 +40,8 @@ step before they can run. Export verification does not certify those fixtures.
 
 The cloud source has architecture packages named models; those source packages
 remain included. User model weights and model/training checkpoints do not.
-Cloud IMPORT_MANIFEST.json is required by runtime; Main refreshes it into a
-source-local file/path/hash inventory without private intake metadata.
+The runtime verifies cloud_source/4.0.0/IMPORT_MANIFEST.json. Refresh the local
+file and hash inventory after editing the corresponding source files.
 
 The optional ABCurves Continuous Planner has one further closed exception:
 third_party/abcurves contains its minimal unmodified runtime, seven pretrained
@@ -59,17 +55,17 @@ Third-party notices remain under their own licenses. SDK directories are not
 walked: only explicitly named top-level license/notice texts are considered.
 Monocypher source and its license are separately allowlisted.
 
-Sanitized Aim Testing Suite source is exported as aim-testing-suite/. The
+Pass --aim-suite with the Proving Grounds source to include aim-testing-suite/. The
 Ghost-MW2019.glb asset is excluded because existing notices do not establish
 redistribution rights in the underlying game assets. The community source uses
 its retained SWAT (CC0) model and original procedural view prop. Interface.ttf
 (OFL), raylib and retained dependencies keep their notices. Generated suite builds,
 executables, settings and user model directories are excluded.
 
-Controller resource-*.bin blobs and dependency DLLs are excluded. The existing
-controller resource project therefore needs lawful reconstruction/acquisition
-before its optional build can succeed. Export verification does not certify
-that unfinished dependency integration or controller runtime behavior.
+Controller resource-*.bin blobs and dependency DLLs are excluded.
+tools/build_controller_host.ps1 restores and verifies the required SDK and
+vendor packages. It builds the controller host and runs a software self-test.
+A source export does not verify the host or test any physical hardware.
 
 The exporter rejects selected symlink/reparse and multi-link inputs, unsafe
 archive paths, duplicate case-insensitive names, source changes between its

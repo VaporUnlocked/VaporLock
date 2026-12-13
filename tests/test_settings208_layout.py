@@ -76,9 +76,7 @@ class NativeFixture(QMainWindow):
         footer.setObjectName('monitoringFooter')
         row = QHBoxLayout(footer)
         self.community_link = QLabel('Community')
-        self.donation_link = QLabel('Donate')
         row.addWidget(self.community_link)
-        row.addWidget(self.donation_link)
         workspace.addWidget(footer)
         outer.addWidget(self.native_workspace, 1)
 
@@ -152,7 +150,7 @@ class ReferenceLayoutTests(unittest.TestCase):
         for button in navigation.buttons.values():
             self.assertLessEqual(button.sizeHint().width(), button.width(), button.text())
 
-    def test_shell_keeps_original_commands_and_donation_visible_at_supported_sizes(self):
+    def test_shell_keeps_original_commands_and_community_visible_at_supported_sizes(self):
         center = NativeFixture()
         self.addCleanup(self.close, center)
         center.resize(1100, 650)
@@ -167,7 +165,7 @@ class ReferenceLayoutTests(unittest.TestCase):
                 self.settle()
                 self.assertIs(center.stop_button, original_stop)
                 self.assertIs(center.profile_quick_switch, original_profile)
-                for widget in (center.stop_button, center.start_button, center.donation_link,
+                for widget in (center.stop_button, center.start_button, center.community_link,
                                controller.import_button, controller.export_button, controller.save, controller.undo):
                     self.assertTrue(widget.isVisible(), widget.objectName())
                     position = widget.mapTo(center, widget.rect().topLeft())
@@ -183,7 +181,7 @@ class ReferenceLayoutTests(unittest.TestCase):
         self.assertEqual(center.commands, ['undo', 'import', 'export', 'save', 'stop'])
         self.assertIs(install_settings_layout(center), controller)
 
-    def test_accessibility_font_scaling_wraps_commands_without_hiding_stop_or_donation(self):
+    def test_accessibility_font_scaling_wraps_commands_without_hiding_stop_or_community(self):
         from settings_208_style import install_reference_fonts, reference_stylesheet
         install_reference_fonts(self.app)
         center = NativeFixture()
@@ -198,7 +196,7 @@ class ReferenceLayoutTests(unittest.TestCase):
                 controller._mode = None
                 controller.arrange()
                 self.settle()
-                for widget in (center.stop_button, center.donation_link, controller.import_button,
+                for widget in (center.stop_button, center.community_link, controller.import_button,
                                controller.export_button, controller.save):
                     p = widget.mapTo(center, widget.rect().topLeft())
                     self.assertTrue(widget.isVisible())

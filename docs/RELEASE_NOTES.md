@@ -4,8 +4,8 @@
 
 [Download the Windows app, add-ons, standalone Proving Grounds or source](https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.8).
 Start with **Community-Windows-x64**. See [Downloads](#downloads) for
-installation and upgrade instructions. This release includes the changes
-from the 2.0.7 source revision.
+installation and upgrade instructions or the [Windows build guide](BUILDING.md)
+to build from source. This release includes the changes from the 2.0.7 source revision.
 
 - **USB bridge setup.** The main ZIP includes the Arduino sketch, header and
   setup guide under **hardware**. In **Output devices → Tools**, choose the
@@ -241,7 +241,6 @@ from the 2.0.7 source revision.
 - **Movement > Diagnostics** reports Windows mouse and virtual mouse output
   rejections. The virtual mouse reconnects after a rejected report. Both
   transports retry from fresh observations after a short pause.
-- The main footer includes a Donate link.
 
 ## 2.0.0
 

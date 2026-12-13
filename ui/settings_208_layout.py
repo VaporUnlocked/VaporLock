@@ -982,12 +982,11 @@ class Settings208Layout(QObject):
         self.vapor_pause.clicked.connect(self.toggle_vapor_motion)
         row.addWidget(self.vapor_intensity)
         row.addWidget(self.vapor_pause)
-        for name in ('community_link', 'donation_link'):
-            link = getattr(center, name, None)
-            if link is not None:
-                link.setParent(self.footer_actions)
-                row.addWidget(link)
-                link.show()
+        link = getattr(center, 'community_link', None)
+        if link is not None:
+            link.setParent(self.footer_actions)
+            row.addWidget(link)
+            link.show()
         self._set_vapor_labels()
 
     def set_routes(self, routes):
@@ -1330,7 +1329,7 @@ class Settings208Layout(QObject):
                         grid.setColumnStretch(1, 1)
                 for widget in self._header_widgets:
                     widget.show()
-            # Native footer stays readable and keeps the donation link visible.
+            # Wrap the footer actions before they crowd the status text.
             footer_mode = available < self.footer_actions.layout().naturalWidth() + round(420 * factor)
             if footer_mode != self._footer_mode:
                 self._footer_mode = footer_mode

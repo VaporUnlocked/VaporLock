@@ -120,7 +120,7 @@ CLOUD_BRANCHES = ("runtime_sdk", "training_source", "config")
 CLOUD_FILES = frozenset({"IMPORT_MANIFEST.json", "requirements-runtime.txt",
     "requirements-training.txt", "RUN_CLOUD.md", "TRAIN_CLOUD.md", "run_cloud.py", "train_cloud.py"})
 DOC_BRANCHES = ("settings-guide",)
-DOC_FILES = frozenset({"PUBLIC_SOURCE_EXPORT_SCOPE.txt", "RELEASE_NOTES.md"})
+DOC_FILES = frozenset({"PUBLIC_SOURCE_EXPORT_SCOPE.txt", "RELEASE_NOTES.md", "BUILDING.md"})
 SUITE_ROOT_FILES = frozenset({"CMakeLists.txt", "build.ps1", "package.ps1", "README.md",
     "LICENSE",
     "BUNDLED_LICENSES.txt", "LICENSES.txt", "MODEL_GUIDE.txt", "PORTABLE-README.txt",
@@ -602,6 +602,10 @@ def inventory(selected: list[tuple[str, Path]]) -> list[dict]:
 def export_source(source: Path, output: Path, *, suite: Path | None = None) -> dict:
     source = Path(os.path.abspath(source))
     output = Path(os.path.abspath(output))
+    if suite is not None:
+        # Compare the same absolute spelling to the retained Windows handles.
+        # Unlike resolve(), abspath preserves links for the checks below.
+        suite = Path(os.path.abspath(suite))
     if output == source or source in output.parents or output.suffix.casefold() != ".zip":
         raise ExportError("ZIP destination must be outside the source tree")
     if not output.parent.is_dir():

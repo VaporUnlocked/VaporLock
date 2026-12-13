@@ -1,5 +1,5 @@
 """Disposable filesystem tests for public-export boundaries; no product launch."""
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 import importlib.util
 import json
 import os
@@ -31,6 +31,21 @@ class PublicExportTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(value, encoding="utf-8")
         return file
+
+    def test_relative_suite_path_exports_proving_grounds_with_the_checkout(self):
+        self.put("aim-testing-suite/CMakeLists.txt", "project(Example)")
+        with chdir(self.source):
+            exporter.export_source(Path("."), self.output, suite=Path("aim-testing-suite"))
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertEqual(archive.read("aim-testing-suite/CMakeLists.txt"), b"project(Example)")
+
+    def test_public_build_guide_is_included_without_other_local_documents(self):
+        self.put("docs/BUILDING.md", "Windows build guide")
+        self.put("docs/local-build-notes.md", "private draft")
+        exporter.export_source(self.source, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertEqual(archive.read("docs/BUILDING.md"), b"Windows build guide")
+            self.assertNotIn("docs/local-build-notes.md", archive.namelist())
 
     def test_exports_gpu_test_and_benchmark_sources_without_local_results(self):
         sources = {"tests/dml_texture_input_tests.cpp", "tests/trt_texture_input_tests.cpp",
