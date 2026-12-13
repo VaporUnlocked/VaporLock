@@ -88,7 +88,7 @@ internal sealed class WindowsControllerComponentPlatform : IControllerComponentP
             {
                 using var key = matches[0].GetRSAPrivateKey();
                 if (key is not RSACng cng || cng.Key.KeyName != value.KeyName || !cng.Key.IsMachineKey
-                    || cng.Key.Provider.Provider != ControllerSigningIdentity.ProviderName || cng.Key.ExportPolicy != CngExportPolicies.None)
+                    || cng.Key.Provider?.Provider != ControllerSigningIdentity.ProviderName || cng.Key.ExportPolicy != CngExportPolicies.None)
                     throw new CryptographicException("Controller personal-store key association changed.");
             }
         }

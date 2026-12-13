@@ -13,6 +13,493 @@ static Track timedSubject(int id, double x, AimTime time, double y = 290) {
 }
 
 static void runAimOutputTests() {
+    {
+        AppConfig config;
+        require(applyLiveSetting(config, L"response_curve", L"quadratic") && config.responseCurve == 1,
+                "Existing live curve selection stopped working");
+        require(!applyLiveSetting(config, L"response_curve", L"abcurves") && config.responseCurve == 1,
+                "A live session entered ABCurves without warming its worker");
+        config.responseCurve = 2;
+        require(applyLiveSetting(config, L"response_curve", L"abcurves") && config.responseCurve == 2,
+                "The active ABCurves mode rejected its unchanged setting");
+        require(!applyLiveSetting(config, L"response_curve", L"linear") && config.responseCurve == 2,
+                "A live session silently abandoned the numerical planner");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.movementSmoothing = 0;
+        config.movementGain = 1;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.maxStep = 1000;
+        config.maxSpeed = 100000;
+        config.outputRate = 100;
+        bool held = true, released = false;
+        int resets = 0, calls = 0;
+        LONG moved = 0;
+        double feedback = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                moved += report.dx;
+                return true;
+            },
+            [&](const AppConfig&) {
+                AimInputs input;
+                input.down = held;
+                input.quickReleaseDown = released;
+                return input;
+            });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t, std::wstring&) { ++resets; return true; },
+            [&](std::uint64_t time, double errorX, double errorY, double acceptedX, double acceptedY,
+                double& x, double& y, std::wstring&) {
+                require(std::isfinite(errorX) && errorX > 0 && std::isfinite(errorY),
+                        "ABCurves received an invalid target");
+                feedback = acceptedX;
+                require(acceptedY == 0, "ABCurves invented accepted vertical movement");
+                ++calls;
+                x = time == 0 ? 0 : 10;
+                y = 0;
+                return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        scheduler.pollOnce(aimTime(.01));
+        scheduler.pollOnce(aimTime(.02));
+        require(resets == 1 && moved == 20 && feedback == 10,
+                "ABCurves lost persistent state or actual accepted movement feedback");
+        const auto beforeRelease = moved;
+        released = true;
+        scheduler.pollOnce(aimTime(.021));
+        require(moved == beforeRelease && !scheduler.status().active,
+                "ABCurves continued movement during quick release");
+        released = false;
+        scheduler.pollOnce(aimTime(.04));
+        require(resets == 2 && moved == beforeRelease && feedback == 0,
+                "ABCurves replayed its pre-release plan");
+        scheduler.publish(timedSubject(9, 410, aimTime(.05)), 640, 640, aimTime(.05), revision);
+        scheduler.pollOnce(aimTime(.05));
+        require(resets == 3 && moved == beforeRelease, "ABCurves retained a replaced target plan");
+        held = false;
+        const int before = calls;
+        scheduler.pollOnce(aimTime(.06));
+        require(calls == before && moved == beforeRelease, "ABCurves planned after activation ended");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.movementSmoothing = 0;
+        config.maxStep = 10;
+        config.maxSpeed = 100000;
+        config.outputRate = 100;
+        int resets = 0, writes = 0;
+        LONG last = 0;
+        double accepted = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                if (report.dx) { ++writes; last = report.dx; }
+                return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t, std::wstring&) { ++resets; return true; },
+            [&](std::uint64_t time, double, double, double actualX, double, double& x, double& y, std::wstring&) {
+                accepted = actualX;
+                x = time ? 1000 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        scheduler.pollOnce(aimTime(.02));
+        scheduler.pollOnce(aimTime(.04));
+        require(writes == 2 && last == 10 && resets == 1 && accepted == 10,
+                "ABCurves bypassed max-step, lost accepted clipping, or restarted under constraints");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.movementSmoothing = 0;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.maxSpeed = 100000;
+        config.maxStep = 1000;
+        config.outputRate = 100;
+        config.outputMaxObservationAgeMs = 1000;
+        config.motionCompensationEnabled = true;
+        config.motionCompensationActivationMode = 2;
+        config.motionCompensationMode = 0;
+        config.motionCompensationVertical = -100;
+        config.motionCompensationStrength = 1;
+        int resets = 0;
+        long movedX = 0, movedY = 0;
+        double acceptedY = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                movedX += report.dx; movedY += report.dy; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t, std::wstring&) { ++resets; return true; },
+            [&](std::uint64_t time, double, double, double, double actualY,
+                double& x, double& y, std::wstring&) {
+                acceptedY = actualY;
+                // A real Continuous plan can remain stationary for its first
+                // several committed intervals. Recoil must not restart it.
+                x = time >= 100000 ? 10 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        for (int tick = 0; tick <= 12; ++tick) {
+            const auto now = aimTime(tick * .01);
+            scheduler.publish(timedSubject(7, 420 - movedX, now, 290 - movedY), 640, 640, now, revision);
+            scheduler.pollOnce(now);
+        }
+        require(resets == 1 && movedX == 30 && movedY == 13 && acceptedY == 1,
+                "ABCurves lost combined recoil feedback or starved a delayed plan");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.movementSmoothing = 0;
+        config.maxStep = 1000;
+        config.maxSpeed = 100000;
+        config.outputRate = 100;
+        long moved = 0;
+        double executed = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                moved += report.dx; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [&](std::uint64_t time, double, double, double actualX, double,
+                double& x, double& y, std::wstring&) {
+                executed += actualX;
+                x = time ? (time >= 40000 ? 1.4 : .4) - executed : 0;
+                y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        for (int tick = 0; tick <= 3; ++tick) scheduler.pollOnce(aimTime(tick * .01));
+        require(moved == 0, "ABCurves fractional debt was counted in both planner and native output");
+        for (int tick = 4; tick <= 7; ++tick) scheduler.pollOnce(aimTime(tick * .01));
+        require(moved == 1 && executed == 1, "ABCurves repeated an already accepted fractional command");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.movementGain = 1;
+        config.assistanceY = 0;
+        config.invertX = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.movementSmoothing = 0;
+        config.maxStep = 1000;
+        config.maxSpeed = 100000;
+        config.outputRate = 100;
+        long movedX = 0, movedY = 0;
+        double acceptedX = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                movedX += report.dx; movedY += report.dy; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [&](std::uint64_t time, double, double errorY, double actualX, double actualY,
+                double& x, double& y, std::wstring&) {
+                require(errorY == 0 && actualY == 0, "Disabled ABCurves axis received motion");
+                acceptedX = actualX;
+                x = y = time ? 10 : 0;
+                return true;
+            });
+        auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0), 315), 640, 640, aimTime(0), revision);
+        for (int tick = 0; tick <= 2; ++tick) scheduler.pollOnce(aimTime(tick * .01));
+        require(movedX == -20 && movedY == 0 && acceptedX == 10,
+                "ABCurves ignored disabled axes or reported inverted accepted counts");
+        config.movementGain = 0;
+        revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(.03), 315), 640, 640, aimTime(.03), revision);
+        scheduler.pollOnce(aimTime(.03));
+        scheduler.pollOnce(aimTime(.04));
+        require(movedX == -20 && movedY == 0, "ABCurves moved with zero aim strength");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.movementSmoothing = 0;
+        config.maxStep = 1000;
+        config.maxSpeed = 40;
+        config.invertX = true;
+        config.outputRate = 100;
+        long moved = 0;
+        int resets = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                moved += report.dx; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t, std::wstring&) { ++resets; return true; },
+            [](std::uint64_t time, double, double, double, double, double& x, double& y, std::wstring&) {
+                x = time ? 100 : 0; y = 0; return true;
+            });
+        auto revision = scheduler.configure(config);
+        for (int tick = 0; tick <= 20; ++tick) {
+            const auto now = aimTime(tick * .01);
+            scheduler.publish(timedSubject(7, 420 + moved, now), 640, 640, now, revision);
+            scheduler.pollOnce(now);
+        }
+        require(moved <= -7 && moved >= -8 && resets == 1,
+                "ABCurves lost sub-count speed budgets or exceeded the configured rate");
+        const auto before = moved;
+        config.maxSpeed = 0;
+        revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(.21)), 640, 640, aimTime(.21), revision);
+        scheduler.pollOnce(aimTime(.21));
+        scheduler.pollOnce(aimTime(.22));
+        require(moved == before, "ABCurves retained a fractional budget while speed was disabled");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.movementSmoothing = 0;
+        config.maxStep = 1000;
+        config.maxSpeed = 10;
+        config.outputRate = 100;
+        long movedX = 0, movedY = 0;
+        double executedX = 0, reference = .4;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                movedX += report.dx; movedY += report.dy; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t, std::wstring&) { executedX = 0; return true; },
+            [&](std::uint64_t time, double, double, double actualX, double,
+                double& x, double& y, std::wstring&) {
+                executedX += actualX;
+                x = time ? reference - executedX : 0; y = 0; return true;
+            });
+        auto revision = scheduler.configure(config);
+        const auto tick = [&](int index) {
+            const auto now = aimTime(index * .01);
+            scheduler.publish(timedSubject(7, 420 - movedX, now, 290 - movedY), 640, 640, now, revision);
+            scheduler.pollOnce(now);
+        };
+        for (int index = 0; index <= 20; ++index) tick(index);
+        require(movedX == 0, "Speed budgeting invented a whole count from a stationary sub-count plan");
+        reference = 1.4;
+        for (int index = 21; index <= 40; ++index) tick(index);
+        require(movedX == 1, "A growing plan lost its bounded fractional speed budget");
+        config.motionCompensationEnabled = true;
+        config.motionCompensationActivationMode = 2;
+        config.motionCompensationMode = 0;
+        config.motionCompensationVertical = -10;
+        config.motionCompensationStrength = 1;
+        movedX = movedY = 0;
+        reference = .4;
+        revision = scheduler.configure(config);
+        for (int index = 41; index <= 105; ++index) tick(index);
+        require(movedX == 0 && movedY > 0 && movedY <= 7,
+                "Constrained planner debt overran its reference or erased independent recoil fractions");
+    }
+    for (const bool panicDuringStep : {false, true}) {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.outputRate = 100;
+        bool held = true, panic = false;
+        int writes = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                if (report.dx || report.dy) ++writes; return true;
+            }, [&](const AppConfig&) {
+                AimInputs input; input.down = held; input.quickReleaseDown = panic; return input;
+            });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [&](std::uint64_t time, double, double, double, double, double& x, double& y, std::wstring&) {
+                if (time) { held = panicDuringStep; panic = panicDuringStep; }
+                x = time ? 10 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        scheduler.pollOnce(aimTime(.01));
+        require(writes == 0 && !scheduler.status().active && scheduler.generation() == revision,
+                "A release during ABCurves calculation leaked output or retired future publications");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.activationMode = 1;
+        config.outputRate = 100;
+        bool held = false;
+        int writes = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                if (report.dx || report.dy) ++writes; return true;
+            }, [&](const AppConfig&) { AimInputs input; input.down = held; return input; });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [&](std::uint64_t time, double, double, double, double, double& x, double& y, std::wstring&) {
+                if (time) held = true;
+                x = time ? 10 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        held = true;
+        scheduler.pollOnce(aimTime(.01));
+        held = false;
+        scheduler.pollOnce(aimTime(.02));
+        scheduler.pollOnce(aimTime(.03));
+        require(writes == 0 && !scheduler.status().active,
+                "A toggle-off press during ABCurves calculation leaked movement or toggled twice");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.outputRate = 100;
+        config.motionCompensationEnabled = true;
+        config.motionCompensationActivationMode = 0;
+        config.motionCompensationMode = 0;
+        config.motionCompensationVertical = -100;
+        config.motionCompensationStrength = 1;
+        bool compensationHeld = true;
+        long movedY = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                movedY += report.dy; return true;
+            }, [&](const AppConfig&) {
+                AimInputs input; input.down = true; input.compensationDown = compensationHeld; return input;
+            });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [&](std::uint64_t time, double, double, double, double, double& x, double& y, std::wstring&) {
+                compensationHeld = false;
+                x = time ? 10 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        scheduler.pollOnce(aimTime(.01));
+        require(movedY == 0 && !scheduler.status().compensationActive,
+                "Held recoil control continued after release during ABCurves calculation");
+    }
+    for (const bool expiresDuringStep : {true, false}) {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.outputMaxObservationAgeMs = expiresDuringStep ? 10 : 100;
+        int writes = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                if (report.dx || report.dy) ++writes; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [](std::uint64_t, double, double, double, double, double& x, double& y, std::wstring&) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                x = 10; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        const auto now = AimClock::now();
+        scheduler.publish(timedSubject(7, 420, now), 640, 640, now, revision, {}, {9, 1, 1, revision});
+        scheduler.pollOnce(now, true);
+        if (expiresDuringStep) {
+            require(writes == 0 && !scheduler.status().active && scheduler.generation() == revision,
+                    "ABCurves submitted a frame that expired during numerical work");
+        } else {
+            require(writes == 1, "Fresh ABCurves result did not reach the in-memory sink");
+            // This frame was exposed during model computation, before the
+            // eventual command. Its preview must subtract that later command.
+            const auto duringStep = now + std::chrono::milliseconds(10);
+            const CaptureFrameIdentity identity{9, 1, 2, revision};
+            scheduler.publish(timedSubject(7, 420, duringStep), 640, 640, duringStep, revision, {}, identity);
+            const auto snapshot = scheduler.visualSnapshot(identity);
+            require(snapshot.eligible && std::abs(snapshot.x - 440) < 1e-6,
+                    "ABCurves history timestamp preceded actual command submission");
+        }
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        config.outputRate = 1;
+        config.maxSpeed = 1000;
+        config.maxStep = 1000;
+        long moved = 0;
+        int resets = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                moved += report.dx; return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [&](std::uint64_t periodUs, std::wstring&) {
+                require(periodUs == 1000000, "Low native output rate was not passed to the numerical stream");
+                ++resets; return true;
+            },
+            [](std::uint64_t time, double, double, double, double, double& x, double& y, std::wstring&) {
+                x = time ? 10 : 0; y = 0; return true;
+            });
+        const auto revision = scheduler.configure(config);
+        for (int tick = 0; tick <= 2; ++tick) {
+            const auto now = aimTime(tick);
+            scheduler.publish(timedSubject(7, 420 - moved, now), 640, 640, now, revision);
+            scheduler.pollOnce(now);
+        }
+        require(resets == 1 && moved == 20, "Low-rate ABCurves restarted or lost valid motion");
+    }
+    {
+        AppConfig config;
+        config.responseCurve = 2;
+        config.movementEnabled = true;
+        config.deadzone = 0;
+        config.anchorSettleRadius = 0;
+        int writes = 0;
+        AimOutputScheduler scheduler(
+            [&](const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus&) {
+                if (report.dx || report.dy) ++writes;
+                return true;
+            }, [](const AppConfig&) { AimInputs input; input.down = true; return input; });
+        scheduler.useMotionPlanner(
+            [](std::uint64_t, std::wstring&) { return true; },
+            [](std::uint64_t, double, double, double, double, double&, double&, std::wstring& error) {
+                error = L"Fixture worker unavailable"; return false;
+            });
+        const auto revision = scheduler.configure(config);
+        scheduler.publish(timedSubject(7, 420, aimTime(0)), 640, 640, aimTime(0), revision);
+        scheduler.pollOnce(aimTime(0));
+        scheduler.pollOnce(aimTime(.02));
+        require(writes == 0 && scheduler.status().fatalError == L"Fixture worker unavailable",
+                "ABCurves failure silently substituted another motion controller");
+    }
     for (const int activationMode : {0, 1}) {
         AppConfig config;
         require(config.quickReleaseKey == VK_XBUTTON2, "Mouse 5 was not the quick-release default");

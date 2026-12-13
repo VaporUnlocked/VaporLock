@@ -40,6 +40,11 @@ int main() try {
     const OrtDmlApi* api = nullptr;
     Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, reinterpret_cast<const void**>(&api)));
     Ort::ThrowOnError(api->SessionOptionsAppendExecutionProvider_DML(options, adapter.legacyIndex));
+    {
+        // Retiring a bridge before any session exists must leave the factory queue usable.
+        DmlTextureInput probe;
+        probe.attach(api, options);
+    }
     DmlTextureInput input;
     input.attach(api, options);
     auto session = std::make_unique<Ort::Session>(*env, model, sizeof(model), options);

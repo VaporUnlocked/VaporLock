@@ -1,5 +1,6 @@
 """Qt-owned, bounded local job lifecycle. HTTP sees detached safe snapshots."""
 from dataclasses import asdict
+from pathlib import Path
 import hashlib,json,re,secrets,time
 from PySide6.QtCore import QProcess,QTimer,Qt
 from PySide6.QtWidgets import QMessageBox
@@ -11,9 +12,7 @@ ACTIVE={'awaiting-confirmation','starting','running','cancelling'}
 
 def fingerprint(center):
     # Digest is internal. It is not an API credential or a reusable approval.
-    payload=[asdict(center.settings),str(center._active_profile_path),id(center.settings),
-             center._tuning_epoch,
-             bool(center.training_api_key.text()) if hasattr(center,'training_api_key') else False]
+    payload = [asdict(center.settings), str(center._active_profile_path), id(center.settings), center._tuning_epoch]
     return hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
@@ -98,9 +97,10 @@ class Jobs:
             return {'state':'rejected','error':'invalid job request'}
         c=self.center;kind=payload['kind'];capability='dataset' if kind=='annotation' else 'training'
         if stamp!=fingerprint(c) or not admission(c,capability):return {'state':'rejected','error':'configuration changed or worker busy'}
-        if kind=='training' and (c.settings.training_platform_project.strip() or (hasattr(c,'training_api_key') and c.training_api_key.text().strip())
-                or not c.settings.training_base_model.lower().endswith('.pt')):
-            return {'state':'rejected','error':'choose a local PT model without Platform project or credentials'}
+        if kind == 'training':
+            base = c.settings.training_base_model
+            if base and Path(base).suffix.lower() != '.vldet':
+                return {'state': 'rejected', 'error': 'choose a local .vldet checkpoint or train from scratch'}
         if len(self.records)>=32:
             oldest=next((key for key,r in self.records.items() if r['state'] not in ACTIVE),None)
             if oldest is None:return {'state':'rejected','error':'job history is full'}

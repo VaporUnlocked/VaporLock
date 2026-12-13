@@ -25,7 +25,7 @@ class NumericField:
 
 
 FIELDS = MappingProxyType({'numeric.' + row[0]: NumericField(*row) for row in FIELD_ROWS})
-assert len(FIELDS) == 87 and len(FIELD_ROWS) == 87
+assert len(FIELDS) == len(FIELD_ROWS)
 
 
 def _decimal(value):

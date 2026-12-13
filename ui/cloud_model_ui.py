@@ -4,6 +4,7 @@ from pathlib import Path
 
 def inspect(center):
     if center.model_probe_busy() or center.engine.active or center._policy_start_pending:return
+    from cloud_contract import CloudInputError
     from cloud_jobs import CloudJob
     try:
         from vapor_lock_gui import resolve_product_path
@@ -12,6 +13,8 @@ def inspect(center):
         job=CloudJob(center,{'operation':'check_model','model':str(model)})
         center._cloud_model_check_job=job
         center.set_start_enabled(False)
+    except CloudInputError as error:
+        center.model_inspection.setText(str(error));return
     except Exception as error:
         center.model_inspection.setText('.cloud inspection could not start ('+type(error).__name__+').');return
     center.model_inspection.setText(center.t('Checking .cloud model…'))

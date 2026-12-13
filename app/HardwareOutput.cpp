@@ -4,14 +4,20 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <cfgmgr32.h>
+#include <hidsdi.h>
+#include <initguid.h>
+#include <devpkey.h>
+#include <setupapi.h>
 
 #include "app/HardwareOutput.h"
-#include "app/InterceptionAbi.h"
 #include "app/BoundedWindowsWrite.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
+#include <cwchar>
 #include <cstring>
 #include <cwctype>
 #include <limits>
@@ -71,32 +77,145 @@ int clampI16(int value) {
                       static_cast<int>(std::numeric_limits<std::int16_t>::max()));
 }
 
-InterceptionMouseStroke virtualMouseMove(int x, int y) {
-    InterceptionMouseStroke stroke{};
-    stroke.x = clampI16(x);
-    stroke.y = clampI16(y);
-    return stroke;
+// The exact FakerInput 0.1.1 vendor control collection and report envelope
+// are defined by upstream's MIT-licensed Device.c and fakerinputcommon.h.
+constexpr USHORT kFakerInputVendorId = 0xfe0f;
+constexpr USHORT kFakerInputProductId = 0x00ff;
+constexpr USHORT kFakerInputHidVersion = 0x0002;
+constexpr USHORT kFakerInputUsagePage = 0xff00;
+constexpr USHORT kFakerInputControlUsage = 1;
+constexpr std::size_t kFakerInputReportSize = 65;
+constexpr std::size_t kFakerInputEnvelopeSize = 2;
+constexpr std::uint8_t kFakerInputControlReport = 0x40;
+constexpr std::uint8_t kFakerInputRelativeMouseReport = 0x03;
+constexpr std::uint8_t kFakerInputRelativeMouseSize = 8;
+constexpr DWORD kVirtualMouseWriteTimeoutMs = 20;
+
+std::array<std::uint8_t, kFakerInputReportSize> makeVirtualMouseMove(int x, int y) {
+    std::array<std::uint8_t, kFakerInputReportSize> report{};
+    report[0] = kFakerInputControlReport;
+    report[1] = kFakerInputRelativeMouseSize;
+    report[2] = kFakerInputRelativeMouseReport;
+    const auto setAxis = [&](std::size_t offset, int value) {
+        const auto bits = static_cast<std::uint16_t>(std::clamp(value, -32767, 32767));
+        report[offset] = static_cast<std::uint8_t>(bits & 0xffU);
+        report[offset + 1] = static_cast<std::uint8_t>(bits >> 8U);
+    };
+    setAxis(4, x);
+    setAxis(6, y);
+    return report;
+}
+
+bool hasDeviceString(DEVINST device, const DEVPROPKEY& key, const wchar_t* expected) {
+    std::array<wchar_t, 512> value{};
+    ULONG size = static_cast<ULONG>(sizeof(value));
+    DEVPROPTYPE type = 0;
+    if (CM_Get_DevNode_PropertyW(device, &key, &type, reinterpret_cast<PBYTE>(value.data()), &size, 0) != CR_SUCCESS)
+        return false;
+    if (size == 0 || size % sizeof(wchar_t) != 0 || size > sizeof(value) || value[size / sizeof(wchar_t) - 1] != L'\0')
+        return false;
+    if (type == DEVPROP_TYPE_STRING) return _wcsicmp(value.data(), expected) == 0;
+    if (type != DEVPROP_TYPE_STRING_LIST || size < 2 * sizeof(wchar_t) ||
+        value[size / sizeof(wchar_t) - 2] != L'\0') return false;
+    for (const wchar_t* entry = value.data(); *entry; entry += std::wcslen(entry) + 1)
+        if (_wcsicmp(entry, expected) == 0) return true;
+    return false;
+}
+
+bool isExpectedVirtualMouseRoot(DEVINST device) {
+    // HIDClass publishes this collection below the installed FakerInput root
+    // device. A compatible mapping cannot be inferred from VID/PID alone.
+    for (int depth = 0; depth < 8; ++depth) {
+        if (hasDeviceString(device, DEVPKEY_Device_HardwareIds, L"ROOT\\FakerInput")) {
+            return hasDeviceString(device, DEVPKEY_Device_DriverProvider, L"Ryodigi Solutions LLC")
+                && hasDeviceString(device, DEVPKEY_Device_DriverVersion, L"0.1.1.0");
+        }
+        DEVINST parent = 0;
+        if (CM_Get_Parent(&parent, device, 0) != CR_SUCCESS) break;
+        device = parent;
+    }
+    return false;
+}
+
+bool isVirtualMouseControlInterface(HANDLE device) {
+    HIDD_ATTRIBUTES attributes{};
+    attributes.Size = sizeof(attributes);
+    if (!HidD_GetAttributes(device, &attributes) ||
+        attributes.VendorID != kFakerInputVendorId ||
+        attributes.ProductID != kFakerInputProductId ||
+        attributes.VersionNumber != kFakerInputHidVersion) return false;
+    PHIDP_PREPARSED_DATA data = nullptr;
+    if (!HidD_GetPreparsedData(device, &data)) return false;
+    HIDP_CAPS caps{};
+    const NTSTATUS result = HidP_GetCaps(data, &caps);
+    HidD_FreePreparsedData(data);
+    return result == HIDP_STATUS_SUCCESS && caps.UsagePage == kFakerInputUsagePage
+        && caps.Usage == kFakerInputControlUsage && caps.OutputReportByteLength == kFakerInputReportSize;
+}
+
+HANDLE openVirtualMouse(std::wstring& error) {
+    GUID hidClass{};
+    HidD_GetHidGuid(&hidClass);
+    const HDEVINFO interfaces = SetupDiGetClassDevsW(&hidClass, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (interfaces == INVALID_HANDLE_VALUE) {
+        error = L"Windows could not enumerate installed HID devices.";
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE result = INVALID_HANDLE_VALUE;
+    bool foundCompatible = false;
+    for (DWORD index = 0; ; ++index) {
+        SP_DEVICE_INTERFACE_DATA interfaceData{};
+        interfaceData.cbSize = sizeof(interfaceData);
+        if (!SetupDiEnumDeviceInterfaces(interfaces, nullptr, &hidClass, index, &interfaceData)) break;
+        DWORD required = 0;
+        SetupDiGetDeviceInterfaceDetailW(interfaces, &interfaceData, nullptr, 0, &required, nullptr);
+        if (required < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) continue;
+        auto storage = std::make_unique<std::byte[]>(required);
+        auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage.get());
+        detail->cbSize = sizeof(*detail);
+        SP_DEVINFO_DATA deviceInfo{};
+        deviceInfo.cbSize = sizeof(deviceInfo);
+        if (!SetupDiGetDeviceInterfaceDetailW(interfaces, &interfaceData, detail, required, nullptr, &deviceInfo)) continue;
+        if (!isExpectedVirtualMouseRoot(deviceInfo.DevInst)) continue;
+        const HANDLE query = CreateFileW(detail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr, OPEN_EXISTING, 0, nullptr);
+        if (query == INVALID_HANDLE_VALUE) continue;
+        const bool matchingCollection = isVirtualMouseControlInterface(query);
+        CloseHandle(query);
+        if (!matchingCollection) continue;
+        foundCompatible = true;
+        result = CreateFileW(detail->DevicePath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (result != INVALID_HANDLE_VALUE && isVirtualMouseControlInterface(result)) break;
+        if (result != INVALID_HANDLE_VALUE) {
+            CloseHandle(result);
+            result = INVALID_HANDLE_VALUE;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(interfaces);
+    if (result != INVALID_HANDLE_VALUE) error.clear();
+    else error = foundCompatible
+        ? L"Windows could not open the installed FakerInput virtual mouse for movement."
+        : L"FakerInput 0.1.1 is unavailable. Install its signed x64 package from Virtual mouse settings.";
+    return result;
 }
 
 bool serialPortPath(const std::wstring& configuredPort, std::wstring& path) {
-    const std::wstring port = uppercase(trim(configuredPort));
-    if (port.size() <= 3 || port.rfind(L"COM", 0) != 0) return false;
+    path.clear();
+    std::wstring port = uppercase(trim(configuredPort));
+    if (port.rfind(L"\\\\.\\", 0) == 0) port.erase(0, 4);
+    if (port.size() <= 3 || port.size() > 8 || port.rfind(L"COM", 0) != 0) return false;
+    unsigned portNumber = 0;
     for (std::size_t index = 3; index < port.size(); ++index) {
         if (port[index] < L'0' || port[index] > L'9') return false;
+        portNumber = portNumber * 10 + (port[index] - L'0');
     }
-    const int portNumber = _wtoi(port.c_str() + 3);
-    if (portNumber < 1 || portNumber > 256) return false;
-    path = L"\\\\.\\" + port;
+    if (portNumber < 1 || portNumber > 65535) return false;
+    path = L"\\\\.\\COM" + std::to_wstring(portNumber);
     return true;
 }
 
-bool configureSerial(HANDLE handle, int baud, std::wstring& error) {
-    DCB settings{};
-    settings.DCBlength = sizeof(settings);
-    if (!GetCommState(handle, &settings)) {
-        error = L"Windows could not read the selected serial device settings.";
-        return false;
-    }
+void configureSerialFormat(DCB& settings, int baud) {
     settings.BaudRate = static_cast<DWORD>(std::clamp(baud, 1200, 4000000));
     settings.ByteSize = 8;
     settings.Parity = NOPARITY;
@@ -109,8 +228,24 @@ bool configureSerial(HANDLE handle, int baud, std::wstring& error) {
     settings.fRtsControl = RTS_CONTROL_ENABLE;
     settings.fOutX = FALSE;
     settings.fInX = FALSE;
+    settings.fDsrSensitivity = FALSE;
+    settings.fAbortOnError = FALSE;
+    settings.fErrorChar = FALSE;
+    settings.fNull = FALSE;
+}
+
+bool configureSerial(HANDLE handle, int baud, std::wstring& error) {
+    DCB settings{};
+    settings.DCBlength = sizeof(settings);
+    if (!GetCommState(handle, &settings)) {
+        error = L"Windows could not read the selected serial device settings (error "
+            + std::to_wstring(GetLastError()) + L").";
+        return false;
+    }
+    configureSerialFormat(settings, baud);
     if (!SetCommState(handle, &settings)) {
-        error = L"Windows could not configure the selected serial device.";
+        error = L"Windows rejected the selected serial settings (error "
+            + std::to_wstring(GetLastError()) + L"). Check the device baud rate.";
         return false;
     }
     COMMTIMEOUTS timeouts{};
@@ -158,7 +293,7 @@ FARPROC resolveExport(HMODULE library, const char* undecorated, const char* deco
 struct HardwareMovementOutput::Impl {
     int transport = kMouseTransport;
     HANDLE serial = INVALID_HANDLE_VALUE;
-    io::BoundedWindowsWrite serialWriter;
+    io::BoundedWindowsWrite writer;
     int serialBaud = 115200;
     SOCKET socket = INVALID_SOCKET;
     bool winsockStarted = false;
@@ -170,40 +305,20 @@ struct HardwareMovementOutput::Impl {
     using KmboxAMove = int(__cdecl*)(int, int);
     KmboxAInit kmboxAInit = nullptr;
     KmboxAMove kmboxAMove = nullptr;
-    HMODULE virtualMouseLibrary = nullptr;
-    void* virtualMouseContext = nullptr;
-    int virtualMouseDevice = 0;
-    using VirtualMouseCreate = void*(__cdecl*)();
-    using VirtualMouseDestroy = void(__cdecl*)(void*);
-    using VirtualMouseSend = int(__cdecl*)(void*, int, const InterceptionMouseStroke*, unsigned int);
-    VirtualMouseCreate virtualMouseCreate = nullptr;
-    VirtualMouseDestroy virtualMouseDestroy = nullptr;
-    VirtualMouseSend virtualMouseSend = nullptr;
+    HANDLE virtualMouse = INVALID_HANDLE_VALUE;
 
     void releaseVirtualMouse() noexcept {
-        if (virtualMouseContext) virtualMouseDestroy(virtualMouseContext);
-        virtualMouseContext = nullptr;
-        virtualMouseDevice = 0;
-    }
-
-    bool bindVirtualMouse(std::wstring& error) {
-        virtualMouseContext = virtualMouseCreate();
-        if (!virtualMouseContext) {
-            error = L"Windows could not open the virtual mouse input context. Check the driver and restart Windows after installation.";
-            return false;
-        }
-        const InterceptionMouseStroke probe{};
-        for (int device = 11; device <= 20; ++device) {
-            if (virtualMouseSend(virtualMouseContext, device, &probe, 1) == 1) {
-                virtualMouseDevice = device;
-                return true;
-            }
-        }
-        releaseVirtualMouse();
-        error = L"No mouse responded through the virtual mouse driver. Reconnect the mouse and check that the driver is active.";
-        return false;
+        if (virtualMouse != INVALID_HANDLE_VALUE) CloseHandle(virtualMouse);
+        virtualMouse = INVALID_HANDLE_VALUE;
     }
 };
+
+bool probeVirtualMouse(std::wstring& error) {
+    const HANDLE device = openVirtualMouse(error);
+    if (device == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(device);
+    return true;
+}
 
 bool parseTransport(const std::wstring& value, int& transport) {
     if (value == L"mouse") transport = kMouseTransport;
@@ -284,6 +399,7 @@ HardwareMovementOutput& HardwareMovementOutput::operator=(HardwareMovementOutput
 
 bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& config, std::wstring& error) {
     close();
+    error.clear();
     if (!usesHardwareTransport(transport)) {
         error = L"The selected output transport is not a hardware movement adapter.";
         return false;
@@ -292,29 +408,12 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
     state->transport = transport;
 
     if (transport == kVirtualMouseTransport) {
-        const std::wstring libraryPath = trim(config.virtualMouseLibraryPath);
-        if (libraryPath.empty() || GetFileAttributesW(libraryPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            error = L"The virtual mouse library (interception.dll) is missing from this VaporLock copy.";
+        if (!state->writer.ready()) {
+            error = L"Windows could not prepare asynchronous virtual mouse output.";
             return false;
         }
-        state->virtualMouseLibrary = LoadLibraryExW(libraryPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!state->virtualMouseLibrary) state->virtualMouseLibrary = LoadLibraryW(libraryPath.c_str());
-        if (!state->virtualMouseLibrary) {
-            error = L"Windows could not load the virtual mouse component.";
-            return false;
-        }
-        state->virtualMouseCreate = reinterpret_cast<Impl::VirtualMouseCreate>(resolveExport(state->virtualMouseLibrary, "interception_create_context", ""));
-        state->virtualMouseDestroy = reinterpret_cast<Impl::VirtualMouseDestroy>(resolveExport(state->virtualMouseLibrary, "interception_destroy_context", ""));
-        state->virtualMouseSend = reinterpret_cast<Impl::VirtualMouseSend>(resolveExport(state->virtualMouseLibrary, "interception_send", ""));
-        if (!state->virtualMouseCreate || !state->virtualMouseDestroy || !state->virtualMouseSend) {
-            FreeLibrary(state->virtualMouseLibrary);
-            error = L"The bundled virtual mouse component has an incompatible API.";
-            return false;
-        }
-        if (!state->bindVirtualMouse(error)) {
-            FreeLibrary(state->virtualMouseLibrary);
-            return false;
-        }
+        state->virtualMouse = openVirtualMouse(error);
+        if (state->virtualMouse == INVALID_HANDLE_VALUE) return false;
         m_impl = std::move(state);
         return true;
     }
@@ -325,14 +424,19 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
             error = L"Choose a serial port in the form COM3 before starting this hardware output.";
             return false;
         }
-        if (!state->serialWriter.ready()) {
+        if (!state->writer.ready()) {
             error = L"Windows could not prepare asynchronous serial output.";
             return false;
         }
         state->serialBaud = std::clamp(config.serialBaud, 1200, 4000000);
-        state->serial = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        state->serial = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if (state->serial == INVALID_HANDLE_VALUE) {
-            error = L"Windows could not open the selected serial device. Check its port and close any other program using it.";
+            const DWORD failure = GetLastError();
+            error = L"Windows could not open " + path.substr(4) + L" (error " + std::to_wstring(failure) + L"). ";
+            error += failure == ERROR_ACCESS_DENIED || failure == ERROR_SHARING_VIOLATION
+                ? L"Close other applications using this port, including Serial Monitor."
+                : L"Reconnect the device and check its COM port under Output devices.";
             return false;
         }
         if (!configureSerial(state->serial, config.serialBaud, error)) {
@@ -390,11 +494,20 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
         FD_SET(state->socket, &readable);
         timeval timeout{0, 250000};
         const int selected = select(0, &readable, nullptr, nullptr, &timeout);
-        KmboxPacketHeader response{};
+        // Some firmware appends data to the acknowledgment. Winsock rejects
+        // the whole datagram if recvfrom is given just a header-sized buffer.
+        std::vector<char> reply(65536);
+        sockaddr_in peer{};
+        int peerSize = sizeof(peer);
         const int received = selected > 0
-            ? recvfrom(state->socket, reinterpret_cast<char*>(&response), sizeof(response), 0, nullptr, nullptr)
+            ? recvfrom(state->socket, reply.data(), static_cast<int>(reply.size()), 0,
+                       reinterpret_cast<sockaddr*>(&peer), &peerSize)
             : SOCKET_ERROR;
-        if (received < static_cast<int>(sizeof(response)) || response.command != connect.command || response.sequence != connect.sequence) {
+        KmboxPacketHeader response{};
+        if (received >= static_cast<int>(sizeof(response))) std::memcpy(&response, reply.data(), sizeof(response));
+        if (received < static_cast<int>(sizeof(response)) || peer.sin_addr.s_addr != state->kmboxAddress.sin_addr.s_addr
+            || peer.sin_port != state->kmboxAddress.sin_port
+            || response.command != connect.command || response.sequence != connect.sequence) {
             closesocket(state->socket);
             WSACleanup();
             error = L"The KMBox Net device did not acknowledge its connection request.";
@@ -411,9 +524,9 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
             return false;
         }
         state->kmboxALibrary = LoadLibraryExW(libraryPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!state->kmboxALibrary) state->kmboxALibrary = LoadLibraryW(libraryPath.c_str());
         if (!state->kmboxALibrary) {
-            error = L"Windows could not load the selected KMBox A DLL.";
+            error = L"Windows could not load the selected KMBox A DLL (error " + std::to_wstring(GetLastError())
+                + L"). Choose the full path to the x64 DLL and keep its dependencies alongside it.";
             return false;
         }
         state->kmboxAInit = reinterpret_cast<Impl::KmboxAInit>(resolveExport(state->kmboxALibrary, "KM_init", "_KM_init@8"));
@@ -437,13 +550,14 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
 }
 
 bool HardwareMovementOutput::sendRelativeMovement(int x, int y, std::wstring& error) {
+    error.clear();
     if (!m_impl) {
         error = L"The selected hardware movement adapter is not prepared.";
         return false;
     }
     if (m_impl->serial != INVALID_HANDLE_VALUE) {
         const auto send = [&](const auto& frame) {
-            return writeExact(m_impl->serialWriter, m_impl->serial, frame.data(),
+            return writeExact(m_impl->writer, m_impl->serial, frame.data(),
                               static_cast<DWORD>(frame.size()), m_impl->serialBaud, error);
         };
         const bool accepted = m_impl->transport == kMakcuBinaryTransport
@@ -464,7 +578,7 @@ bool HardwareMovementOutput::sendRelativeMovement(int x, int y, std::wstring& er
         const int sent = sendto(m_impl->socket, reinterpret_cast<const char*>(&packet), sizeof(packet), 0,
                                 reinterpret_cast<const sockaddr*>(&m_impl->kmboxAddress), sizeof(m_impl->kmboxAddress));
         if (sent != sizeof(packet)) {
-            error = L"The KMBox Net device did not accept the movement command.";
+            error = L"Windows could not send the KMBox Net datagram.";
             return false;
         }
         return true;
@@ -477,15 +591,27 @@ bool HardwareMovementOutput::sendRelativeMovement(int x, int y, std::wstring& er
         return true;
     }
     if (m_impl->transport == kVirtualMouseTransport) {
-        if (!m_impl->virtualMouseContext && !m_impl->bindVirtualMouse(error)) return false;
-        const auto stroke = virtualMouseMove(x, y);
-        if (m_impl->virtualMouseSend(m_impl->virtualMouseContext, m_impl->virtualMouseDevice, &stroke, 1) != 1) {
-            // A detached mouse can leave an unusable driver context. Open a
-            // fresh one on the next scheduled movement and discard this report.
+        if (!x && !y) {
+            error.clear();
+            return true;
+        }
+        if (m_impl->virtualMouse == INVALID_HANDLE_VALUE) {
+            m_impl->virtualMouse = openVirtualMouse(error);
+            if (m_impl->virtualMouse == INVALID_HANDLE_VALUE) return false;
+        }
+        const auto report = makeVirtualMouseMove(x, y);
+        const auto reportSize = static_cast<DWORD>(report.size());
+        // FakerInput can acknowledge the contained HID data without the
+        // control envelope. No other partial completion is accepted.
+        const DWORD failure = m_impl->writer.write(m_impl->virtualMouse, report.data(), reportSize,
+            kVirtualMouseWriteTimeoutMs, reportSize - static_cast<DWORD>(kFakerInputEnvelopeSize));
+        if (failure != ERROR_SUCCESS) {
             m_impl->releaseVirtualMouse();
-            error = L"The virtual mouse driver rejected movement. VaporLock will try to reconnect when there is fresh movement.";
+            error = L"FakerInput could not complete relative movement (Windows error " + std::to_wstring(failure)
+                + L"). VaporLock will reopen it on the next movement.";
             return false;
         }
+        error.clear();
         return true;
     }
     error = L"The selected hardware movement adapter is not available.";
@@ -506,7 +632,6 @@ void HardwareMovementOutput::close() noexcept {
     if (m_impl->winsockStarted) WSACleanup();
     if (m_impl->kmboxALibrary) FreeLibrary(m_impl->kmboxALibrary);
     m_impl->releaseVirtualMouse();
-    if (m_impl->virtualMouseLibrary) FreeLibrary(m_impl->virtualMouseLibrary);
     m_impl.reset();
 }
 

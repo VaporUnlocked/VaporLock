@@ -2,7 +2,7 @@
   "mapVersion": 1,
   "scope": "trusted build-time presentation map; no theme or command authority",
   "registrySHA256": "22a3c761d9afc132e6307c2398cbbcee4b8f57ab783daf67b1f8db53dfe50891",
-  "descriptorSHA256": "7de01ca76c1184b8bd9856cf35840b85db77f2257dcf6f556e55a9a2bec4e8b9",
+  "descriptorSHA256": "78a9c74f299173492f620e07a5bd0ffabebc91856a134b6eb2f316345cff2d65",
   "components": [
     {
       "id": "workspace",
@@ -611,7 +611,7 @@
       "defaultParent": "training-data",
       "originPage": "training-data",
       "route": "dataset",
-      "tab": "Ultralytics",
+      "tab": "Training",
       "inspector": null,
       "sourceRoots": [
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0"
@@ -624,7 +624,7 @@
       "defaultParent": "training-tools",
       "originPage": "training-data",
       "route": "dataset",
-      "tab": "Ultralytics",
+      "tab": "Training",
       "inspector": null,
       "sourceRoots": [
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/10",
@@ -634,23 +634,19 @@
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/14",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/15",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/16",
-        "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/17",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/18",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/19",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/20",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/21",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/22",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/23",
-        "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/24",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/25",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/26",
-        "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/27",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/28",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/29",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/30",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/31",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/32",
-        "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/33",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/34",
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/35"
       ],
@@ -662,7 +658,7 @@
       "defaultParent": "training-tools",
       "originPage": "training-data",
       "route": "dataset",
-      "tab": "Ultralytics",
+      "tab": "Training",
       "inspector": null,
       "sourceRoots": [
         "root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/36",

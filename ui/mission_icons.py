@@ -19,6 +19,10 @@ def icon(name, foreground='#F2F8F6', active='#B5EF82', disabled='#8EA5A2'):
     if name not in set(NAVIGATION.values()) | {'book','display','globe','key','issue','package','gear','search','refresh','save','undo','lock','unlock','start','stop','folder','download','copy','restore','trash','upload','filter','chart','image','tag','link','shield','clock','calendar','chip','edit','accept','exclude','expand','palette','power','connection'}:
         raise ValueError('Unknown native icon')
     source=(root/(name+'.svg')).read_text(encoding='utf8')
+    return svg_icon(source,foreground,active,disabled)
+
+def svg_icon(source, foreground, active, disabled):
+    """Render application-owned vector artwork for every Qt icon state."""
     result=QIcon()
     for mode,state,color in ((QIcon.Mode.Normal,QIcon.State.Off,foreground),
                             (QIcon.Mode.Normal,QIcon.State.On,active),
@@ -27,7 +31,7 @@ def icon(name, foreground='#F2F8F6', active='#B5EF82', disabled='#8EA5A2'):
                             (QIcon.Mode.Disabled,QIcon.State.Off,disabled),
                             (QIcon.Mode.Disabled,QIcon.State.On,disabled)):
         renderer=QSvgRenderer(QByteArray(source.replace('currentColor',color).encode()))
-        for size in (16,20,24,32,40,48,64,96,128):
+        for size in (14,16,20,24,32,40,48,64,96,128):
             pixmap=QPixmap(size,size);pixmap.fill(Qt.GlobalColor.transparent)
             painter=QPainter(pixmap);renderer.render(painter);painter.end()
             result.addPixmap(pixmap,mode,state)

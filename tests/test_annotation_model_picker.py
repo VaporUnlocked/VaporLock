@@ -1,5 +1,4 @@
 """Exercise model selection, voting feedback, worker arguments and saved profiles."""
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -10,10 +9,9 @@ from test_control_desk import control_desk
 
 
 class AnnotationModelPickerTests(unittest.TestCase):
-    def test_both_workflows_use_and_save_independent_model_selections(self):
+    def test_local_annotation_selects_and_saves_multiple_models(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QDialog, QListWidget
-        from annotation_suite_ui import fingerprint, run_cloud
         import vapor_lock_gui as gui
 
         with tempfile.TemporaryDirectory() as folder:
@@ -29,9 +27,8 @@ class AnnotationModelPickerTests(unittest.TestCase):
             for path in paths:
                 path.write_bytes(graph + b'\x12\x01' + path.stem.encode())
             with control_desk(root) as (_app, window):
-                for prefix, extras, expected_count, expected_votes in (
-                        ('dataset', paths[1:2], 2, 13), ('ultralytics', paths[1:], 3, 24)):
-                    picker = getattr(window, prefix + '_annotation_models')
+                for extras, expected_count, expected_votes in ((paths[1:2], 2, 13), (paths[1:], 3, 24)):
+                    picker = window.dataset_annotation_models
                     picker.primary.setCurrentIndex(picker.primary.findData(str(paths[0])))
 
                     def select_rows(dialog):
@@ -44,7 +41,7 @@ class AnnotationModelPickerTests(unittest.TestCase):
 
                     with patch.object(QDialog, 'exec', select_rows):
                         picker.choose()
-                    field = prefix + '_annotation_passes'
+                    field = 'dataset_annotation_passes'
                     control = next(w for w in window.pages['dataset'].findChildren(gui.RangeControl)
                                    if w.property('guideField') == field)
                     self.assertEqual(control.slider.maximum(), 10)
@@ -63,28 +60,16 @@ class AnnotationModelPickerTests(unittest.TestCase):
                     window.change('dataset_effects_enabled', False)
                     window.annotate_dataset()
                     local = launch.call_args.args[0]
-                    self.assertEqual(local.count('--additional-model'), 1)
-                    self.assertEqual(local[local.index('--additional-model')+1], str(paths[1]))
+                    self.assertEqual([local[index+1] for index, arg in enumerate(local)
+                                      if arg == '--additional-model'], [str(path) for path in paths[1:]])
                     self.assertEqual(local[local.index('--passes')+1], '13')
-                    window.change('ultralytics_owner', 'team')
-                    window.change('ultralytics_dataset', 'images')
-                    with patch('annotation_suite_ui.restore_key', return_value='test'):
-                        self.assertTrue(run_cloud(window, False))
-                    remote = launch.call_args.args[0]
-                    self.assertEqual([remote[i+1] for i, arg in enumerate(remote) if arg == '--additional-model'],
-                                     [str(p) for p in paths[1:]])
-                    self.assertEqual([remote[i+1] for i, arg in enumerate(remote) if arg == '--expected-additional-model-sha256'],
-                                     [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths[1:]])
-                stamp = fingerprint(window.settings)
-                paths[2].write_bytes(b'updated extra model')
-                self.assertNotEqual(stamp, fingerprint(window.settings))
                 self.assertNotIn('dataset_annotation_additional_models', window.api_safe_settings())
                 profile = root / 'saved.json'
                 self.assertTrue(window.write_profile(profile))
                 saved = json.loads(profile.read_bytes())
-                self.assertEqual(saved['dataset_annotation_additional_models'], [str(paths[1].relative_to(root))])
+                self.assertEqual(saved['dataset_annotation_additional_models'], [str(path.relative_to(root)) for path in paths[1:]])
                 loaded = gui.ControlCenter.prepare_profile_bytes(None, profile.read_bytes())
-                self.assertEqual(loaded.ultralytics_annotation_additional_models, [str(p) for p in paths[1:]])
+                self.assertEqual(loaded.dataset_annotation_additional_models, [str(p) for p in paths[1:]])
                 self.assertEqual(loaded.dataset_annotation_passes, 13)
                 legacy = gui.ControlCenter.prepare_profile_bytes(None, b'{"dataset_annotation_passes":2}')
                 self.assertEqual(legacy.dataset_annotation_additional_models, [])
@@ -95,6 +80,5 @@ class AnnotationModelPickerTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 gui.ControlCenter.prepare_profile_bytes(None, json.dumps({
                     'dataset_annotation_additional_models': value}).encode())
-        for field in ('dataset_annotation_passes', 'ultralytics_annotation_passes'):
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                gui.ControlCenter.prepare_profile_bytes(None, json.dumps({field: 0}).encode())
+        with self.assertRaises(ValueError):
+            gui.ControlCenter.prepare_profile_bytes(None, b'{"dataset_annotation_passes":0}')

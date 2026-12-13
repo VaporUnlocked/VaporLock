@@ -1,26 +1,65 @@
-# Vapor Lock hardware bridge
+# VaporLock hardware bridge
 
-`vapor_lock_hid_bridge/VaporLockHidBridge.ino` is the movement-only firmware
-used by the **Vapor Lock HID bridge** transport. It accepts relative movement
-over its USB serial port and emits it through the board's standard USB mouse
-interface.
+The **USB bridge** option requires a board with native USB serial and mouse
+support. A blank board or a USB-to-serial adapter alone cannot run the bridge.
+The portable Community ZIP includes the [sketch](VaporLockHidBridge/VaporLockHidBridge.ino)
+and [protocol header](VaporLockHidBridge/BridgeProtocol.h). Keep them together
+inside the **VaporLockHidBridge** folder.
 
-Supported board families:
+## Choose a board in Arduino IDE
 
-- Arduino Micro / Leonardo-class ATmega32U4 boards
-- RP2350 boards using an HID-capable Arduino core
-- Teensy 4.1 configured with a USB Mouse-capable USB type
+| Board | Build configuration verified for 2.0.8 |
+| --- | --- |
+| Raspberry Pi Pico 2 and Pico 2 W (RP2350), Pico (RP2040) | [Arduino-Pico](https://arduino-pico.readthedocs.io/en/latest/install.html) 6.5.0, matching board, [USB Stack → Pico SDK](https://arduino-pico.readthedocs.io/en/latest/usb.html) |
+| Arduino Micro and Leonardo | Arduino AVR Boards 1.8.8 and Mouse 1.0.1 from Library Manager |
+| Teensy 4.0 and 4.1 | [Teensy](https://www.pjrc.com/teensy/td_download.html) 1.62.0, USB Type → Serial + Keyboard + Mouse + Joystick |
 
-Select the board's COM port and baud rate in Output > Hardware after flashing
-the firmware. The protocol intentionally contains no keyboard, click,
-remapping, device-identity, masking, or input-blocking controls.
+These checks compile the firmware. Physical USB enumeration and pointer
+delivery still need testing on each board. The sketch only handles relative
+movement and a diagnostic query. It never sends key or button presses.
+
+## Check the USB bridge without moving the pointer
+
+1. Connect the board with a USB data cable. Open the sketch in Arduino IDE.
+   Verify the selected board and upload only to the intended device. Uploading
+   replaces the firmware already on that board.
+2. Close Serial Monitor. After Windows reconnects the board, check the current
+   COM number. It can differ from the bootloader port.
+3. Stop any session. In **Output devices**, select **USB bridge**, set **Serial
+   baud rate** to **115200** and use **Tools → Choose serial port**. You can
+   also type a COM port manually. Listing ports does not open them.
+4. Choose **Tools → Check USB bridge**. A reply confirms that the firmware
+   responded over serial. This check does not test the USB mouse interface.
+   Opening a port alone cannot confirm which firmware is installed.
+
+If Windows reports a busy port, close other serial clients. If there is no
+reply, check the cable, USB mode, board choice and COM number. Older protocol
+1 sketches accept movement but lack the new check. The current desktop client
+still sends the same movement frames. Use the included sketch for diagnostics.
+
+## Other adapters
+
+- **MAKCU** uses its own firmware. Select Legacy or Binary to match the
+  device, then choose the port and its configured baud rate. The VaporLock
+  USB bridge check applies only to the VaporLock sketch.
+- **KMBox Net** requires the device's IPv4 address, UDP port and eight
+  hexadecimal digits for the device code. A successful initial reply confirms
+  the network handshake. Later UDP sends do not prove physical delivery.
+- **KMBox A** requires the full path to the vendor's x64 DLL and its matching
+  dependencies. Choose it under **Output devices → Tools → Output setup**.
+  No vendor DLL is bundled.
+- **Observe** sessions and video file playback leave output devices idle.
 
 ## Optional virtual mouse transport
 
-Virtual mouse uses the separately supplied Interception driver and library. In
-**Aim & Output → Virtual mouse settings**, choose **Set up virtual mouse** and
-select the official `Interception.zip` from the v1.0.1 release. VaporLock checks
-the package before copying the installer and x64 DLL into `hardware/interception/`.
-Installation then requires Windows administrator approval and a restart.
-Enable the virtual mouse transport before starting a session.
-[Official Interception release](https://github.com/oblitum/Interception/releases/tag/v1.0.1)
+Virtual Mouse uses the signed FakerInput 0.1.1 x64 driver for relative Windows
+pointer output. Open **Output devices → Tools → Output setup** and choose
+**Set up virtual mouse**. Setup uses the bundled installer when present. If
+the package omits it, use the official `FakerInput_Setup_0.1.1_x64.msi`.
+VaporLock checks the installer's SHA-256 before handing it to Windows Installer
+for administrator approval. [Official FakerInput release](https://github.com/Ryochan7/FakerInput/releases/tag/v0.1.1)
+
+To include the exact MSI in a portable build, pass
+`--virtual-mouse-msi <path-to-official-msi>` to `tools/package_community_release.py`
+during assembly. The packager places the installer and its MIT notice in
+`hardware/virtual-mouse/`. [FakerInput MIT notice](../third_party/fakerinput/LICENSE)

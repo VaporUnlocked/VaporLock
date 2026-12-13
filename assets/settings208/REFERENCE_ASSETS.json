@@ -1,0 +1,66 @@
+{
+  "source": "User-provided VaporLock-Settings.html",
+  "source_sha256": "dab3aaf97731d733f3fab2237847e604e895093259f51cd2ee76b01773e6e0cc",
+  "fonts": [
+    {
+      "role": "UI",
+      "file": "Inter-Regular.ttf",
+      "bytes": 342408,
+      "sha256": "a414b48aa577ef2c62ebb135341ddeef33ee26a4f5dc9f787f93c1aab08ebb50",
+      "license": "Inter-OFL.txt"
+    },
+    {
+      "role": "Strong",
+      "file": "Inter-Bold.ttf",
+      "bytes": 344072,
+      "sha256": "fbe825cbfc749317f57a1433d3905aa9d3f388732fd29b8e8a36f34845e3bc3e",
+      "license": "Inter-OFL.txt"
+    },
+    {
+      "role": "Mono",
+      "file": "DMMono-Regular.ttf",
+      "bytes": 48852,
+      "sha256": "f98ada968dc3b6b2c08d3f5caaf266977df0bfe0929372b93df5a06cf2ace450",
+      "license": "DMMono-OFL.txt"
+    },
+    {
+      "role": "Slant",
+      "file": "Barlow-Condensed-BoldItalic.ttf",
+      "bytes": 106364,
+      "sha256": "3219b6922fc6d3ff63f553450b8c06902afbffe50174b51cbda8cd9790ab94a2",
+      "license": "Barlow-OFL.txt"
+    }
+  ],
+  "background": {
+    "file": "vapor-reference.png",
+    "bytes": 1071404,
+    "sha256": "38fee26b245a2645344debf1173a775a33047e7f2ebcaf84999c01ac844a6693",
+    "rights": "User-supplied reference artwork; no external asset was fetched."
+  },
+  "backdrop_cache": {
+    "file": "vapor-map.png",
+    "bytes": 562718,
+    "sha256": "ccfdcb27f2bfb145d959cb8a7c9dfc9e733f9819251a5084551bd332d320f178",
+    "preparation": "Historical reference comparison at t=0.4, level=1. Retained for source provenance; the live renderer does not use this cached frame."
+  },
+  "live_renderer": {
+    "source": "vapor-reference.png",
+    "implementation": "ui/settings_208_vapor.py",
+    "rendering": "Original time-varying dual UV fields and blue-channel color blend, evaluated per native framebuffer pixel by an OpenGL fragment shader. Compatibility rendering deforms the full source texture into native-resolution frames on a worker thread.",
+    "controls": "Low/Medium/High/Off and explicit Play/Pause. Hidden, minimized and inactive windows suspend animation; capture does not override Play/Pause."
+  },
+  "switches": [
+    {
+      "file": "switch-on.svg",
+      "bytes": 224,
+      "sha256": "9a913fb04fc58c2919c3376f5c7612e8e968b5c93c169a0b71fd96ab13343b75",
+      "preparation": "Native SVG translation of the supplied reference switch colors and geometry."
+    },
+    {
+      "file": "switch-off.svg",
+      "bytes": 223,
+      "sha256": "3e3840bab71ed07ea873d3cf01019c0586f8696afa0f3d794fc13dc5f705e6b5",
+      "preparation": "Native SVG translation of the supplied reference switch colors and geometry."
+    }
+  ]
+}

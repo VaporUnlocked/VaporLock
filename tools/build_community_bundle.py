@@ -7,7 +7,13 @@ models, profiles, credentials, old GUI or old workers are imported.
 from __future__ import annotations
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
+from concurrent.futures import ThreadPoolExecutor
 import argparse, ast, ctypes, hashlib, json, os, re, shutil, struct, subprocess, sys, time, uuid, zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_community_release import excluded_qt_module, excluded_runtime_category, verify_release_runtime_member
+from abcurves_assets import COMMIT as ABCURVES_COMMIT, verified_assets
+from build_public_client import ORT_BASE_VERSION, ORT_DML_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
 RETIRED=frozenset(('licensing','license_monitor','license_recovery','offline_lease','worker_entitlement',
@@ -15,6 +21,10 @@ RETIRED=frozenset(('licensing','license_monitor','license_recovery','offline_lea
     'release_archive','installer_terms'))
 KINDS=('common','cpu','dml','cuda','sdk','sam')
 PROVIDER_FOLDERS={'common':'common-opencv-v2','cpu':'cpu','dml':'dml','cuda':'cuda'}
+GUI_HIDDEN=('tuning_tools','motion_compensation','local_control_api','cryptography.hazmat.backends.openssl')
+GUI_EXCLUDE=('vlui_qt_host','PySide6.QtWebEngineCore','PySide6.QtWebEngineWidgets',
+             'PySide6.QtWebEngineQuick','PySide6.QtWebChannel','PySide6.QtQml',
+             'PySide6.QtQuick','PySide6.QtQuickWidgets','PySide6.QtQuickControls2','PySide6.QtQuick3D')
 VC_NAMES=('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll',
           'msvcp140_codecvt_ids.dll','concrt140.dll')
 
@@ -65,6 +75,8 @@ def dependency_rows(manifest):
         if name.casefold() in seen:raise ValueError('Duplicate manifest path.')
         seen.add(name.casefold())
         if name.startswith(prefixes) or name.startswith('app/cloud/assets/cloud-annotation/'):
+            if excluded_runtime_category(name):
+                raise ValueError('Excluded dependency in the portable dependency source: ' + name)
             if type(row.get('bytes')) is not int or row['bytes']<0 or not isinstance(row.get('sha256'),str) or len(row['sha256'])!=64:
                 raise ValueError('Invalid dependency identity.')
             result.append(row)
@@ -94,7 +106,36 @@ def inventory(root,kind,edition=None):
 def validate_inventory(root,expected,kind,edition=None):
     sys.path.insert(0,str(ROOT/'ui'))
     from cloud_production import BundleLease
-    with BundleLease(root,expected,kind,edition=edition) as lease:return dict(lease.hashes)
+    with BundleLease(root,expected,kind,edition=edition) as lease:
+        return {lease.names[path]:checksum for path,checksum in lease.hashes.items()}
+
+
+# The packaged worker uses single-device PyTorch. Neither the multi-GPU
+# dense solver nor the optional Nsight profiling host is part of that workload.
+CUDA_EXTRAS = frozenset({'torch/lib/cusolvermg64_12.dll', 'torch/lib/nvperf_host.dll'})
+
+
+def cuda_payload(files):
+    return {name: digest for name, digest in files.items()
+            if name != 'inventory.json' and not name.startswith('.inventory/')}
+
+
+def select_cuda_runtime(source, expected, rows):
+    """Authenticate the complete donor before deriving a smaller component."""
+    prefix = 'runtime/cloud/' + PROVIDER_FOLDERS['cuda'] + '/'
+    if not any(row['path'].removeprefix(prefix).casefold() in CUDA_EXTRAS
+               for row in rows if row['path'].startswith(prefix)):
+        return rows, None
+    verified = validate_inventory(plain(source / prefix), expected, 'cuda')
+    declared = {row['path'][len(prefix):]: row['sha256']
+                for row in rows if row['path'].startswith(prefix)}
+    if declared != verified:
+        raise ValueError('CUDA dependency manifest differs from its component inventory.')
+    kept = {name: digest for name, digest in cuda_payload(verified).items()
+            if name.casefold() not in CUDA_EXTRAS}
+    selected = [row for row in rows if not row['path'].startswith(prefix)
+                or row['path'][len(prefix):] in kept]
+    return selected, kept
 
 def stage_resources(output):
     sys.path.insert(0,str(ROOT/'ui'))
@@ -125,6 +166,7 @@ def source_snapshot(output):
     sources={}
     for origin in sorted((ROOT/'ui').glob('*.py')):
         if origin.stem in RETIRED:raise ValueError('Retired enforcement returned to active source.')
+        if excluded_runtime_category(origin.name):raise ValueError('Retired integration returned to active source.')
         raw=origin.read_bytes();tree=ast.parse(raw)
         for node in ast.walk(tree):
             if isinstance(node,ast.ImportFrom) and node.module in RETIRED:raise ValueError('Retired enforcement import in '+origin.name)
@@ -136,21 +178,34 @@ def stage(output,dependency_source,manifest_sha):
     if sha(manifest)!=manifest_sha:raise ValueError('Dependency manifest differs from approved identity.')
     declared=json.loads(manifest.read_bytes())
     rows=dependency_rows(declared);package=output/'package'
-    package.mkdir()
-    print('Copying verified vendor dependency files:',len(rows),flush=True)
-    for number,row in enumerate(rows,1):
-        copy_verified(dependency_source/row['path'],package/row['path'],row)
-        if number%3000==0:print('Verified dependency files copied:',number,flush=True)
-    # Validate unmodified provider inventories against their separately declared component map.
     index_path=plain(dependency_source)/'app/cloud/components.json'
     index_row=next((r for r in declared['files'] if r['path']=='app/cloud/components.json'),None)
     if index_row is None or record(index_path)!={k:index_row[k] for k in ('bytes','sha256')}:
         raise ValueError('Baseline component map differs from the approved manifest.')
     index=json.loads(index_path.read_bytes())
+    rows,cuda_kept=select_cuda_runtime(dependency_source,index['components']['cuda'],rows)
+    package.mkdir()
+    print('Copying verified vendor dependency files:',len(rows),flush=True)
+    def copy_dependency(row):
+        copy_verified(dependency_source / row['path'], package / row['path'], row)
+
+    # Each manifest path was checked for uniqueness. Bound the work queue and
+    # finish every verified copy before deriving the provider inventories.
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        for start in range(0, len(rows), 3000):
+            batch = rows[start:start + 3000]
+            for _ in workers.map(copy_dependency, batch):
+                pass
+            print('Verified dependency files copied:', start + len(batch), flush=True)
     components={};torch_shas=[]
     for kind,folder in PROVIDER_FOLDERS.items():
         target=package/'runtime/cloud'/folder;checksum=index['components'][kind]
-        validate_inventory(target,checksum,kind);components[kind]=checksum
+        if kind=='cuda' and cuda_kept is not None:
+            checksum=inventory(target,kind)['sha256']
+        verified=validate_inventory(target,checksum,kind)
+        if kind=='cuda' and cuda_kept is not None and cuda_payload(verified)!=cuda_kept:
+            raise ValueError('Derived CUDA runtime differs from the approved subset.')
+        components[kind]=checksum
         if kind in ('cpu','cuda'):
             descriptor=json.loads((target/'inventory.json').read_bytes())
             for shard in descriptor['shards']:
@@ -209,7 +264,37 @@ def owned_run(command,log,*,environment=None,timeout=1800,input_bytes=None):
             job.terminate();process.wait(timeout=15)
         job.close()
 
-def freeze(output,label,entry,*,environment,onefile=False,hidden=(),exclude=(),collect=(),data=(),windowed=False,source=None,phase_name=None):
+# -S keeps .pth files out of the compiler. Tell binary analysis which directory
+# owns the wheels as well, or it collects a second copy of NumPy's OpenBLAS DLL
+# at the package root in addition to the original in numpy.libs.
+FREEZE_BOOTSTRAP = (
+    "import sys, os, site; assert sys.stdin.buffer.readline(64)==b'COMMUNITY-FREEZE-GO\\n'; "
+    "sys.path.insert(0,sys.argv[1]); site.PREFIXES.append(os.path.dirname(os.path.dirname(sys.argv[1]))); "
+    "from PyInstaller.__main__ import run; run(sys.argv[2:])"
+)
+
+
+def verify_annotation_environment(environment, wheel):
+    """Read the installed wheel's own build identity without loading either provider."""
+    cuda = wheel == 'onnxruntime-gpu'
+    version = ORT_BASE_VERSION if cuda else ORT_DML_VERSION
+    flag = '-AnnotationCUDA' if cuda else '-AnnotationDML'
+    info = plain(environment/'Lib/site-packages/onnxruntime/capi/build_and_package_info.py')
+    values = {}
+    if info.is_file():
+        for node in ast.parse(info.read_bytes()).body:
+            if (isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name)
+                    and isinstance(node.value,ast.Constant)):
+                values[node.targets[0].id] = node.value.value
+    if (values.get('package_name') != wheel or values.get('__version__') != version
+            or (cuda and str(values.get('cuda_version','')).split('.')[0] != '13')):
+        expected = f'{wheel} {version}' + (' for CUDA 13' if cuda else '')
+        raise ValueError(f'Annotation requires {expected}. Run BuildCommunity.ps1 {flag} -SkipNativeBuild.')
+
+
+def freeze(output,label,entry,*,environment,onefile=False,hidden=(),exclude=(),collect=(),data=(),windowed=False,source=None,phase_name=None,ort_wheel=None):
+    if ort_wheel:
+        verify_annotation_environment(environment,ort_wheel)
     source=source or output/'source';phase=output/(phase_name or label);phase.mkdir()
     print('Freezing fresh unrestricted component:',label,flush=True)
     arguments=['--noconfirm','--clean','--windowed' if windowed else '--console','--onefile' if onefile else '--onedir',
@@ -217,11 +302,20 @@ def freeze(output,label,entry,*,environment,onefile=False,hidden=(),exclude=(),c
     for name in hidden:arguments+=['--hidden-import',name]
     for name in exclude:arguments+=['--exclude-module',name]
     for name in collect:arguments+=['--collect-all',name]
+    if ort_wheel:
+        # Follow the worker's Python imports. Collecting every ONNX Runtime
+        # module bundles its model converters, graph tools and symbolic maths.
+        # The workers only consume MAX_RUNS from annotation_selection. Its
+        # separate UI path resolver must not pull a second GUI into each worker.
+        arguments+=['--exclude-module','vapor_lock_gui','--collect-binaries','onnxruntime',
+                    '--copy-metadata',ort_wheel]
+        for name in ('LICENSE','Privacy.md','ThirdPartyNotices.txt'):
+            notice=environment/'Lib/site-packages/onnxruntime'/name
+            arguments+=['--add-data',str(notice)+os.pathsep+'onnxruntime']
     for origin,target in data:arguments+=['--add-data',str(origin)+os.pathsep+target]
     if windowed:arguments+=['--icon',str(ROOT/'assets/VaporLock.ico')]
     arguments.append(str(source/entry))
-    bootstrap="import sys; assert sys.stdin.buffer.readline(64)==b'COMMUNITY-FREEZE-GO\\n'; sys.path.insert(0,sys.argv[1]); from PyInstaller.__main__ import run; run(sys.argv[2:])"
-    command=[str(Path(getattr(sys,'_base_executable',sys.executable))),'-I','-S','-B','-c',bootstrap,str(environment/'Lib/site-packages'),*arguments]
+    command=[str(Path(getattr(sys,'_base_executable',sys.executable))),'-I','-S','-B','-c',FREEZE_BOOTSTRAP,str(environment/'Lib/site-packages'),*arguments]
     compiler_env=compiler_environment(environment)
     compiler_env['PYINSTALLER_CONFIG_DIR']=str(phase/'compiler-cache')
     result=owned_run(command,phase/'freeze.log',environment=compiler_env,input_bytes=b'COMMUNITY-FREEZE-GO\n')
@@ -246,11 +340,44 @@ def qt_fix(bundle,environment,*,cloud=False):
     internal=bundle/'_internal';qt=environment/'Lib/site-packages/PySide6'
     names=('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') if cloud else VC_NAMES
     for path in internal.rglob('icu*.dll'):path.unlink()
+    for path in internal.rglob('*'):
+        if path.is_file() and excluded_qt_module(path.relative_to(internal).as_posix()):
+            plain(path).unlink()
     for path in internal.rglob('*.dll'):
         if path.name.lower() in names:shutil.copy2(qt/path.name, path)
     for name in names:
         origin=qt/name
         if origin.is_file():shutil.copy2(origin,internal/name)
+
+
+def verify_numpy_layout(members):
+    names = {str(name).replace('\\','/').casefold() for name in members}
+    for name in names:
+        if name.startswith('libscipy_openblas') and name.endswith('.dll') and 'numpy.libs/'+name in names:
+            raise RuntimeError('Duplicate OpenBLAS library at package root and in numpy.libs.')
+
+
+def prune_unused_qml(internal):
+    """Qt's virtual keyboard pulls these into the native Widgets build."""
+    import pefile  # already required by the Windows freezer
+    binaries = [path for path in internal.rglob('*') if path.suffix.lower() in ('.dll','.pyd','.exe')]
+    orphaned = [path for path in binaries if path.name.lower() in {
+        'qt6qml.dll', 'qt6qmlmeta.dll', 'qt6qmlmodels.dll', 'qt6qmlworkerscript.dll', 'qt6quick.dll'}]
+    if not orphaned:
+        return
+    names = {path.name.lower().encode('ascii') for path in orphaned}
+    for path in binaries:
+        if path in orphaned:
+            continue
+        with pefile.PE(str(path), fast_load=True) as pe:
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT'],
+                                                   pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT']])
+            for field in ('DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT'):
+                if any(entry.dll.lower() in names for entry in getattr(pe,field,())):
+                    return  # keep the entire set if any retained plugin needs it
+    for path in orphaned:
+        plain(path).unlink()
+
 
 def canonical_base_archive(path):
     """ZIP entry ordering is irrelevant to imports; stabilize isolated compiler order."""
@@ -292,6 +419,40 @@ def freeze_cloud(output):
     startup=inventory(target,'startup','premium')
     write(output/'cloud-complete.json',{'startup':startup,'bootstrapSHA256':bootstrap_sha,'round':round_root.name,'version':plan['version']})
 
+SETTINGS208_ASSET_NAMES = (
+    'Inter-Regular.ttf', 'Inter-Bold.ttf', 'DMMono-Regular.ttf',
+    'Barlow-Condensed-BoldItalic.ttf', 'Inter-OFL.txt', 'DMMono-OFL.txt',
+    'Barlow-OFL.txt', 'vapor-reference.png', 'vapor-map.png', 'REFERENCE_ASSETS.json',
+    'switch-on.svg', 'switch-off.svg',
+)
+
+
+def settings208_assets_data(output):
+    """Freeze an independent, verified snapshot of the supplied design assets."""
+    origin=plain(ROOT/'assets/settings208')
+    reference=json.loads(plain(origin/'REFERENCE_ASSETS.json').read_bytes())
+    declared={row['file']:row for row in (*reference['fonts'], reference['background'], reference['backdrop_cache'], *reference.get('switches',()))}
+    if set(declared)!={name for name in SETTINGS208_ASSET_NAMES if name.endswith(('.ttf','.png','.svg'))}:
+        raise ValueError('Settings reference asset selection differs.')
+    if {row.get('role') for row in reference['fonts']}!={'UI','Strong','Mono','Slant'}:
+        raise ValueError('Settings reference font roles differ.')
+    destination=plain(output/'gui-settings-assets/settings208')
+    for name in SETTINGS208_ASSET_NAMES:
+        path=plain(origin/name)
+        identity=record(path)
+        if name in declared and identity!={key:declared[name][key] for key in ('bytes','sha256')}:
+            raise ValueError('Settings reference asset identity differs: '+name)
+        if name.endswith('-OFL.txt') and b'SIL OPEN FONT LICENSE Version 1.1' not in path.read_bytes():
+            raise ValueError('Settings reference font license is missing.')
+        target=destination/name
+        if target.exists():
+            if record(plain(target))!=identity:
+                raise ValueError('Prepared settings asset changed; prepare a fresh output.')
+        else:
+            copy_verified(path,target,identity)
+    return [(destination,'assets/settings208')]
+
+
 def freeze_gui(output):
     plan=json.loads((output/'stage.json').read_bytes());cloud=json.loads((output/'cloud-complete.json').read_bytes());source=output/'gui-source';environment=ROOT/'.venv'
     if (output/'gui-plan.json').is_file():
@@ -310,11 +471,15 @@ def freeze_gui(output):
         origin=ROOT/'assets'/name
         if origin.is_file():data.append((origin,'assets'))
     if (ROOT/'assets'/'icons').is_dir():data.append((ROOT/'assets'/'icons','assets/icons'))
+    data.extend(settings208_assets_data(output))
     for language in ('de','fr','ru','zh_CN'):data.append((environment/'Lib/site-packages/PySide6/translations'/('qtbase_'+language+'.qm'),'translations'))
     bundle=freeze(output,'VaporLockControlCenter','vapor_lock_gui.py',environment=environment,windowed=True,
-        hidden=('tuning_tools','motion_compensation','local_control_api','PySide6.QtWebEngineCore','PySide6.QtWebEngineWidgets','PySide6.QtWebChannel','cryptography.hazmat.backends.openssl'),collect=('xxhash',),data=data,source=source,phase_name='g-'+uuid.uuid4().hex[:6],
-        exclude=('PySide6.QtQml','PySide6.QtQuick','PySide6.QtQuickWidgets','PySide6.QtQuickControls2','PySide6.QtQuick3D'))
+        hidden=GUI_HIDDEN,collect=('xxhash',),data=data,source=source,phase_name='g-'+uuid.uuid4().hex[:6],
+        exclude=GUI_EXCLUDE)
     qt_fix(bundle,environment)
+    prune_unused_qml(bundle/'_internal')
+    verify_numpy_layout(path.relative_to(bundle/'_internal') for path in (bundle/'_internal').rglob('*.dll'))
+    verify_release_runtime_member(bundle/'VaporLockControlCenter.exe','VaporLockControlCenter.exe')
     target=output/'package/app';target.mkdir(exist_ok=True)
     for member in bundle.iterdir():
         if member.is_dir():shutil.copytree(member,target/member.name)
@@ -323,15 +488,97 @@ def freeze_gui(output):
 
 def freeze_helpers(output):
     source=output/'source';destination=output/'package/app'
-    helpers=[('VaporLockDatasetTools','dataset_worker.py','.venv-annotation-dml',('onnxruntime','PIL','xxhash'),()),
-             ('VaporLockDatasetCuda','dataset_cuda_worker.py','.venv-annotation-cuda',('onnxruntime','PIL','xxhash'),()),
-             ('VaporLockTrainingTools','training_worker.py','.venv',(),((source/'training_runner.py','.'),(source/'training_security.py','.'))),
-             ('VaporLockAccelerationSetup','acceleration_install.py','.venv',(),())]
+    training_data = tuple((source/filename,'.') for filename in ('training_runner.py','training_security.py',
+                                                              'independent_training.py','independent_detector.py'))
+    helpers=[('VaporLockDatasetTools','dataset_worker.py','.venv-annotation-dml',('PIL','xxhash'),(),'onnxruntime-directml'),
+             ('VaporLockDatasetCuda','dataset_cuda_worker.py','.venv-annotation-cuda',('PIL','xxhash'),(),'onnxruntime-gpu'),
+             ('VaporLockTrainingTools','training_worker.py','.venv',(),training_data,None),
+             ('VaporLockAccelerationSetup','acceleration_install.py','.venv',(),(),None)]
     results={}
-    for name,entry,env,collect,data in helpers:
-        artifact=freeze(output,name,entry,environment=ROOT/env,onefile=True,collect=collect,data=data)
+    for name,entry,env,collect,data,ort_wheel in helpers:
+        artifact=freeze(output,name,entry,environment=ROOT/env,onefile=True,collect=collect,data=data,ort_wheel=ort_wheel)
+        verify_release_runtime_member(artifact,artifact.name)
+        if ort_wheel:
+            from PyInstaller.archive.readers import CArchiveReader
+            verify_annotation_payload(CArchiveReader(str(artifact)).toc,ort_wheel)
         shutil.copy2(artifact,destination/artifact.name);results[name]=sha(destination/artifact.name)
+    motion=freeze_motion(output, source=source)
+    results[motion.stem]=sha(motion)
     write(output/'helpers-complete.json',results)
+
+
+def verify_annotation_payload(members, wheel):
+    files = {name.replace('\\','/').casefold() for name in members}
+    verify_numpy_layout(files)
+    provider = 'directml.dll' if wheel == 'onnxruntime-directml' else 'onnxruntime_providers_cuda.dll'
+    required = {'onnxruntime/'+name for name in ('license','privacy.md','thirdpartynotices.txt')}
+    required.update('onnxruntime/capi/'+name for name in (
+        provider,'onnxruntime.dll','onnxruntime_providers_shared.dll','onnxruntime_pybind11_state.pyd'))
+    if required - files:
+        raise RuntimeError(f'Missing {wheel} runtime files or notices: {sorted(required-files)}')
+    if any(name.startswith('onnxruntime/datasets/') for name in files):
+        raise RuntimeError('Unexpected ONNX example data in annotation helper.')
+
+
+def stage_motion_assets(output):
+    vendor=ROOT/'third_party/abcurves'
+    assets=verified_assets(vendor)
+    target=output/'motion-assets/third_party/abcurves'
+    for name, identity in assets.items():
+        copy_verified(vendor/name,target/name,identity)
+    if verified_assets(target)!=assets:
+        raise RuntimeError('Prepared ABCurves asset closure differs.')
+    return target,assets
+
+
+def freeze_motion(output, *, source=None, standalone=False):
+    """Build only the optional numerical helper; never start pointer output."""
+    environment=ROOT/'.venv-motion'
+    site=environment/'Lib/site-packages'
+    import importlib.metadata
+    installed={dist.metadata['Name'].lower():dist.version
+               for dist in importlib.metadata.distributions(path=[str(site)])}
+    required={'numpy':'2.5.4','onnxruntime':'1.24.4','pyinstaller':'6.22.3'}
+    if any(installed.get(name)!=version for name,version in required.items()):
+        raise ValueError('Prepare Python 3.12 x64 .venv-motion with requirements-motion.txt first.')
+    if source is None:
+        source=output/'motion-source';source.mkdir()
+        identity=record(ROOT/'ui/abcurves_worker.py')
+        copy_verified(ROOT/'ui/abcurves_worker.py',source/'abcurves_worker.py',identity)
+    else:
+        identity=record(source/'abcurves_worker.py')
+    target,assets=stage_motion_assets(output)
+    # Upstream source is deliberately data: its public factory imports the fixed
+    # vendor closure at runtime. Numerical extension modules need freeze hooks.
+    notice_data=((site/'numpy-2.5.4.dist-info/licenses/LICENSE.txt','motion-licenses/numpy'),
+                 (site/'onnxruntime/LICENSE','motion-licenses/onnxruntime'),
+                 (site/'onnxruntime/ThirdPartyNotices.txt','motion-licenses/onnxruntime'))
+    data=((target,'third_party/abcurves'),*notice_data)
+    artifact=freeze(output,'VaporLockMotionTools','abcurves_worker.py',environment=environment,
+                    source=source,onefile=True,hidden=('numpy','onnxruntime'),data=data)
+    verify_release_runtime_member(artifact,artifact.name)
+    from PyInstaller.archive.readers import CArchiveReader
+    reader=CArchiveReader(str(artifact))
+    verify_numpy_layout(reader.toc)
+    names={name.replace('\\','/'):name for name in reader.toc}
+    for name, expected in assets.items():
+        member='third_party/abcurves/'+name
+        raw=reader.extract(names[member])
+        if len(raw)!=expected['bytes'] or hashlib.sha256(raw).hexdigest()!=expected['sha256']:
+            raise RuntimeError('Frozen ABCurves asset differs: '+name)
+    if record(ROOT/'ui/abcurves_worker.py')!=identity or verified_assets(target)!=assets:
+        raise RuntimeError('Motion helper input changed while freezing.')
+    package=output if standalone else output/'package'
+    destination=package if standalone else package/'app'
+    destination.mkdir(parents=True,exist_ok=True)
+    copy_verified(artifact,destination/artifact.name,record(artifact))
+    for name in ('LICENSE','DATASET_LICENSE.md','UPSTREAM.json'):
+        copy_verified(target/name,package/'information/third-party/abcurves'/name,assets[name])
+    for path, folder in notice_data:
+        copy_verified(path,package/'information/third-party'/folder/path.name,record(path))
+    write(destination/'MOTION_BUILD.json',{'schema_version':1,'upstream_commit':ABCURVES_COMMIT,
+        'worker':identity,'assets':assets,'environment':required,'executable':record(destination/artifact.name)})
+    return destination/artifact.name
 
 def component_sources(output):
     """Verify the authored files actually present in completed PyInstaller analyses."""
@@ -402,7 +649,7 @@ def probe(output):
     environment=probe_environment(output)
     owned_run([str(package/'app/VaporLockControlCenter.exe'),'--verify-qt-startup',str(directory/'qt-startup.json')],directory/'qt-startup.log',environment=environment,timeout=90)
     report=json.loads((directory/'qt-startup.json').read_bytes())
-    if (report.get('edition'),report.get('version'),report.get('cloud_role'),report.get('cloud_startup_sha256'),report.get('resource_manifest_sha256'),report.get('browser_resources'))!=('premium',gui['version'],'gui',cloud['startup']['sha256'],gui['resourcesSHA256'],25):raise RuntimeError('Frozen GUI metadata mismatch.')
+    if (report.get('edition'),report.get('version'),report.get('cloud_role'),report.get('cloud_startup_sha256'),report.get('resource_manifest_sha256'),report.get('fixed_resources'))!=('premium',gui['version'],'gui',cloud['startup']['sha256'],gui['resourcesSHA256'],25):raise RuntimeError('Frozen GUI metadata mismatch.')
     if report.get('platform')!='windows' or report.get('rendered') is not True or report.get('product_controls_created') is not False:raise RuntimeError('Frozen GUI dependency probe failed.')
     for name,value in report['modules'].items():
         loaded=Path(value).resolve()
@@ -448,7 +695,7 @@ def probe(output):
                 if child.poll() is None:child.terminate();child.process.wait(timeout=10)
                 child.close()
     modules={}
-    for executable in ('VaporLockControlCenter.exe','VaporLockDatasetTools.exe','VaporLockDatasetCuda.exe','VaporLockTrainingTools.exe','VaporLockAccelerationSetup.exe','cloud/VaporLockCloudTools.exe'):
+    for executable in ('VaporLockControlCenter.exe','VaporLockDatasetTools.exe','VaporLockDatasetCuda.exe','VaporLockTrainingTools.exe','VaporLockAccelerationSetup.exe','VaporLockMotionTools.exe','cloud/VaporLockCloudTools.exe'):
         reader=CArchiveReader(str(package/'app'/executable));pyz=next(k for k in reader.toc if k.endswith('.pyz'));names=reader.open_embedded_archive(pyz).toc
         if RETIRED.intersection(names):raise RuntimeError('Retired enforcement appeared in frozen component.')
         modules[executable]={'sha256':sha(package/'app'/executable),'retiredModulesAbsent':True}
@@ -459,9 +706,18 @@ def probe(output):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output',type=Path,required=True);p.add_argument('--dependency-source',type=Path);p.add_argument('--dependency-manifest-sha256')
-    p.add_argument('--phase',choices=('stage','stage-helpers','cloud','gui','helpers','audit','probe','all'),default='all');a=p.parse_args()
+    p.add_argument('--phase',choices=('stage','stage-helpers','cloud','gui','helpers','motion','audit','probe','all'),default='all')
+    a=p.parse_args()
     if sys.version_info[:2]!=(3,12):p.error('The packaged runtime ABI requires Python 3.12 x64.')
     output=plain(a.output)
+    if a.phase=='motion':
+        if output.parent!=ROOT/'build' or not output.name.startswith('abcurves-motion'):
+            p.error('Use a fresh build/abcurves-motion[-<nonce>] output.')
+        if output.exists():p.error('Fresh motion output already exists.')
+        output.mkdir()
+        artifact=freeze_motion(output,standalone=True)
+        print('Motion helper:',artifact,flush=True)
+        return
     if output.parent!=ROOT/'build' or not output.name.startswith('community-bundle-'):p.error('Use a fresh build/community-bundle-<nonce> output.')
     if a.phase=='stage-helpers':
         if output.exists():p.error('Fresh helper output already exists.')
@@ -471,7 +727,8 @@ def main():
     if a.phase in ('stage','all'):
         if output.exists():p.error('Fresh stage output already exists; preserve prior evidence.')
         if a.dependency_source is None or not a.dependency_manifest_sha256:p.error('Stage requires an explicit dependency source and approved manifest SHA256.')
-        output.mkdir();stage(output,plain(a.dependency_source),a.dependency_manifest_sha256)
+        output.mkdir()
+        stage(output,plain(a.dependency_source),a.dependency_manifest_sha256)
     if a.phase in ('cloud','all'):freeze_cloud(output)
     if a.phase in ('gui','all'):freeze_gui(output)
     if a.phase in ('helpers','all'):freeze_helpers(output)

@@ -112,8 +112,10 @@ internal static class SwdDeviceFactory
             return new Result(false, null, unchecked((int)0x80070002)); // ERROR_FILE_NOT_FOUND
 
         // hmswd expects '|' as the list separator.
-        string hwList     = string.Join('|', hardwareIds ?? Array.Empty<string>());
-        string compatList = string.Join('|', compatibleIds ?? Array.Empty<string>());
+        hardwareIds ??= Array.Empty<string>();
+        compatibleIds ??= Array.Empty<string>();
+        string hwList     = string.Join('|', hardwareIds);
+        string compatList = string.Join('|', compatibleIds);
         string guidStr    = containerId.ToString("B");
         string enumName   = enumeratorName ?? DefaultEnumeratorName;
         VaporLockIntegration.RecordCreationInputs(instanceIdSuffix, enumName, hardwareIds, compatibleIds, containerId, deviceDescription);

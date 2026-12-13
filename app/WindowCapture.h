@@ -26,7 +26,8 @@ public:
     WindowCaptureTiming lastTiming() const noexcept;
     std::uint64_t discardedFrames() const noexcept;
     Input::Result poll(Crop crop, int captureFps, Frame& output,
-                       std::shared_ptr<capture::TextureFrame>* gpuFrame = nullptr);
+                       std::shared_ptr<capture::TextureFrame>* gpuFrame = nullptr,
+                       bool shareModelTexture = false);
 
 private:
     struct State;

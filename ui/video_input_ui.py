@@ -10,6 +10,9 @@ from PySide6.QtWidgets import (
 VIDEO_FIELDS = frozenset(("capture_source", "video_device", "video_file", "video_full_frame"))
 
 
+from settings_208_choices import PanelCombo as SourceChoice
+
+
 def group(layout):
     widget = QWidget()
     body = QVBoxLayout(widget)
@@ -23,7 +26,8 @@ class CaptureSourceControls(QObject):
     def __init__(self, center, layout):
         super().__init__(layout.parentWidget())
         self.center, self.discovery = center, None
-        self.source = QComboBox()
+        self.source = SourceChoice()
+        self.source.setAccessibleName(center.t('Capture source'))
         for label, key in (("Desktop", "desktop"), ("Window", "window"), ("Capture card or camera", "device"), ("Video file", "file")):
             self.source.addItem(center.t(label), key)
         self.source.currentIndexChanged.connect(lambda index: center.change("capture_source", self.source.itemData(index)))
@@ -34,7 +38,8 @@ class CaptureSourceControls(QObject):
         window_row = QWidget()
         row = QHBoxLayout(window_row)
         row.setContentsMargins(0, 0, 0, 0)
-        self.window = QComboBox()
+        self.window = SourceChoice()
+        self.window.setAccessibleName(center.t('Capture window'))
         self.window.setProperty("_vaporlock_i18n_skip", True)
         row.addWidget(self.window, 1)
         self.refresh_window_button = QPushButton(center.t("Refresh windows"))
@@ -43,7 +48,8 @@ class CaptureSourceControls(QObject):
         center.setting(window_layout, "Capture window", "Choose an open window. Capture follows it across displays and stops when it closes.", window_row)
         self.window.addItem(center.t("Select a window"), None)
         self.device_panel, device_layout = group(layout)
-        self.device = QComboBox()
+        self.device = SourceChoice()
+        self.device.setAccessibleName(center.t('Video device'))
         self.device.setProperty("_vaporlock_i18n_skip", True)
         self.device.currentIndexChanged.connect(self.choose_device)
         refresh = QPushButton(center.t("Refresh devices"))

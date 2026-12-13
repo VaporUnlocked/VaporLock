@@ -190,6 +190,9 @@ class TuneDialog(QDialog):
     def start(self):
         if self.phase != 'ready':
             return
+        if self.original.response_curve == "abcurves":
+            self.fail("Auto-Tune does not score ABCurves trajectories. Choose Linear or Quadratic to run it; this profile is unchanged.")
+            return
         if not self.window_choice.currentData():
             self.status.setText('Choose the practice window to start its three-second countdown.')
             return

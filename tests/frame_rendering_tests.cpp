@@ -159,7 +159,7 @@ static void verifyNativeFrameSize() {
     desktop.captureRegion = {0, 0, 640, 640};
     require(rejects(desktop, {320, 320}, {320, 320}, "requested crop"),
             "Desktop capture accepted clipped dimensions");
-    require(rejects(desktop, {640, 640}, {0, 0}, "ONNX models"),
+    require(rejects(desktop, {640, 640}, {0, 0}, "known input dimensions"),
             "Strict input accepted a model without usable input dimensions");
 }
 
@@ -370,6 +370,8 @@ struct NumberedWindowSource {
     ScopedWinHandle event;
     std::atomic<int> available{0};
     std::atomic<int> appliedWidth{0};
+    std::atomic<bool> textureRequested{false};
+    std::atomic<bool> sharingRequested{false};
     std::atomic<bool> closed{false};
     int consumed = 0;
     NumberedWindowSource() { event.value = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
@@ -381,10 +383,12 @@ struct NumberedWindowSource {
     vaporlock::video::WindowCaptureTiming lastTiming() const { return {}; }
     void publish(int count) { available = count; SetEvent(event.value); }
     Result poll(vaporlock::video::Crop crop, int, vaporlock::video::Frame& frame,
-                std::shared_ptr<vaporlock::capture::TextureFrame>*) {
+                std::shared_ptr<vaporlock::capture::TextureFrame>* texture, bool share) {
         appliedWidth = crop.width;
         if (closed) return Result::Finished;
         if (consumed == available) return Result::Pending;
+        textureRequested = texture != nullptr;
+        sharingRequested = share;
         const BYTE id = static_cast<BYTE>(++consumed);
         const BYTE pixels[] = {id, 0, 0, 255, id, 0, 0, 255};
         frame.observed = AimClock::now();
@@ -433,6 +437,27 @@ static void verifyWindowCaptureWorker() {
                 && packet.identity.configRevision == 2 && packet.frame.sample.bgra.size() == 8
                 && packet.frame.sample.bgra.front() == 7 && packet.frame.bgra.front() == 7,
             "The reconfigured consumer lost matching native training and model pixels");
+
+    request.gpuInputSize = {2, 1};
+    request.gpuResize = true;
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending, "GPU resize replayed a buffered frame");
+    source.publish(8);
+    require(worker.take(request, packet, 2s) == Worker::Result::Ready && source.textureRequested && !source.sharingRequested
+            && packet.frame.width == 1 && packet.frame.bgra.front() == 8,
+            "A resize-capable consumer lost the native crop texture request or pixel fallback");
+    source.publish(9);
+    waitForAcquisitions(9);
+    request.shareModelTexture = true;
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending, "Shared transport replayed a buffered ordinary texture");
+    source.publish(10);
+    require(worker.take(request, packet, 2s) == Worker::Result::Ready && source.textureRequested && source.sharingRequested
+            && packet.frame.bgra.front() == 10, "The shared texture request was lost across capture reconfiguration");
+    request.gpuResize = false;
+    require(worker.take(request, packet, 0ms) == Worker::Result::Pending, "Native-size transport replayed a buffered frame");
+    source.publish(11);
+    require(worker.take(request, packet, 2s) == Worker::Result::Ready && !source.textureRequested && !source.sharingRequested
+            && packet.frame.bgra.front() == 11, "A native-size-only consumer was offered a mismatched texture");
+
     request.fps = 1;
     ++request.revision;
     require(worker.take(request, packet, 0ms) == Worker::Result::Pending, "Capped source duplicated a frame");

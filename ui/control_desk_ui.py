@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
@@ -93,6 +93,12 @@ class DeskGrid(QWidget):
         super().resizeEvent(event)
         self._arrange()
 
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest and hasattr(self, '_items'):
+            self._arrange()
+        return result
+
     def minimumSizeHint(self):
         minimum = super().minimumSizeHint()
         minimum.setWidth(max((widget.minimumSizeHint().expandedTo(widget.minimumSize()).width()
@@ -171,7 +177,8 @@ class Overview:
                 body.addWidget(widget)
             self.metrics[key] = value, hint
             boxes.append(box)
-        layout.addWidget(MetricGrid(boxes))
+        self._metrics_grid = MetricGrid(boxes)
+        layout.addWidget(self._metrics_grid)
         area = columns((56, 44))
         layout.addWidget(area)
         self._area = area
@@ -179,29 +186,63 @@ class Overview:
         self._compact_summary.hide()
         area.left_layout.addWidget(self._compact_summary)
         self._checks_card = self._build_checks(area.left_layout)
-        self._build_setup(area.left_layout)
+        self._setup_card = self._build_setup(area.left_layout)
         self._build_preview(area.right_layout)
         self._status_card = self._build_status(area.right_layout)
         self._session_card = self._build_session(area.right_layout)
         area.left_layout.addStretch(1)
         area.right_layout.addStretch(1)
-        self._compact = False
+        self._mode = None
+        self._tabs = QButtonGroup(center)
+        heading = layout.itemAt(0).widget().layout()
+        self._tag = heading.itemAt(heading.count() - 1).widget()
+        for index, caption in enumerate(("Session", "Checks", "Setup")):
+            button = QPushButton(caption)
+            button.setObjectName("settings208Action")
+            button.setCheckable(True)
+            button.setChecked(index == 0)
+            self._tabs.addButton(button, index)
+            heading.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+            button.hide()
+        self._tabs.idClicked.connect(lambda _index: self.reflow())
 
     def reflow(self):
         compact = bool(self.center.property("deskCompactOverview"))
-        if compact == self._compact:
+        # Shorter windows cannot fit both stacks of cards. Reuse the original
+        # editors on explicit pages so a resize never discards a draft.
+        portrait = self.center.height() > self.center.width()
+        short = (self.center.height() < 1400 if portrait else
+                 self.center.height() < 950 or self.center.width() < 1450)
+        tab = self._tabs.checkedId() if short else -1
+        mode = (compact, tab)
+        if mode == self._mode:
             return
-        self._compact = compact
+        self._mode = mode
         left, right = self._area.left_layout, self._area.right_layout
-        if compact:
+        for button in self._tabs.buttons():
+            button.setVisible(short)
+        self._tag.setVisible(not short)
+        for widget in tuple(self._compact_summary._items):
+            self._compact_summary.remove(widget)
+        self._compact_summary.hide()
+        self._metrics_grid.setVisible(tab in (-1, 0))
+        self._setup_card.setVisible(tab in (-1, 2))
+        self._checks_card.setVisible(tab in (-1, 1))
+        self._status_card.setVisible(tab in (-1, 1))
+        self._session_card.setVisible(tab in (-1, 0))
+        self._area.right.setVisible(tab != 2)
+        self.center._overview_preview_card.setVisible(tab in (-1, 0) and
+            getattr(getattr(self.center, '_settings208_pages', None), 'preview_enabled', True))
+        if short:
+            left.insertWidget(1, self._checks_card)
+            left.insertWidget(2, self._session_card)
+            right.insertWidget(1, self._status_card)
+        elif compact:
             self._compact_summary.add(self._checks_card)
             self._compact_summary.add(self._status_card)
             self._compact_summary.show()
             left.insertWidget(left.count() - 1, self._session_card)
         else:
-            self._compact_summary.remove(self._checks_card)
-            self._compact_summary.remove(self._status_card)
-            self._compact_summary.hide()
             left.insertWidget(1, self._checks_card)
             right.insertWidget(1, self._status_card)
             right.insertWidget(2, self._session_card)
@@ -242,7 +283,7 @@ class Overview:
         group = card("Capture & model")
         layout.addWidget(group)
         group.body.itemAt(0).layout().addWidget(link("Full capture settings →", lambda: center.show_page("capture")))
-        settings = DeskGrid(split_at=505)
+        settings = DeskGrid(split_at=440)
         group.body.addWidget(settings)
         source_panel, model_panel = QWidget(), QWidget()
         source, model = QVBoxLayout(source_panel), QVBoxLayout(model_panel)
@@ -270,6 +311,7 @@ class Overview:
                                     ("inference_fps", "Max detection rate", 1)):
             editor = QSpinBox()
             editor.setObjectName("deskRateEditor")
+            editor.setProperty("settings208FlexibleNumeric", True)
             editor.setRange(minimum, MAX_FRAME_RATE)
             editor.setSuffix(" fps")
             editor.setKeyboardTracking(False)
@@ -324,6 +366,7 @@ class Overview:
                              alignment=Qt.AlignmentFlag.AlignLeft)
         extra.body.addWidget(link("Source and performance settings →", lambda: center.show_page("capture")),
                              alignment=Qt.AlignmentFlag.AlignLeft)
+        return group
 
     def _toggle(self, layout, title, hint, key, control=None):
         row = QFrame()
@@ -346,7 +389,9 @@ class Overview:
         return control
 
     def _build_preview(self, layout):
-        group = card("Live annotated preview")
+        group = card("Aim preview")
+        self.center._overview_preview_card = group
+        self.center._overview_preview_heading = group.body.itemAt(0).layout().itemAt(0).widget()
         layout.addWidget(group)
         self.preview_button = QPushButton()
         self.preview_button.setCheckable(True)
@@ -472,6 +517,7 @@ class Overview:
         self.region.setText(f"{center.t('Centered crop')} · {capture}" if config.capture_source == "desktop"
                             and (config.region_x, config.region_y) == (0, 0) else capture)
         self.preview_button.setText(center.t("Preview on" if config.preview_enabled else "Preview off"))
+        self.preview_button.setVisible(getattr(center, '_settings208_pages', None) is None)
         for editor, value in (
             (self.source, self.source.findData(config.capture_source)),
             (self.provider, self.provider.findData(config.provider)),
@@ -500,6 +546,9 @@ class Overview:
             value = getattr(config, key)
             with QSignalBlocker(editor):
                 editor.setValue(value)
+            if editor.isVisible():
+                from control_fit import fit_numeric
+                fit_numeric(editor)
             capture_rate = getattr(center, "_desk_capture_rates", {}).get(key)
             if capture_rate is not None and capture_rate.spin.value() != value:
                 capture_rate.set_value(value)

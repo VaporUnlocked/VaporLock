@@ -1,26 +1,26 @@
-"""Colors and control styling for the Glass Control Desk."""
+"""Fixed reference palette for the VaporLock 2.0.8 settings interface."""
 from dataclasses import dataclass
 from pathlib import Path
 import sys
 
 CONTROL_DESK_COLORS = {
-    "steel": "#91a2b6",
-    "cobalt": "#73c9ef",
-    "ice": "#e7eef6",
-    "baby": "#61dfb5",
-    "ultraviolet": "#a5f2d8",
-    "carbon": "#101a27",
-    "pink": "#f18a95",
-    "highlight": "#eabb77",
-    "border": "#31445a",
-    "button_text": "#aff4dd",
+    "steel": "#b2cbe4",
+    "cobalt": "#2877ff",
+    "ice": "#f2f8ff",
+    "baby": "#72e8ff",
+    "ultraviolet": "#8ddaff",
+    "carbon": "#07182e",
+    "pink": "#ff92ab",
+    "highlight": "#ffd492",
+    "border": "#244366",
+    "button_text": "#061225",
 }
 
 
 def painted_role(widget, role, fallback):
     return {
-        "input": "#09131f",
-        "surface": "#101a27",
+        "input": "#041122",
+        "surface": "#07182e",
         "text": CONTROL_DESK_COLORS["ice"],
         "secondary": CONTROL_DESK_COLORS["steel"],
     }.get(role, fallback)
@@ -28,10 +28,10 @@ def painted_role(widget, role, fallback):
 
 @dataclass(frozen=True)
 class ControlDeskTheme:
-    name: str = "Glass Control Desk"
-    canvas: str = "#070c13"
-    panel: str = "#101a27"
-    accent: str = "#61dfb5"
+    name: str = "VaporLock Settings 2.0.8"
+    canvas: str = "#050b15"
+    panel: str = "#07182e"
+    accent: str = "#72e8ff"
 
     def palette(self):
         return dict(CONTROL_DESK_COLORS)

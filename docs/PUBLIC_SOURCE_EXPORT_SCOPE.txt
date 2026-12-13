@@ -47,6 +47,14 @@ remain included. User model weights and model/training checkpoints do not.
 Cloud IMPORT_MANIFEST.json is required by runtime; Main refreshes it into a
 source-local file/path/hash inventory without private intake metadata.
 
+The optional ABCurves Continuous Planner has one further closed exception:
+third_party/abcurves contains its minimal unmodified runtime, seven pretrained
+inference assets, two model manifests, MIT license, dataset-license explanation
+and pinned UPSTREAM.json receipt. tools/abcurves_assets.py fixes the exact paths
+and upstream receipt hash. Source selection verifies every declared file before
+export; changing the receipt cannot broaden the selection. Unrelated model
+files, recordings and dataset examples are not selected.
+
 Third-party notices remain under their own licenses. SDK directories are not
 walked: only explicitly named top-level license/notice texts are considered.
 Monocypher source and its license are separately allowlisted.

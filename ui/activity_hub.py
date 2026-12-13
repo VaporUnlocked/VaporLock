@@ -32,8 +32,6 @@ def jobs(center):
     for key,title,attribute,status in (('training','Local training','_training_worker','training_status'),
                                       ('dataset','Dataset task','_dataset_worker','dataset_worker_status')):
         process=getattr(c,attribute,None); identity=process_identity(process)
-        cloud=bool(identity and key=='dataset' and process.property('vaporlock_cloud_worker'))
-        if cloud: status='ultralytics_worker_status'; title='Ultralytics task'
         cancel=c.stop_training_worker if key=='training' else c.stop_dataset_worker
         registry=getattr(c,'_api_jobs',None)
         if registry:
@@ -93,12 +91,8 @@ class ActivityHub(QWidget):
                 self.center.show_page(page)
                 if key in ('training','dataset') and hasattr(self.center,'training_data_tabs'):
                     tabs=self.center.training_data_tabs
-                    process=getattr(self.center,'_dataset_worker',None)
-                    cloud=process_identity(process) and process.property('vaporlock_cloud_worker')
-                    index=tabs.index_of('Ultralytics' if key=='training' or cloud else 'Annotation Suite')
+                    index=tabs.index_of('Training' if key=='training' else 'Annotation Suite')
                     if index>=0: tabs.setCurrentIndex(index)
-                    if key=='training': self.center.ultralytics_tabs.setCurrentIndex(self.center.ultralytics_tabs.index_of('Training'))
-                    elif cloud: self.center.ultralytics_tabs.setCurrentIndex(self.center.ultralytics_tabs.index_of('Annotation'))
                 return
     def cancel_pressed(self,key):
         token=self.pressed_tokens.pop(key,None)

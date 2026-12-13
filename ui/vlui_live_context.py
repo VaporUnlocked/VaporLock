@@ -113,8 +113,7 @@ def validated_native_settings(settings, field_specs):
             and settings['dataset_annotation_provider'] in _ANNOTATION_PROVIDERS)
     require(all(valid_frame_rate(settings[field], allow_source_rate=field == 'capture_fps')
                 for field in FRAME_RATE_FIELDS))
-    for name in ('dataset_annotation_nms_iou','ultralytics_annotation_nms_iou'):
-        require(.01 <= settings[name] <= .99)
+    require(.01 <= settings['dataset_annotation_nms_iou'] <= .99)
     from controller_thresholds import validate_thresholds
     validate_thresholds(settings.get('controller_trigger_press', 30), settings.get('controller_trigger_release', 30))
     from batch3_settings import validate as validate_batch3
@@ -207,7 +206,7 @@ with the complete validated snapshot, not while preparing a speculative candidat
 """
     def __init__(self, *, read_native_source, field_specs: tuple[tuple[str, str], ...]):
         require(callable(read_native_source))
-        require(type(field_specs) is tuple and len(field_specs) == 253)
+        require(type(field_specs) is tuple and 1 <= len(field_specs) <= 288)
         require(all(type(item) is tuple and len(item) == 2 and type(item[0]) is str
                     and item[1] in {'str', 'bool', 'float', 'int', 'list[dict]', 'list[int]', 'dict'} for item in field_specs))
         require(len({name for name, _kind in field_specs}) == len(field_specs))
@@ -217,7 +216,6 @@ with the complete validated snapshot, not while preparing a speculative candidat
         require(('dataset_annotation_provider', 'str') in field_specs)
         require(('dataset_annotation_delete_unannotated', 'bool') in field_specs)
         require(('dataset_annotation_nms_iou', 'float') in field_specs)
-        require(('ultralytics_annotation_nms_iou', 'float') in field_specs)
         require(('trt_native_graph_replay', 'bool') in field_specs)
         require(('gpu_capture', 'bool') in field_specs)
         require(set(_INPUT + _CAPTURE + ('model_path', 'profile_name', 'provider')).issubset(name for name, _kind in field_specs))

@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import sys
 
+if __name__ == '__main__' and sys.flags.isolated and not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 def prepare_runtime(root):
     from runtime_generations import resolve_cuda

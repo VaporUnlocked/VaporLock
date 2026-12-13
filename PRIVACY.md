@@ -8,10 +8,8 @@ Capture frames, models, datasets and profiles are processed locally by default.
 True Capture starts enabled for regular sessions and stores qualifying frames
 and predicted labels locally in `captures/true detect`. It can be switched
 off under **Training Data → Collection**.
-Explicit optional integrations, including Ultralytics, use the third-party
-service you select and may transmit selected data to that service. Review its
-terms and credentials before using it. Local API access remains opt-in and keeps
-its authentication and transport protections.
+Training and annotation read local image, label, and model files. Local API
+access remains opt-in and keeps its authentication and transport protections.
 
 Dependency setup can download packages from their publishers when requested.
 This is distinct from publisher updates or telemetry. User-requested external

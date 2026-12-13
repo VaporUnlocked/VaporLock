@@ -1,4 +1,4 @@
-"""Bounded, read-only local Ultralytics CSV history. Never imports an SDK."""
+"""Bounded, read-only local training CSV history."""
 import csv
 import io
 import math
@@ -10,6 +10,7 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 10000
 # Exact SDK column names; arbitrary CSV text is never a UI label or expression.
 METRICS = {
+    'train/loss': 'Training loss',
     'train/box_loss': 'Training box loss', 'val/box_loss': 'Validation box loss',
     'train/cls_loss': 'Training class loss', 'val/cls_loss': 'Validation class loss',
     'train/dfl_loss': 'Training distribution loss', 'val/dfl_loss': 'Validation distribution loss',

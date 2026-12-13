@@ -1,4 +1,4 @@
-"""Background source annotation and Ultralytics dataset packaging for Vapor Lock.
+"""Background annotation and training dataset packaging for VaporLock.
 
 This worker never talks to the live native engine. It receives only paths and
 annotation/export options, runs below normal priority, and reports JSON lines
@@ -24,6 +24,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+
+if __name__ == '__main__' and sys.flags.isolated and not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
 import onnxruntime as ort
@@ -1138,19 +1141,6 @@ def command_parser():
     annotate.add_argument('--replace', action='store_true')
     annotate.add_argument('--additive', action='store_true')
     annotate.add_argument('--delete-unannotated', action='store_true')
-    preview = commands.add_parser('platform-preview')
-    preview.add_argument('--dataset', required=True)
-    add_annotation_arguments(preview, ensemble=True)
-    preview.add_argument('--owner', required=True)
-    preview.add_argument('--cloud-dataset', required=True)
-    preview.add_argument('--limit', type=int, default=100)
-    preview.add_argument('--options-fingerprint', required=True)
-    preview.add_argument('--cancel-file')
-    apply = commands.add_parser('platform-apply')
-    apply.add_argument('--dataset', required=True)
-    apply.add_argument('--plan-sha256', required=True)
-    apply.add_argument('--options-fingerprint', required=True)
-    apply.add_argument('--cancel-file')
     package = commands.add_parser('package')
     package.add_argument('--dataset', required=True)
     package.add_argument('--output')
@@ -1176,42 +1166,11 @@ def main() -> int:
             with dataset_lock(Path(args.dataset)):
                 recover_annotations(Path(args.dataset))
                 return run_review_analysis(args)
-        if args.command in ('annotate','platform-preview'):
+        if args.command == 'annotate':
             variation_options(args)
-            if args.command=='platform-preview' and args.batch_size!=1: raise ValueError('Cloud annotation batch size must be 1.')
             if (not 1 <= args.passes <= MAX_RUNS or not .01 <= args.confidence <= .99
                     or not .05 <= args.consensus_iou <= .99 or not .01 <= args.nms_iou <= .99):
                 raise ValueError('Invalid annotation settings.')
-        if args.command.startswith('platform-'):
-            import re
-            if re.fullmatch(r'[0-9a-f]{64}',args.options_fingerprint) is None:
-                raise ValueError('Invalid preview identity.')
-            if args.command=='platform-preview' and not 1<=args.limit<=10000:
-                raise ValueError('Invalid image limit.')
-            # Secret handoff is bounded stdin, never an argument/environment.
-            payload=json.loads(sys.stdin.buffer.read(2049))
-            if type(payload) is not dict or set(payload)!={'apiKey'}:
-                raise ValueError('Invalid credential handoff.')
-            from ultralytics_credentials import _KEY
-            key=payload.pop('apiKey')
-            if type(key) is not str or _KEY.fullmatch(key) is None:
-                raise ValueError('Invalid credential handoff.')
-            from ultralytics_annotation import preview, apply_preview
-            from annotation_output import plain
-            cancel=plain(args.cancel_file) if args.cancel_file else None
-            if cancel is not None and (cancel.parent!=plain(args.dataset)
-                    or re.fullmatch(r'\.vaporlock-ultralytics-stop-[0-9a-f]{32}',cancel.name) is None):
-                raise ValueError('Invalid cancellation marker.')
-            def check_cancel():
-                if cancel is not None and cancel.exists():
-                    from ultralytics_annotation import PlatformError
-                    raise PlatformError('CANCELLED')
-            args.check_cancel=check_cancel
-            with dataset_lock(Path(args.dataset)):
-                if args.command=='platform-preview':
-                    preview(args,key,run_annotation,emit=emit)
-                    return 0
-                return apply_preview(args,key,emit=emit)
         with dataset_lock(Path(args.dataset)):
             recover_annotations(Path(args.dataset))
             return run_annotation(args) if args.command == "annotate" else run_package(args)
@@ -1224,12 +1183,7 @@ def main() -> int:
     except Exception as error:
         if args.command=='assist':
             emit('assist_error',code='UNSUPPORTED_OR_INVALID' if isinstance(error,ValueError) else 'FAILED')
-        if args.command.startswith('platform-'):
-            from ultralytics_annotation import PlatformError
-            emit('error', code=error.code if isinstance(error,PlatformError) else 'CLOUD_OPERATION_FAILED',
-                message='Ultralytics operation stopped. Review the local operation report before retrying.')
-        else:
-            emit("error", message=str(error))
+        emit("error", message=str(error))
         return 1
 
 

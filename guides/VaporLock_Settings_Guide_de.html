@@ -505,7 +505,7 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Bilder wurden gespeichert, aber der Labelordner ist leer</h3>
-          <p>Wählen Sie unter <strong>Trainingsdaten → Annotationssuite</strong> ein primäres ONNX-Modell und bei Bedarf weitere Modelle aus. Starten Sie dann die Annotation der erfassten Bilder. Im Ultralytics-Tab können Sie eigene Modelle auswählen.</p>
+          <p>Wählen Sie unter <strong>Trainingsdaten → Annotationssuite</strong> ein primäres ONNX-Modell und bei Bedarf weitere Modelle aus. Starten Sie dann die Annotation der erfassten Bilder.</p>
           <p>Beobachten Sie den Hintergrundauftrag. Fehlen geeignete Erkennungen, prüfen Sie Modell, Annotationskonfidenz oder Übereinstimmungsüberlappung. Senken Sie Schwellen nicht nur, um Labels zu erzeugen: Prüfen Sie zuerst mehrere Bilder.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
@@ -519,7 +519,7 @@
         </article>
         <article class="topic" id="dataset-archive" data-accent="yellow">
           <h3>Im Datensatz-ZIP fehlen Bilder oder Labels</h3>
-          <p>Prüfen Sie, ob Bilder und passende YOLO-Labeldateien im Datensatzordner liegen. Ausgeschlossene Bilder gehören nicht zum Trainingssatz. Führen Sie nach Annotation und Prüfung <strong>Ultralytics-ZIP erstellen</strong> aus; das Archiv enthält <code>data.yaml</code>, <code>classes.txt</code> und die Validierungsaufteilung.</p>
+          <p>Prüfen Sie, ob Bilder und passende YOLO-Labeldateien im Datensatzordner liegen. Ausgeschlossene Bilder gehören nicht zum Trainingssatz. Führen Sie nach Annotation und Prüfung <strong>Datensatz-ZIP erstellen</strong> aus; das Archiv enthält <code>data.yaml</code>, <code>classes.txt</code> und die Validierungsaufteilung.</p>
         </article>
       </section>
 
@@ -545,7 +545,7 @@
         <div class="category-header"><h2>Training: lokale Läufe</h2><span class="category-label">LAUFZEIT &amp; VORPRÜFUNG</span></div>
         <article class="topic" id="training-runtime">
           <h3>Beim Training fehlt die lokale Laufzeit</h3>
-          <p>Öffnen Sie <strong>Trainingsdaten → Training</strong> und wählen Sie <strong>Laufzeit prüfen</strong>. Fehlt sie, wählen Sie <strong>Trainingslaufzeit installieren</strong>. Diese optionale Ultralytics-Laufzeit wird nur auf Anforderung in die aktuelle VaporLock-Kopie geladen; der normale Betrieb benötigt sie nicht.</p>
+          <p>Öffnen Sie <strong>Trainingsdaten → Training</strong> und wählen Sie <strong>Laufzeit prüfen</strong>. Fehlt sie, wählen Sie <strong>Trainingslaufzeit installieren</strong>. Die Installation lädt die Abhängigkeiten für das lokale VaporLock-Training in die aktuelle VaporLock-Kopie.</p>
           <p>Der Trainingsstatus zeigt, ob die Installation noch läuft oder fehlgeschlagen ist. NVIDIA-Systeme können die passende CUDA-Trainingslaufzeit installieren; andere Systeme können die CPU nutzen.</p>
         </article>
         <article class="topic" id="onnx-training" data-accent="yellow">

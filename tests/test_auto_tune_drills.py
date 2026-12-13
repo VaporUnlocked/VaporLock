@@ -37,6 +37,17 @@ class ProfileDrillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invert setting"):
             drills.tune_profile(self.config,measured,self.cancel,lambda _:None)
 
+    def test_model_confidence_is_used_for_drills_without_changing_the_profile(self):
+        profile = self.config | {'model_path': 'native.vl', 'use_model_confidence': True, 'confidence': .6}
+        with self.assertRaisesRegex(ValueError, 'did not confirm'):
+            drills.tune_profile(profile, self.measured, self.cancel, lambda _: None)
+        measured = self.measured | {'confidence_threshold': .31}
+        with patch.object(drills, '_environment', side_effect=InterruptedError('end before launching drills')) as setup:
+            with self.assertRaises(InterruptedError):
+                drills.tune_profile(profile, measured, self.cancel, lambda _: None)
+            self.assertEqual(setup.call_args.args[0]['confidence'], .31)
+            self.assertEqual(profile['confidence'], .6)
+
     def test_unrelated_transport_and_invalid_measurements(self):
         with self.assertRaisesRegex(ValueError,"does not match"):
             drills.tune_profile(self.config | {"output_transport":"virtual-xbox"}, self.measured,

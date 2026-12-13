@@ -44,6 +44,26 @@ class PublicExportTests(unittest.TestCase):
         self.assertTrue(sources <= names)
         self.assertTrue(names.isdisjoint(local))
 
+    def test_vl_native_build_files_survive_export_without_local_text_files(self):
+        sources = {"detection/vl/CMakeLists.txt", "detection/vl/CustomerModel.cpp",
+                   "detection/vl/shaders/Forward.hlsl", "detection/vl/shaders/NormalizeTexture.hlsl",
+                   "detection/vl/tests/CustomerModelTests.cpp"}
+        private = {"detection/vl/CMakeCache.txt", "detection/vl/notes.txt"}
+        for name in sources | private:
+            self.put(name, "test build input\n")
+        exporter.export_source(self.source, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertTrue(sources <= set(archive.namelist()))
+            self.assertTrue(private.isdisjoint(archive.namelist()))
+
+    def test_exports_abcurves_native_test_build_inputs(self):
+        sources = {"app/AbCurvesClient.h", "tests/abcurves_client_tests.cpp",
+                   "tests/abcurves_output_integration_tests.h"}
+        for name in sources:
+            self.put(name, "test build input\n")
+        selected = {name for name, _ in exporter.select_files(self.source)}
+        self.assertTrue(sources <= selected)
+
     def test_excludes_private_service_distribution_and_generated_inputs(self):
         for relative in ("Boss Use Only - No Access Granted/passwords.txt", "license_service/core.py",
                 "server_runtime/secret.txt", "Website/api/admin.php", "installer/client.py", "models/best.cloud",
@@ -73,6 +93,16 @@ class PublicExportTests(unittest.TestCase):
             self.assertFalse(exporter.allowed("ui/" + name))
         selected = {name for name, _ in exporter.select_files(self.source)}
         self.assertFalse(any(name.casefold().endswith("local-api.json") for name in selected))
+
+    def test_private_vl_model_cannot_be_exported_as_a_public_asset(self):
+        self.put("assets/icons/customer.VL", "model")
+        selected = exporter.select_files(self.source)
+        self.assertNotIn("assets/icons/customer.VL", {name for name, _ in selected})
+        self.put("assets/icons/model.png", "placeholder").write_bytes(
+            exporter.PRIVATE_VL_MODEL_HEADER + b"model")
+        with self.assertRaisesRegex(exporter.ExportError, "Private VL model"):
+            exporter.export_source(self.source, self.output)
+        self.assertFalse(self.output.exists())
 
     def test_client_data_is_explicit_source_only_not_generic_json_or_text(self):
         for name in ("ui/passwords.TXT", "ui/CREDENTIALS.json", "config/secrets.txt",
@@ -308,8 +338,9 @@ class PublicExportTests(unittest.TestCase):
         with self.assertRaises(exporter.ExportError):
             exporter.export_source(self.source, self.source / "export.zip")
 
-    def test_authored_credential_protection_code_kept_but_private_directories_denied(self):
-        self.assertTrue(exporter.allowed('ui/ultralytics_credentials.py'))
+    def test_retired_integrations_and_private_directories_are_denied(self):
+        for name in ('ultralytics_credentials.py', 'ultralytics_annotation.py', 'training_edition.py'):
+            self.assertFalse(exporter.allowed('ui/' + name))
         self.assertFalse(exporter.allowed('ui/credentials-backup/helper.py'))
         self.assertFalse(exporter.allowed('ui/credentials-backup', directory=True))
         self.assertFalse(exporter.allowed('ui/passwords-backup.txt'))
@@ -324,6 +355,13 @@ class PublicExportTests(unittest.TestCase):
         self.put('cloud_source/4.0.0/training_source/cloudstudio/_vendor/mobile_sam/PROVENANCE.json','{}')
         names={name for name,_ in exporter.select_files(self.source)}
         self.assertIn('cloud_source/4.0.0/training_source/cloudstudio/_vendor/mobile_sam/PROVENANCE.json',names)
+
+    def test_optional_virtual_mouse_exports_only_the_upstream_notice(self):
+        self.assertTrue(exporter.allowed('third_party/fakerinput', directory=True))
+        self.assertTrue(exporter.allowed('third_party/fakerinput/LICENSE'))
+        self.assertFalse(exporter.allowed('third_party/fakerinput/FakerInput-0.1.1-x64.msi'))
+        self.assertFalse(exporter.allowed('hardware/interception/LICENSE-LGPL-3.0.txt'))
+        self.assertFalse(exporter.allowed('app/InterceptionAbi.h'))
 
     def test_required_qt_license_texts_are_explicitly_included(self):
         self.assertTrue(exporter.allowed('third_party/qt',directory=True))

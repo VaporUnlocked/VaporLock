@@ -436,9 +436,10 @@ class PublicClientTests(unittest.TestCase):
         acceleration.native_build_message.return_value = "Build VaporLockTensorRt.exe."
         center = SimpleNamespace(
             acceleration=acceleration, engine=SimpleNamespace(provider_label=lambda _provider: "TensorRT RTX"),
-            engine_capabilities=Mock(), log=Mock(), settings=SimpleNamespace(provider="trt"),
+            engine_capabilities=Mock(), log=Mock(), settings=SimpleNamespace(provider="trt", model_path=""),
             refresh_acceleration_controls=Mock(), set_acceleration_detail=Mock(),
         )
+        center._model_acceleration_provider = lambda: gui.ControlCenter._model_acceleration_provider(center)
         gui.ControlCenter.acceleration_completed(center, *completions[0])
         center.log.assert_called_once_with("INFO", "TensorRT RTX runtime files are installed. Build VaporLockTensorRt.exe.")
         center.set_acceleration_detail.assert_called_once_with(center.log.call_args.args[1])

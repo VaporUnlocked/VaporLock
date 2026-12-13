@@ -27,12 +27,13 @@ struct HardwareOutputConfig {
     std::wstring kmboxALibraryPath;
     int kmboxAVendorId = 0x6688;
     int kmboxAProductId = 0x2021;
-    std::wstring virtualMouseLibraryPath;
 };
 
 [[nodiscard]] bool parseTransport(const std::wstring& value, int& transport);
 [[nodiscard]] const wchar_t* transportWireName(int transport);
 [[nodiscard]] bool usesHardwareTransport(int transport);
+// Discover and open the installed vendor control interface without sending input.
+[[nodiscard]] bool probeVirtualMouse(std::wstring& error);
 
 // Exposed separately so the native tests can lock down the small, bounded
 // movement-only protocol frames without needing a connected device.

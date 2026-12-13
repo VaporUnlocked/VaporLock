@@ -57,7 +57,6 @@ ROWS = {
 'Model checks': ('模型检查','Modellprüfungen','Проверки моделей','Vérifications des modèles'),
 'Acceleration setup': ('加速环境配置','Beschleunigungseinrichtung','Настройка ускорения','Installation de l’accélération'),
 'Dataset task': ('数据集任务','Datensatzaufgabe','Задача набора данных','Tâche du jeu de données'),
-'Ultralytics task': ('Ultralytics 任务','Ultralytics-Aufgabe','Задача Ultralytics','Tâche Ultralytics'),
 'Go to controls': ('前往控制','Zu den Bedienelementen','Открыть управление','Ouvrir les commandes'),
 'Cancel task': ('取消任务','Aufgabe abbrechen','Отменить задачу','Annuler la tâche'),
 'Stopping…': ('正在停止…','Wird gestoppt…','Остановка…','Arrêt…'),

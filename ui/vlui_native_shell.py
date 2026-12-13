@@ -291,7 +291,11 @@ class NativeLiveCoordinator:
         if self._closing:
             return
         center = self._center
-        center.update_header_density()
+        settings_layout = getattr(center, "_settings208_layout", None)
+        if settings_layout is not None:
+            settings_layout.arrange()
+        else:
+            center.update_header_density()
         self.search_settings.setText(center.t("Search settings"))
         self.search_settings.setEnabled(center.settings_search_button.isEnabled())
         self.undo_tuning.setText(center.t("Undo last tuning change"))

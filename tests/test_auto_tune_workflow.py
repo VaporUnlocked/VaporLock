@@ -35,6 +35,22 @@ class TuneWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'capture size changed'):
             sample.observe(dict(stats, capture_width=1280, capture_height=720))
 
+    def test_pipeline_requires_and_retains_the_reported_model_cutoff(self):
+        sample = PipelineSample(require_model_confidence=True)
+        stats = dict(uptime_seconds=1., capture_total=60, inference_total=20,
+                     inference_work_ms=80., model_work_ms=60.,
+                     confidence_source='model', confidence_threshold=.31)
+        for change in ({'confidence_source': 'profile'}, {'confidence_threshold': float('nan')},
+                       {'confidence_threshold': None}, {'confidence_threshold': True}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'did not confirm'):
+                sample.observe(stats | change)
+        self.assertIsNone(sample.observe(stats))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            sample.observe(dict(stats, confidence_threshold=.38))
+        result = sample.observe(dict(stats, uptime_seconds=3., capture_total=180, inference_total=60,
+                                     inference_work_ms=240., model_work_ms=180.))
+        self.assertEqual(result['confidence_threshold'], .31)
+
     def test_moving_to_another_display_invalidates_camera_measurement(self):
         from auto_tune_ui import TuneDialog
         dialog = SimpleNamespace(original=object(), hwnd=12, pid=34,

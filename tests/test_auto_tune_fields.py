@@ -50,13 +50,13 @@ class AutoTuneFieldReportTests(unittest.TestCase):
 
     def test_preserves_preferences_and_redacts_all_values(self):
         settings = Settings()
-        for name in ("ultralytics_key_protected", "ultralytics_owner", "dataset_directory",
+        for name in ("training_dataset", "training_base_model", "dataset_directory",
                      "kmbox_net_address", "kmbox_net_device_code", "model_path"):
             setattr(settings, name, "PRIVATE-CANARY")
         rows = field_report(settings, {})
         self.assertNotIn("PRIVATE-CANARY", json.dumps(rows))
         self.assertTrue(all(set(row) == {"field", "status", "reason"} for row in rows))
-        for name in ("ultralytics_key_protected", "hotkey_emergency_stop", "activation_key",
+        for name in ("training_dataset", "hotkey_emergency_stop", "activation_key",
                      "local_api_lan_enabled", "dataset_annotation_delete_unannotated"):
             replacement = True if type(getattr(settings, name)) is bool else "OTHER-PRIVATE-CANARY"
             with self.subTest(name=name), self.assertRaises(ValueError) as err:

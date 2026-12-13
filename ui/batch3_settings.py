@@ -17,9 +17,11 @@ def validate(settings):
             raise ValueError('Invalid assistance or confidence setting.')
 
 
-def confidence_floors(settings):
+def confidence_floors(settings, detection_confidence=None):
     validate(vars(settings))
-    retain = max(settings.confidence, settings.retain_confidence)
+    if detection_confidence is None:
+        detection_confidence = settings.confidence
+    retain = max(detection_confidence, settings.retain_confidence)
     return max(retain, settings.acquire_confidence), retain
 
 

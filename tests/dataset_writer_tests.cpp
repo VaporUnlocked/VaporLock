@@ -182,11 +182,14 @@ static void outputPollContinuesDuringBlockedWriter() {
     },[](const AppConfig&) {AimInputs input;input.down=true;return input;},{},
       [&](const AppConfig& current,std::uint64_t revision,bool authorized,bool running) {writer.observeOutput(current,revision,authorized,running);});
     OpenGateOnReturn unblock{gate};
-    config.movementEnabled=true;const auto generation=output.configure(config);output.start();
+    config.movementEnabled=true;const auto generation=output.configure(config);
+    // Establish the blocked write before the scheduler starts publishing policy.
+    // Two observers racing during setup can legitimately retire the test frame.
     ready(writer,config,generation);
     const auto observed=Clock::now()-std::chrono::seconds(10);auto bytes=cleanFrame();
     require(submit(writer,bytes,1,observed,1,generation)==Admission::Accepted,"blocked output fixture admission");
     require(gate.beginning.wait_for(std::chrono::seconds(5))==std::future_status::ready,"blocked output fixture worker entry");
+    output.start();
     for(int i=0;i<20;++i) {
         Track target;target.id=1;target.age=5;target.hasObservation=true;target.detection.confidence=.95;
         target.detection.box={340,300,40,40};target.observedBox=target.detection.box;target.lastUpdate=AimClock::now();

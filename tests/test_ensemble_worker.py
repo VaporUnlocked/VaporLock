@@ -94,6 +94,46 @@ class EnsembleWorkerTests(unittest.TestCase):
         self.assertIn('each model only once', bad[-1]['message'])
         self.assertEqual(label.read_bytes(), original_label)
 
+    @unittest.skipUnless(importlib.util.find_spec('torch'), 'Requires the independent detector training runtime')
+    def test_three_exported_vaporlock_detectors_record_nine_votes_per_box(self):
+        import math
+        import torch
+        from unittest.mock import patch
+        with patch.object(sys, 'path', [str(UI), *sys.path]):
+            from independent_detector import Detector, STRIDES, export_onnx
+        models = []
+        for i in range(3):
+            torch.manual_seed(10)
+            model = Detector(2).eval()
+            # Centered geometry is symmetric under the annotation worker's flipped pass.
+            with torch.no_grad():
+                for level, (stride, head) in enumerate(zip(STRIDES, model.heads)):
+                    head[-1].weight.zero_()
+                    head[-1].bias.zero_()
+                    head[-1].bias[2:4].fill_(math.log(8/(4*stride)))
+                    head[-1].bias[4:].fill_(-10.)
+                    if level > 0:
+                        head[-1].bias[4+(2-level)] = 7.+i
+            models.append(export_onnx(model,self.root/f'vl-{i}.onnx',['person','vehicle'],32))
+        digests = [sha256(path.read_bytes()).hexdigest() for path in models]
+        self.assertEqual(len(set(digests)),3)
+        events = self.job(models, '--passes','1','--confidence','.95','--expected-model-sha256',digests[0],
+                          '--expected-additional-model-sha256',digests[1],'--expected-additional-model-sha256',digests[2])
+        self.assertEqual(len([e for e in events if e['type']=='provider']),3)
+        complete = next(e for e in events if e['type']=='complete')
+        self.assertEqual((complete['runs_per_model'],complete['passes_per_image'],complete['required_votes']), (3,9,6))
+        review = json.loads((self.dataset/'.vaporlock-review.json').read_text(encoding='utf-8'))
+        self.assertEqual((self.dataset/'classes.txt').read_text().splitlines(),['vehicle','person'])
+        for image in self.images.glob('*.png'):
+            rows = [line.split() for line in (self.labels/(image.stem+'.txt')).read_text().splitlines()]
+            geometry = {(int(cls), *map(float,coords)) for cls,*coords in rows}
+            expected = {(0,x,y,.25,.25) for x in (.25,.75) for y in (.25,.75)}
+            self.assertEqual(geometry,expected|{(1,.5,.5,.25,.25)})
+            evidence = review['annotation_evidence']['images/'+image.name]
+            self.assertEqual(evidence['support'],[9]*5)
+            self.assertEqual(evidence['required'],6)
+            self.assertFalse(evidence['rejected'])
+
     def test_three_models_accept_six_individual_hits_and_reject_five_at_minimum_runs(self):
         import onnx
         from onnx import TensorProto, helper

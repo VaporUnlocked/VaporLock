@@ -5,6 +5,16 @@ import sys
 from cloud_contract import CloudInputError
 
 
+CLOUD_TOOLS_HELP = 'Extract the matching Cloud-Tools-Addon ZIP beside the VaporLock folder, then reopen VaporLock.'
+CLOUD_CUDA_HELP = 'For .cloud CUDA, install both Cloud-Tools-Addon and Cloud-CUDA-Addon from the same release.'
+
+
+def packaged_tools_present():
+    from cloud_production import worker_root
+    root = worker_root()
+    return all((root / name).is_file() for name in ('VaporLockCloudTools.exe', 'inventory.json', 'components.json'))
+
+
 def component_roots(kind):
     if kind not in ('cpu', 'directml', 'cuda', 'train-cpu', 'train-cuda'):
         raise ValueError('Unknown .cloud dependency component.')
@@ -23,6 +33,8 @@ def component_roots(kind):
 def training_runtimes():
     def installed(kind):
         try:
+            if getattr(sys, 'frozen', False) and not packaged_tools_present():
+                return False
             return (component_roots(kind)[0] / 'torch/__init__.py').is_file()
         except (OSError, ValueError, RuntimeError):
             return False
@@ -31,8 +43,7 @@ def training_runtimes():
 
 def training_install_help(kind):
     if getattr(sys, 'frozen', False):
-        return ('Install the .cloud CUDA add-on or choose CPU.' if kind == 'train-cuda'
-                else 'Restore the .cloud CPU training component from the core package.')
+        return CLOUD_CUDA_HELP if kind == 'train-cuda' else CLOUD_TOOLS_HELP
     flag = '-CloudCUDA' if kind == 'train-cuda' else '-CloudCPU'
     return f'Run .\\BuildCommunity.ps1 {flag} -SkipNativeBuild from the VaporLock folder.'
 
@@ -57,8 +68,8 @@ def ready_for(provider):
     try:
         selected,common=component_roots(kind)
         if getattr(sys, 'frozen', False):
-            from cloud_production import worker_root
-            needed = [worker_root() / 'VaporLockCloudTools.exe', selected / 'inventory.json', common / 'inventory.json']
+            if not packaged_tools_present():return False
+            needed = [selected / 'inventory.json', common / 'inventory.json']
         else:
             command()  # fixed interpreter, not an environment-selected executable
             needed=[common/'numpy/__init__.py',Path(__file__).with_name('cloud_worker.py')]
@@ -94,6 +105,8 @@ def activate_common():
 def command(*, annotation=False):
     if getattr(sys, 'frozen', False):
         from cloud_production import invocation
+        if not packaged_tools_present():
+            raise CloudInputError(CLOUD_TOOLS_HELP)
         return invocation(annotation=annotation)
     root = Path(__file__).resolve().parents[1]
     # Windows venv python.exe is a redirector that creates another process.

@@ -43,6 +43,16 @@ public:
     using Events = std::function<void(const AppConfig&, bool, bool, AimTime, AimOutputStatus&)>;
     using CollectionObserver = std::function<void(const AppConfig&, std::uint64_t, bool, bool)>;
     using KeySampler = std::function<std::optional<vaporlock::mouse_host::InputState>(int, int, int)>;
+    using MotionReset = std::function<bool(std::uint64_t, std::wstring&)>;
+    using MotionStep = std::function<bool(std::uint64_t, double, double, double, double,
+                                          double&, double&, std::wstring&)>;
+
+    void useMotionPlanner(MotionReset reset, MotionStep step) {
+        std::lock_guard lock(m_mutex);
+        m_motionReset = std::move(reset);
+        m_motionStep = std::move(step);
+        m_motionNeedsReset = true;
+    }
 
     explicit AimOutputScheduler(Sink sink, Sampler sampler = {}, Events events = {}, CollectionObserver collection = {},
                                 KeySampler keySampler = {})
@@ -380,8 +390,76 @@ public:
                     if (filtered * error <= 0) return 0.0;
                     return std::copysign(std::min(std::abs(filtered * gain), std::abs(error)), error);
                 };
-                x = bounded(m_filteredX, errorX, m_config.assistanceX) * m_config.inputUnitsPerPixelX;
-                y = bounded(m_filteredY, errorY, m_config.assistanceY) * m_config.inputUnitsPerPixelY;
+                if (m_config.responseCurve == 2) {
+                    if (!m_motionReset || !m_motionStep
+                            || m_config.outputTransport == vaporlock::hardware::kVirtualXboxTransport) {
+                        m_status.fatalError = L"ABCurves is unavailable for this session. Restart with its motion worker.";
+                        cancelLocked();
+                        return;
+                    }
+                    if (m_motionNeedsReset) {
+                        const auto periodUs = static_cast<std::uint64_t>(
+                            std::ceil(1000000.0 / std::max(1, m_config.outputRate)));
+                        if (!m_motionReset(periodUs, m_status.fatalError)) { cancelLocked(); return; }
+                        m_motionNeedsReset = false;
+                        m_motionEpoch = now;
+                        m_motionAcceptedX = m_motionAcceptedY = 0;
+                    }
+                    const auto timeUs = std::chrono::duration_cast<std::chrono::microseconds>(now - m_motionEpoch).count();
+                    const double targetX = m_filteredX * m_config.movementGain * m_config.assistanceX * m_config.inputUnitsPerPixelX;
+                    const double targetY = m_filteredY * m_config.movementGain * m_config.assistanceY * m_config.inputUnitsPerPixelY;
+                    if (timeUs < 0 || !std::isfinite(targetX) || !std::isfinite(targetY)
+                            || !m_motionStep(static_cast<std::uint64_t>(timeUs), targetX, targetY,
+                                m_motionAcceptedX, m_motionAcceptedY, x, y, m_status.fatalError)
+                            || !std::isfinite(x) || !std::isfinite(y)) {
+                        if (m_status.fatalError.empty()) m_status.fatalError = L"ABCurves returned invalid motion.";
+                        cancelLocked();
+                        return;
+                    }
+                    m_motionAcceptedX = m_motionAcceptedY = 0;
+                    // A low-rate stream can spend longer evaluating its causal
+                    // plan. Recheck physical authority before any output so a
+                    // release during that calculation never emits a stale step.
+                    const AimInputs freshInput = m_sampler ? m_sampler(m_config) : sampleInputLocked();
+                    if (realtime) now = AimClock::now();
+                    m_lastInputs = freshInput;
+                    const bool freshQuickRelease = m_config.quickReleaseKey != 0 && freshInput.quickReleaseDown;
+                    const bool toggledOff = m_config.activationMode == 1 && freshInput.down && !input.down;
+                    if (toggledOff) m_toggle = false;
+                    m_wasDown = freshInput.down;
+                    if (m_config.motionCompensationActivationMode == 0 && !freshInput.compensationDown) {
+                        m_status.compensationActive = false;
+                        m_compensationWasDown = false;
+                        resetCompensationLocked();
+                    }
+                    const bool freshTarget = !realtime || (m_lastPublished != AimTime{} && now >= m_lastPublished
+                        && now - m_lastPublished <= std::chrono::milliseconds(m_config.outputMaxObservationAgeMs)
+                        && targetEligibleForOutput(m_target, m_config, now, m_width, m_height));
+                    if (!freshInput.valid || freshQuickRelease || toggledOff
+                            || (m_config.activationMode == 0 && !freshInput.down) || !freshTarget) {
+                        m_lastInputs = freshInput;
+                        m_status.inputAvailable = freshInput.valid;
+                        m_status.activationInputDown = freshInput.valid && freshInput.down;
+                        m_status.quickReleaseHeld = freshInput.valid && freshQuickRelease;
+                        m_status.authorized = m_status.active = m_status.compensationActive = false;
+                        m_status.reason = freshQuickRelease ? "quick-release-held" : !freshTarget
+                            ? "target-stale-missing-or-uncertain" : "activation-not-authorized";
+                        resetTrackingFilterLocked();
+                        resetCompensationLocked();
+                        if (!freshInput.valid) m_toggle = false;
+                        if (m_events) m_events(m_config, false, false, now, m_status);
+                        if (m_lastActive) submitLocked({}, freshInput);
+                        m_lastActive = false;
+                        return;
+                    }
+                    // A learned path may curve off its nominal target axis.
+                    // Explicitly disabled strengths must remain disabled.
+                    if (m_config.movementGain <= 0 || m_config.assistanceX <= 0) x = 0;
+                    if (m_config.movementGain <= 0 || m_config.assistanceY <= 0) y = 0;
+                } else {
+                    x = bounded(m_filteredX, errorX, m_config.assistanceX) * m_config.inputUnitsPerPixelX;
+                    y = bounded(m_filteredY, errorY, m_config.assistanceY) * m_config.inputUnitsPerPixelY;
+                }
                 // Smoothing and prediction can shape the approach. The last
                 // real anchor bounds the movement actually sent on each axis.
                 const auto measuredBound = [](double requested, double remaining) {
@@ -409,10 +487,13 @@ public:
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(compensationX)
             || !std::isfinite(compensationY) || !std::isfinite(magnitude)) { cancelLocked(); return; }
         const double limit = std::max(0.0, m_config.maxSpeed) * dt;
+        const double plannerDebtX = x, plannerDebtY = y;
+        bool motionSpeedLimited = false;
         if (magnitude > limit && magnitude > 0) {
             const double scale = limit / magnitude;
             x *= scale; y *= scale;
             compensationX *= scale; compensationY *= scale;
+            motionSpeedLimited = m_config.responseCurve == 2;
         }
         AimReport report;
         report.active = true;
@@ -434,6 +515,25 @@ public:
             report.stickY = static_cast<SHORT>(std::clamp(std::round(stickY), -32767.0, 32767.0));
         } else {
             const double signX = m_config.invertX ? -1 : 1, signY = m_config.invertY ? -1 : 1;
+            // The planner owns the unrestricted position debt. Only an active
+            // speed cap needs a native fractional budget so sub-count rates can
+            // eventually emit one count. Once unconstrained, clear that budget
+            // rather than counting the planner's residual a second time.
+            if (m_config.responseCurve == 2) {
+                if (!motionSpeedLimited || m_config.maxSpeed <= 0 || m_config.movementGain <= 0
+                        || m_config.assistanceX <= 0) m_remainderX = 0;
+                if (!motionSpeedLimited || m_config.maxSpeed <= 0 || m_config.movementGain <= 0
+                        || m_config.assistanceY <= 0) m_remainderY = 0;
+                const auto capBudget = [](double& fraction, double request, double referenceDebt) {
+                    if (fraction * request <= 0) { fraction = 0; return; }
+                    // A stationary sub-count reference cannot become a full
+                    // count merely because time passed under a speed cap.
+                    const double available = std::max(0.0, std::abs(referenceDebt) - std::abs(request));
+                    fraction = std::copysign(std::min(std::abs(fraction), available), fraction);
+                };
+                capBudget(m_remainderX, x * signX, plannerDebtX * signX);
+                capBudget(m_remainderY, y * signY, plannerDebtY * signY);
+            }
             // Hardware adapters transmit signed 16-bit deltas. Quantize within
             // that bound so the accepted-history record matches the wire report.
             const int stepLimit = vaporlock::hardware::usesHardwareTransport(m_config.outputTransport)
@@ -463,6 +563,14 @@ public:
                 // A stick-to-pixels calibration is environment dependent; don't
                 // pretend a normalized stick value is an observed displacement.
                 if (m_config.outputTransport != vaporlock::hardware::kVirtualXboxTransport) {
+                    if (m_config.responseCurve == 2 && !m_motionNeedsReset) {
+                        // Feed the real bounded, quantized, combined report back
+                        // exactly once. Keeping the same plan through constraints
+                        // avoids repeatedly restarting its initial stationary
+                        // interval; the worker reconciles every unsent count.
+                        m_motionAcceptedX = report.dx * (m_config.invertX ? -1.0 : 1.0);
+                        m_motionAcceptedY = report.dy * (m_config.invertY ? -1.0 : 1.0);
+                    }
                     m_history.push_back({now, report.dx * (m_config.invertX ? -1.0 : 1.0) / m_config.inputUnitsPerPixelX,
                                             report.dy * (m_config.invertY ? -1.0 : 1.0) / m_config.inputUnitsPerPixelY});
                     pruneHistoryLocked(now);
@@ -528,6 +636,8 @@ private:
         return ok;
     }
     void resetTrackingFilterLocked() {
+        m_motionNeedsReset = true;
+        m_motionAcceptedX = m_motionAcceptedY = 0;
         m_filteredX = m_filteredY = m_remainderX = m_remainderY = 0;
     }
     void resetCompensationLocked() {
@@ -602,6 +712,11 @@ private:
     Events m_events;
     CollectionObserver m_collection;
     KeySampler m_keySampler;
+    MotionReset m_motionReset;
+    MotionStep m_motionStep;
+    bool m_motionNeedsReset = true;
+    AimTime m_motionEpoch{};
+    double m_motionAcceptedX = 0, m_motionAcceptedY = 0;
 };
 
 bool submitWindowsAim(const AimReport& report, const AimInputs&, const AppConfig&, AimOutputStatus& status) {

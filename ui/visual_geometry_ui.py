@@ -53,6 +53,7 @@ class TargetingSample(QWidget):
         self.artwork = QImage(str(resource_root / "assets/targeting-sample.png"))
         self.body_bounds = self.silhouette_bounds(self.artwork)
         self.dragging = False
+        self.offset_diagram = None
         self.fit_capture = False
         self.displays = ()
         self.video_geometry = None
@@ -154,6 +155,10 @@ class TargetingSample(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self.offset_diagram is not None:
+            self.offset_diagram.paint(self, painter)
+            painter.end()
+            return
         frame, art, box, reference, scale = self.geometry_for_sample()
         painter.setClipRect(frame)
         painter.drawImage(art, self.artwork)
@@ -187,6 +192,11 @@ class TargetingSample(QWidget):
         self.picked.emit(*anchor_offsets(self.settings.anchor_mode, x, y))
 
     def mousePressEvent(self, event):
+        if self.offset_diagram is not None:
+            if event.button() == Qt.MouseButton.LeftButton and self.offset_diagram.bounds(self).contains(event.position()):
+                self.dragging = True
+                self.offset_diagram.pick(self, event.position())
+            return
         frame, _, box, _, _ = self.geometry_for_sample()
         if event.button() == Qt.MouseButton.LeftButton and frame.contains(event.position()) and box.contains(event.position()):
             self.dragging = True
@@ -194,7 +204,10 @@ class TargetingSample(QWidget):
 
     def mouseMoveEvent(self, event):
         if self.dragging and event.buttons() & Qt.MouseButton.LeftButton:
-            self.pick(event.position())
+            if self.offset_diagram is not None:
+                self.offset_diagram.pick(self, event.position())
+            else:
+                self.pick(event.position())
 
     def mouseReleaseEvent(self, event):
         self.dragging = False

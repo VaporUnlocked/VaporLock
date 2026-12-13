@@ -112,7 +112,10 @@ from motion_compensation import (
     valid_motion_identifier,
 )
 from local_control_api import DEFAULT_PORT, LocalControlApi, regenerate_token
-from model_discovery import discover_local_models
+from model_discovery import (
+    MODEL_SUFFIXES, NATIVE_MODEL_SUFFIXES, discover_local_models, reported_model_confidence,
+    required_model_provider, uses_saved_model_confidence,
+)
 from settings_guide import guide_path
 from interface_themes import CONTROL_DESK, CONTROL_DESK_COLORS, theme_stylesheet
 from engine_stream import EngineLineReader, OverlayFrameGate, PreviewFrameGate, native_observation_age_ms, native_tick_ms
@@ -480,6 +483,7 @@ class Settings:
     model_class_aliases: list[dict] = field(default_factory=list)
     exclusion_zones: list[dict] = field(default_factory=list)
     confidence: float = 0.55
+    use_model_confidence: bool = False
     nms_iou: float = 0.45
     nms_enabled: bool = True
     nms_class_agnostic: bool = False
@@ -691,34 +695,12 @@ class Settings:
     dataset_effects_exposure: bool = True
     dataset_effects_noise: bool = True
     dataset_effects_compression: bool = True
-    ultralytics_owner: str = ""
-    ultralytics_dataset: str = ""
-    ultralytics_key_protected: str = ""
-    ultralytics_annotation_model: str = ""
-    ultralytics_annotation_additional_models: list[str] = field(default_factory=list)
-    ultralytics_annotation_provider: str = "auto"
-    ultralytics_annotation_passes: int = 2
-    ultralytics_annotation_confidence: float = 0.55
-    ultralytics_annotation_iou: float = 0.85
-    ultralytics_annotation_nms_iou: float = 0.45
-    ultralytics_image_limit: int = 100
-    ultralytics_output_directory: str = ""
-    ultralytics_effects_enabled: bool = False
-    ultralytics_effects_extra_copies: bool = False
-    ultralytics_effects_copies: int = 1
-    ultralytics_effects_strength: str = "medium"
-    ultralytics_effects_blur: bool = True
-    ultralytics_effects_colour: bool = True
-    ultralytics_effects_exposure: bool = True
-    ultralytics_effects_noise: bool = True
-    ultralytics_effects_compression: bool = True
     dataset_export_val_split: float = 0.15
     dataset_review_approval_key: str = "enter"
     dataset_review_class_slots: list[int] = field(default_factory=lambda: list(range(9)))
     training_base_model: str = ""
     training_dataset: str = ""
     training_name: str = "vaporlock-training"
-    training_platform_project: str = ""
     training_epochs: int = 100
     training_imgsz: int = 640
     training_batch: str = "auto"
@@ -730,10 +712,7 @@ class Settings:
     training_lrf: float = 0.01
     training_weight_decay: float = 0.0005
     training_warmup_epochs: float = 3.0
-    training_close_mosaic: int = 10
-    training_cache: str = "disk"
     training_amp: bool = True
-    training_pretrained: bool = True
     training_cos_lr: bool = False
     training_seed: int = 0
     training_deterministic: bool = True
@@ -764,14 +743,13 @@ class Settings:
 
 
 def gpu_capture_route(settings: Settings, provider: str) -> bool:
-    return (provider in {"auto", "dml", "trt"} and Path(settings.model_path).suffix.lower() == ".onnx"
-            and (settings.capture_source == "window" or settings.capture_source == "desktop" and settings.monitor > 0))
+    suffix = Path(settings.model_path).suffix.lower()
+    compatible = suffix == ".vl" or suffix == ".onnx" and provider in {"auto", "dml", "trt"}
+    return compatible and (settings.capture_source == "window" or settings.capture_source == "desktop" and settings.monitor > 0)
 
 
 SETTING_ENUMS = {
-    "ultralytics_annotation_provider": ('auto','directml','cuda','cpu'),
     "dataset_effects_strength": ("mild", "medium", "strong"),
-    "ultralytics_effects_strength": ("mild", "medium", "strong"),
     "dataset_annotation_provider": ANNOTATION_BACKENDS,
     "provider": ("auto", "dml", "cuda", "trt", "cpu"),
     "resize_mode": ("letterbox", "stretch"),
@@ -790,14 +768,13 @@ SETTING_ENUMS = {
     "output_transport": ("mouse", "virtual-mouse", "virtual-xbox", "makcu-v1", "makcu-v2", "serial-hid-bridge", "kmbox-net", "kmbox-a"),
     "virtual_controller_mode": ("slot0-proxy", "separate"),
     "virtual_controller_stick": ("left", "right"),
-    "response_curve": ("linear", "quadratic"),
+    "response_curve": ("linear", "quadratic", "abcurves"),
     "aim_reference": ("capture-center", "crosshair-offset"),
     "motion_compensation_activation_mode": ("hold", "click", "constant", "automatic"),
     "motion_compensation_mode": ("preset", "automatic", "combined"),
     "desktop_overlay_layout": ("minimal", "standard", "diagnostics"),
     "desktop_overlay_palette": ("vapor", "contrast"),
     "dataset_review_approval_key": ("enter", "space"),
-    "training_cache": ("disk", "ram", "false"),
     "training_optimizer": ("auto", "SGD", "Adam", "AdamW", "RMSProp"),
 }
 
@@ -1081,7 +1058,10 @@ class InitializationWizard(QDialog):
         }
 
 
-class ConfigSlider(QSlider):
+from settings_208_style import ReferenceSlider
+
+
+class ConfigSlider(ReferenceSlider):
     """Allow selected compact sliders to pass wheel input to their scroll area."""
 
     def __init__(self, orientation: Qt.Orientation, parent: QWidget | None = None) -> None:
@@ -1257,7 +1237,8 @@ class FittedPreview(QWidget):
         width = max(1, self.contentsRect().width())
         frame = self.canvas._frame.size()
         if frame.isEmpty():
-            size = QSize(width, max(120, min(self.height_limit or 310, int(width * 0.65))))
+            limit = self.height_limit or 310
+            size = QSize(width, max(min(120, limit), min(limit, int(width * 0.65))))
         else:
             max_height = self.height_limit or max(132, self.screen().availableGeometry().height() * 3 // 5)
             size = frame.scaled(QSize(width, max_height), Qt.AspectRatioMode.KeepAspectRatio)
@@ -2682,6 +2663,11 @@ class EngineBridge(QObject):
         return self.active and self._has_telemetry
 
     @property
+    def session_uses_saved_model_confidence(self) -> bool:
+        return bool(self.active and self._settings and uses_saved_model_confidence(
+            self._settings.model_path, self._settings.use_model_confidence))
+
+    @property
     def observe_only(self) -> bool:
         return self._observe_only
 
@@ -2762,6 +2748,9 @@ class EngineBridge(QObject):
 
     @staticmethod
     def candidate_providers(settings: Settings) -> list[str]:
+        required = required_model_provider(settings.model_path)
+        if required:
+            return [required]
         if settings.provider == "auto":
             # DML is the universal default for an actual model workload.
             # CUDA remains selectable manually and is never downloaded or
@@ -2823,6 +2812,15 @@ class EngineBridge(QObject):
 
     def apply_live_setting(self, field: str, value: object) -> bool:
         """Mirror a safe setting into the running native session, if any."""
+        if field == "response_curve" and (value == "abcurves" or
+                (self._settings is not None and self._settings.response_curve == "abcurves")):
+            return False
+        # Confidence source is selected at launch. Keep the running session's
+        # mode separate from profile edits made while its capture is active.
+        if field == "use_model_confidence" or (
+            field == "confidence" and self.session_uses_saved_model_confidence
+        ):
+            return False
         if field == "true_capture_enabled" and type(value) is not bool:
             return False
         if field == "desktop_overlay_visible":
@@ -2950,17 +2948,17 @@ class EngineBridge(QObject):
         if settings.model_path:
             model = resolve_product_path(settings.model_path)
             if not model.is_file():
-                self.message.emit("The selected model file is unavailable. Choose an existing .onnx or .cloud file.")
+                self.message.emit("The selected model file is unavailable. Choose an existing .onnx, .vl or .cloud file.")
                 self.state_changed.emit("Stopped")
                 self.startup_rejected.emit()
                 return
-            if model.suffix.lower() not in (".onnx", ".cloud"):
-                self.message.emit("Choose an ONNX (.onnx) or VaporLock (.cloud) model.")
+            if model.suffix.lower() not in MODEL_SUFFIXES:
+                self.message.emit("Choose an ONNX (.onnx), VaporLock detector (.vl) or VaporLock Cloud (.cloud) model.")
                 self.state_changed.emit("Stopped")
                 self.startup_rejected.emit()
                 return
             if settings.require_native_pixels and model.suffix.lower() == ".cloud":
-                self.message.emit("Require 1:1 model input is available for ONNX models. Choose ONNX or turn it off under Model interpretation.")
+                self.message.emit("Require 1:1 model input needs a local ONNX or .vl model. Turn it off under Model interpretation to use a cloud model.")
                 self.state_changed.emit("Stopped")
                 self.startup_rejected.emit()
                 return
@@ -3003,7 +3001,19 @@ class EngineBridge(QObject):
         api_observations: bool = False,
         *, executable: Path | None = None, notify=None, true_capture_directory: Path | None = None,
     ) -> list[str]:
-        from virtual_mouse_component import library_path
+        motion_worker = None
+        if settings.response_curve == "abcurves" and not observe_only:
+            if settings.output_transport == "virtual-xbox":
+                raise ValueError("ABCurves supports pointer output. Choose Linear or Quadratic for Xbox stick output.")
+            candidates = [COMPONENT_ROOT / "VaporLockMotionTools.exe"]
+            if not getattr(sys, "frozen", False):
+                candidates += [
+                    ROOT / "build/abcurves-motion/VaporLockMotionTools.exe",
+                    ROOT / "build/abcurves-motion/dist/VaporLockMotionTools.exe",
+                ]
+            motion_worker = next((path for path in candidates if path.is_file()), None)
+            if motion_worker is None:
+                raise ValueError("The ABCurves motion worker is missing. Build or repair the motion helper before starting this mode.")
         validate_batch3(asdict(settings))
         if not (valid_frame_rate(settings.capture_fps, allow_source_rate=True) and valid_frame_rate(settings.inference_fps)):
             raise ValueError("Capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
@@ -3028,8 +3038,11 @@ class EngineBridge(QObject):
             and settings.virtual_controller_mode == "slot0-proxy"
             else settings.controller_slot
         )
+        confidence_args = (["--use-model-confidence"]
+                           if uses_saved_model_confidence(settings.model_path, settings.use_model_confidence)
+                           else ["--confidence", str(settings.confidence)])
         args = [
-            "--headless", "--confidence", str(settings.confidence), "--nms-iou", str(settings.nms_iou),
+            "--headless", *confidence_args, "--nms-iou", str(settings.nms_iou),
             "--model-output-format", settings.model_output_format,
             "--model-coordinate-units", settings.model_coordinate_units,
             "--provider", provider,
@@ -3076,7 +3089,6 @@ class EngineBridge(QObject):
             "--event-action-mode", settings.event_action_mode, "--event-action-button", settings.event_action_button,
             "--event-action-cooldown-ms", str(settings.event_action_cooldown_ms),
             "--output-transport", settings.output_transport,
-            "--virtual-mouse-library", str(library_path(ROOT)),
             "--virtual-controller-mode", settings.virtual_controller_mode,
             "--virtual-controller-stick", settings.virtual_controller_stick,
             "--virtual-controller-strength", str(settings.virtual_controller_strength),
@@ -3095,6 +3107,8 @@ class EngineBridge(QObject):
             "--dataset-max-images", str(settings.dataset_max_images), "--dataset-max-mib", str(settings.dataset_max_mib),
             "--segmentation-mask-limit", str(settings.segmentation_mask_limit), "--segmentation-mask-threshold", str(settings.segmentation_mask_threshold),
         ]
+        if motion_worker is not None:
+            args.extend(("--abcurves-worker", str(motion_worker.resolve())))
         if settings.dataset_capture_width or settings.dataset_capture_height:
             args.extend(("--dataset-capture-width", str(settings.dataset_capture_width),
                          "--dataset-capture-height", str(settings.dataset_capture_height)))
@@ -3203,7 +3217,7 @@ class EngineBridge(QObject):
                     missing = "The native CPU engine needs ONNX Runtime. Run BuildCommunity.ps1 to build it."
                 elif not getattr(sys, "frozen", False) and provider == "cuda":
                     missing = "CUDA needs the native CPU/CUDA engine and its matching runtime. Run BuildCommunity.ps1 and refresh CUDA in Model Library."
-                if self._settings.provider != "auto":
+                if self._settings.provider != "auto" or required_model_provider(self._settings.model_path):
                     self.message.emit(missing)
                     self.state_changed.emit("Stopped")
                     self._release_manual_lock_event()
@@ -3539,7 +3553,7 @@ class EngineBridge(QObject):
                 self._last_error = str(payload.get("message", "Native engine error"))
                 self._fatal_error = payload.get("type") == "output-error"
                 self.message.emit(self._last_error)
-            elif payload.get("type") in {"output", "notice"}:
+            elif payload.get("type") in {"output", "notice", "motion"}:
                 self.message.emit(str(payload.get("message", "Output transport ready.")))
         if self.process.bytesAvailable():
             # A continuous stream must not postpone painting until the pipe is
@@ -3692,17 +3706,12 @@ class SecondarySettingsTabs(QFrame):
         self.refresh_geometry()
 
 
-class WorkspaceBackdrop(QWidget):
-    """Paint the navy gradient behind the Control Desk."""
+from settings_208_style import VaporBackdrop
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0, QColor("#111c2a"))
-        gradient.setColorAt(1, QColor("#070d16"))
-        painter.fillRect(self.rect(), gradient)
-        painter.end()
-        super().paintEvent(event)
+
+class WorkspaceBackdrop(VaporBackdrop):
+    """Cached reference vapor, yielding animation while capture is active."""
+
 
 
 PAGE_TITLES = {
@@ -3738,6 +3747,8 @@ class ControlCenter(QMainWindow):
 
     def __init__(self, *, live_resources=None) -> None:
         super().__init__()
+        from settings_208_style import install_reference_fonts
+        install_reference_fonts(QApplication.instance())
         if _NATIVE_INJECTION is not None:
             from vlui_denied_services import DeniedNativeServices
             if type(_NATIVE_INJECTION.services) is not DeniedNativeServices:
@@ -3814,12 +3825,12 @@ class ControlCenter(QMainWindow):
             9: lambda: self.hotkey_load_profile(3),
             10: self.open_setup_and_calibration,
         }
-        self.setWindowTitle("VaporLock · Control Desk")
+        self.setWindowTitle("VaporLock")
         icon_path = product_icon_path()
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
         work_area=self.screen().availableGeometry()
-        self.resize(max(640,work_area.width()-16),max(480,work_area.height()-48))
+        self.resize(min(1100, max(620, work_area.width()-16)), min(650, max(460, work_area.height()-48)))
         self.setMinimumSize(min(620, work_area.width()-16), min(460, work_area.height()-48))
         # Responsive child layouts must not leave QMainWindow with the former
         # landscape minimum after the chrome reflows for portrait/DPI changes.
@@ -3899,13 +3910,20 @@ class ControlCenter(QMainWindow):
         self._live_close = NativeCloseOwner(self)
         from control_fit import install_control_fit
         install_control_fit()
+        from settings_208_layout import install_settings_layout
+        reference = install_settings_layout(self, self._settings208_routes)
+        reference.routeRequested.connect(self.show_page)
+        reference.searchChanged.connect(lambda text: self._settings208_pages.filter(text))
+        reference.aimPreviewRequested.connect(lambda visible: self._settings208_pages.toggle_preview(visible))
+        self._settings208_backdrop = self.workspace_root
+        self.show_page('settings208.aim')
 
     def build_shell(self) -> None:
         self.workspace_root = WorkspaceBackdrop()
         self.workspace_root.setObjectName("root")
         self.setCentralWidget(self.workspace_root)
         layout = QVBoxLayout(self.workspace_root)
-        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
         top = QFrame()
@@ -3930,7 +3948,7 @@ class ControlCenter(QMainWindow):
         name = QLabel("VaporLock")
         name.setObjectName("monitoringBrand")
         wordmark.addWidget(name)
-        self.desk_brand_subtitle = QLabel("COMMUNITY · CONTROL DESK")
+        self.desk_brand_subtitle = QLabel("COMMUNITY")
         self.desk_brand_subtitle.setObjectName("deskBrandSubtitle")
         wordmark.addWidget(self.desk_brand_subtitle)
         brand_row.addLayout(wordmark)
@@ -3992,7 +4010,7 @@ class ControlCenter(QMainWindow):
         layout.addWidget(top)
 
         # The command menu and Overview reuse the same native session controls.
-        self.header_page = QLabel("Control Desk", top)
+        self.header_page = QLabel("VaporLock", top)
         self.header_page.hide()
         self.status = QLabel("READY", top)
         self.status.hide()
@@ -4056,10 +4074,11 @@ class ControlCenter(QMainWindow):
         if overview_changed:
             self.setProperty("deskCompactOverview", compact_overview)
         self.update_header_density()
-        self.update_navigation_density()
+        if getattr(self, '_settings208_layout', None) is None:
+            self.update_navigation_density()
         page = self.stack.currentWidget()
         if page is not None:
-            if self.current_page == "overview" and overview_changed:
+            if self.current_page == "overview":
                 self._desk_overview.reflow()
             if changed or overview_changed:
                 self.reflow_page_columns(page)
@@ -4073,6 +4092,10 @@ class ControlCenter(QMainWindow):
             metrics.arrange()
 
     def update_header_density(self) -> None:
+        reference = getattr(self, '_settings208_layout', None)
+        if reference is not None:
+            reference.arrange()
+            return
         from control_fit import header_combo_size
 
         for combo, fixed_captions in (
@@ -4222,6 +4245,10 @@ class ControlCenter(QMainWindow):
         return button
 
     def update_navigation_density(self) -> None:
+        reference = getattr(self, '_settings208_layout', None)
+        if reference is not None:
+            reference.arrange()
+            return
         rail = (not self.property("deskPortrait") and self.width() >= 1120
                 and self._workspace_shell_layout.indexOf(self.navigation_deck) >= 0)
         if rail:
@@ -4490,6 +4517,9 @@ class ControlCenter(QMainWindow):
             combo.setEnabled(True)
             combo.setCurrentIndex(selected)
         combo.blockSignals(False)
+        layout = getattr(self, '_settings208_layout', None)
+        if layout is not None:
+            layout.refresh_profile()
 
     @tuning_guard
     def quick_switch_profile(self, index: int) -> None:
@@ -4514,7 +4544,8 @@ class ControlCenter(QMainWindow):
         from monitoring_styles import monitoring_stylesheet
         palette = appearance_palette(self.ui_appearance, True)
         stylesheet = (scaled_native_stylesheet(ui_stylesheet(self.ui_appearance, True), scale)
-                      + monitoring_stylesheet(self.ui_appearance, palette, scale))
+                      + monitoring_stylesheet(self.ui_appearance, palette, scale)
+                      + __import__('settings_208_style').reference_stylesheet(scale))
         if self.styleSheet() != stylesheet:
             self.setStyleSheet(stylesheet)
         self.refresh_session_cockpit()
@@ -4562,6 +4593,9 @@ class ControlCenter(QMainWindow):
             coordinator.refresh_theme()
             coordinator._size_command_row()
 
+        reference = getattr(self, '_settings208_layout', None)
+        if reference is not None:
+            reference.refresh_scale()
         self.update_header_density()
 
     def capture_interface_copy(self, *, reset: bool = False) -> None:
@@ -4617,9 +4651,9 @@ class ControlCenter(QMainWindow):
             if source_title:
                 kicker.setText(f"VAPOR LOCK / {self.t(str(source_title)).upper()}")
         self.header_page.setText(self.t(PAGE_TITLES.get(self.current_route, "Control Center")))
-        self.setWindowTitle(f"VaporLock · {self.t('Control Desk')}")
+        self.setWindowTitle("VaporLock")
         self.community_link.setText(
-            f'<a style="color:{CONTROL_DESK_COLORS["cobalt"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>'
+            f'<a style="color:{CONTROL_DESK_COLORS["baby"]}" href="https://discord.gg/eWVvtuRz4T">{self.t("Community").upper()}</a>'
         )
         self.update_profile_summary()
         self.status.setText(self.localized_engine_state(self._last_engine_state).upper())
@@ -4637,14 +4671,6 @@ class ControlCenter(QMainWindow):
         if hasattr(self, "dataset_effects_target"):
             from annotation_suite_ui import refresh_local_target
             refresh_local_target(self)
-        if hasattr(self, 'ultralytics_run_summary'):
-            from annotation_suite_ui import refresh_run_summary
-            from annotation_progress import refresh_activity
-            refresh_run_summary(self);refresh_activity(self)
-            result=getattr(self,'_ultralytics_result_payload',None)
-            if result:
-                from annotation_suite_ui import cloud_event
-                cloud_event(self,result,'',replay=True)
         for name in ('activity_hub', 'training_curves', 'inference_gpu_controls'):
             if hasattr(self,name): getattr(self,name).retranslate()
         cloud_suite=getattr(self,'_cloud_suite',None)
@@ -4717,6 +4743,8 @@ class ControlCenter(QMainWindow):
         self.model_quick_switch.setModel(self.model_library.model())
         self.model_quick_switch.setCurrentIndex(self.model_library.currentIndex())
         self.model_quick_switch.blockSignals(False)
+        from settings_208_pages import install_settings_pages
+        install_settings_pages(self)
         for page in self.pages.values():
             self.stack.addWidget(page)
         self._numeric_registry.seal(self.stack)
@@ -4730,9 +4758,8 @@ class ControlCenter(QMainWindow):
         for name in ('annotation_assist','observation_sharing'):
             controller=getattr(self,name,None)
             if controller:controller.dispose()
-        worker_status = {name: getattr(self, name).text() for name in ("dataset_worker_status", "dataset_backend_status", "ultralytics_worker_status", "ultralytics_backend_status", "ultralytics_output_status", "training_status", "training_runtime_status") if hasattr(self, name)}
+        worker_status = {name: getattr(self, name).text() for name in ("dataset_worker_status", "dataset_backend_status", "training_status", "training_runtime_status") if hasattr(self, name)}
         log_text = self.log_view.toPlainText() if hasattr(self, "log_view") else ""
-        frame = self._last_preview_frame if not self._last_preview_frame.isNull() else (self.preview_view._frame if hasattr(self, "preview_view") else QImage())
         tab_indices = {key: [tabs.currentIndex() for tabs in page.findChildren(SecondarySettingsTabs)] for key, page in self.pages.items()}
         scrolls = {key: page.verticalScrollBar().value() for key, page in self.pages.items() if isinstance(page, QScrollArea)}
         if self._benchmark_active or self._validation_active:
@@ -4745,17 +4772,24 @@ class ControlCenter(QMainWindow):
             self.stack.removeWidget(page)
             page.deleteLater()
         self.build_pages()
+        reference = getattr(self, '_settings208_layout', None)
+        if reference is not None:
+            reference.set_routes(self._settings208_routes)
         self.sync_background_controls()
         for name, text in worker_status.items():
             if hasattr(self, name):
                 getattr(self, name).setText(text)
         self.capture_interface_copy()
         self.apply_interface_language()
-        self.show_page(route)
+        self._settings208_pages.restore_after_rebuild(route)
         self.log_view.setPlainText(log_text)
+        if not self.settings.preview_enabled:
+            self.clear_preview()
+        else:
+            self.refresh_preview_status()
         for attribute in ("preview_view", "policy_preview_view"):
             if hasattr(self, attribute):
-                getattr(self, attribute).set_frame(frame)
+                getattr(self, attribute).set_frame(self._last_preview_frame)
         for key, page in self.pages.items():
             for tabs, index in zip(page.findChildren(SecondarySettingsTabs), tab_indices.get(key, [])):
                 tabs.setCurrentIndex(index)
@@ -4790,7 +4824,7 @@ class ControlCenter(QMainWindow):
             self.language_choice.findData(language.itemData(index))))
         self.language_choice.currentIndexChanged.connect(lambda _index: language.setCurrentIndex(
             language.findData(self.ui_language)))
-        self.setting(preferences.body, "Display language", "Language used in the Control Desk and settings guide.", language)
+        self.setting(preferences.body, "Display language", "Language used in VaporLock and its settings guide.", language)
 
         help_card=TaskCard('Help & setup','book')
         interface_outer.addWidget(help_card)
@@ -4895,7 +4929,9 @@ class ControlCenter(QMainWindow):
         from video_input_ui import CaptureSourceControls
         source = self.capture_input = CaptureSourceControls(self, layout)
         source.window.currentIndexChanged.connect(self.refresh_session_cockpit)
-        monitor = QComboBox()
+        from settings_208_choices import PanelCombo
+        monitor = source.monitor = PanelCombo()
+        monitor.setAccessibleName(self.t("Capture display"))
         monitor.addItem("Virtual desktop (compatibility capture)", 0)
         for index, screen in enumerate(QGuiApplication.screens(), start=1):
             size = screen.size()
@@ -5076,13 +5112,14 @@ class ControlCenter(QMainWindow):
         if not hasattr(self, "gpu_capture_hint"):
             return
         settings = self.settings
-        available = gpu_capture_route(settings, settings.provider)
+        provider = required_model_provider(settings.model_path) or settings.provider
+        available = gpu_capture_route(settings, provider)
         self.gpu_capture_control.setEnabled(available)
         if self.gpu_capture_control.isChecked() != settings.gpu_capture:
             self.gpu_capture_control.setChecked(settings.gpu_capture)
         if not available:
-            detail = "Choose an ONNX model with Automatic, DirectML or TensorRT RTX and capture a single display or window."
-        elif settings.provider == "trt" and not settings.cuda_preprocess:
+            detail = "Choose a .vl or compatible ONNX model and capture a single display or window."
+        elif provider == "trt" and not settings.cuda_preprocess:
             detail = "Enable GPU preprocessing for TensorRT RTX to receive frames on the GPU."
         elif settings.capture_privacy_masks or (settings.capture_source == "desktop" and settings.crosshair_enabled):
             detail = "Hidden areas and crosshair matching require standard capture. Diagnostics shows the path in use."
@@ -5090,6 +5127,8 @@ class ControlCenter(QMainWindow):
             detail = "On the next start, compatible models receive GPU frames. Preview and training collection can still copy the pixels they need."
         elif settings.true_capture_enabled:
             detail = "Compatible models receive GPU frames on the next start. True Capture reads back qualifying frames for saving."
+        elif required_model_provider(settings.model_path) == "dml":
+            detail = "On the same GPU, .vl can resize a frame to the model input. Require 1:1 model input uses the original capture dimensions."
         else:
             detail = "Applies on the next start. Matching-size float models on the capture GPU can skip the CPU copy. Diagnostics shows the path in use."
         self.gpu_capture_hint.setText(self.t(detail))
@@ -5159,7 +5198,7 @@ class ControlCenter(QMainWindow):
         browse.setProperty('missionIcon', 'folder')
         row.addWidget(self.model_path, 1)
         library_action_row.addWidget(self._tuning_lock.wrap(browse))
-        self.setting(layout, "Detection model", "A local ONNX or .cloud file. A model is optional only for the built-in test signal.", control)
+        self.setting(layout, "Detection model", "A local .onnx, .vl or .cloud file. A model is optional only for the built-in test signal.", control)
         layout=execution_card.body
         provider_control = QWidget()
         provider_layout = QHBoxLayout(provider_control)
@@ -5181,7 +5220,7 @@ class ControlCenter(QMainWindow):
         self.acceleration_detail = QLabel()
         self.acceleration_detail.setObjectName("detail")
         self.acceleration_detail.setWordWrap(True)
-        self.setting(layout, "Inference provider", "Automatic prefers DirectML. ONNX can fall back to CPU; .cloud uses the chosen provider without silent fallback. .cloud supports CPU, DirectML and CUDA; TensorRT is ONNX-only.", provider_control)
+        self.setting(layout, "Inference provider", "Automatic prefers DirectML. .vl uses DirectML. ONNX can fall back to CPU. .cloud uses the chosen CPU, DirectML or CUDA provider. TensorRT is ONNX-only.", provider_control)
         layout.addWidget(self.acceleration_detail)
         native_replay = QCheckBox("Enable TensorRT RTX native replay")
         native_replay.setObjectName("trtNativeGraphChoice")
@@ -5199,6 +5238,13 @@ class ControlCenter(QMainWindow):
         add_gpu_controls(self, execution_details.body, provider)
         self.refresh_acceleration_controls()
         layout=interpretation_card.body
+        self.model_confidence_choice = QCheckBox("Use value saved in the model")
+        self.model_confidence_choice.setObjectName("useModelConfidence")
+        self.model_confidence_choice.toggled.connect(lambda enabled: self.change("use_model_confidence", enabled))
+        self.setting(layout, "Detection confidence source",
+                     "For a .vl model, use its saved cutoff when the next session starts. The manual cutoff is kept in this profile.",
+                     self.model_confidence_choice)
+        self.refresh_model_confidence_control()
         resize = QComboBox()
         resize.addItem("Letterbox (preserve aspect ratio)", "letterbox")
         resize.addItem("Stretch to model input", "stretch")
@@ -5241,15 +5287,16 @@ class ControlCenter(QMainWindow):
         inspect = QWidget()
         inspect_row = QHBoxLayout(inspect)
         inspect_row.setContentsMargins(0, 0, 0, 0)
-        self.model_inspection = QLabel("Inspect ONNX session details or .cloud file integrity and architecture. Use Observe to check live behavior.")
+        self.model_inspection = QLabel("Inspect native model details or .cloud file integrity and architecture. Use Observe to check live behavior.")
         self.model_inspection.setObjectName("detail")
+        self.model_inspection.setTextFormat(Qt.TextFormat.PlainText)
         self.model_inspection.setWordWrap(True)
         details_card.body.addWidget(self.model_inspection)
         inspect_button = QPushButton("Inspect")
         inspect_button.setProperty('missionIcon', 'search')
         inspect_button.clicked.connect(self.inspect_model)
         inspect_row.addWidget(inspect_button)
-        inspect_button.setToolTip('ONNX: inspects native session details. .cloud: checks file integrity and architecture. Capture stays stopped.')
+        inspect_button.setToolTip('Inspects local model details, including the saved confidence for .vl files. Capture stays stopped.')
         actions_flow.addWidget(self._tuning_lock.wrap(inspect_button))
         inspect.deleteLater()
         validation = QWidget()
@@ -5311,8 +5358,10 @@ class ControlCenter(QMainWindow):
     def _build_detection_controls(self, layout: QVBoxLayout) -> QVBoxLayout:
         from mission_layout import TaskDetails
 
-        confidence, _ = self._desk_number("Detection confidence", "Discard detections below this confidence.",
-                                           "confidence", 0.01, 0.99, 2)
+        confidence, self._manual_confidence_editor = self._desk_number(
+            "Detection confidence", "Discard detections below this confidence.",
+            "confidence", 0.01, 0.99, 2)
+        self.refresh_model_confidence_control()
         layout.addWidget(confidence)
         filters_advanced = TaskDetails("Advanced detection · NMS, class filters & per-class rules")
         layout.addWidget(filters_advanced)
@@ -5554,8 +5603,19 @@ class ControlCenter(QMainWindow):
         return page
 
     def fit_overview_preview(self) -> None:
+        if getattr(self, 'current_route', '') == 'settings208.capture':
+            reference = getattr(self, '_settings208_pages', None)
+            page = reference.pages.get('settings208.capture') if reference is not None else None
+            helper = getattr(page, 'capture_panel', None)
+            if helper is not None: helper.queue()
+            return
+        reference = getattr(self, '_settings208_pages', None)
+        if reference is not None:
+            reference.size_legacy_preview()
         fitted = getattr(self, "_fitted_preview", None)
-        if fitted is not None:
+        # Once adopted, the live dock owns the canvas height in every orientation.
+        dock = getattr(self, '_settings208_aim_preview', None)
+        if fitted is not None and fitted.parentWidget() is not dock:
             limit = None
             if self.current_page == "overview":
                 if self.property("deskCompactOverview"):
@@ -5567,6 +5627,16 @@ class ControlCenter(QMainWindow):
                 fitted.fit_frame()
 
     def update_live_preview_placement(self) -> None:
+        reference = getattr(self, '_settings208_pages', None)
+        if self.current_route == 'settings208.capture':
+            if reference is not None:
+                page = reference.pages['settings208.capture']
+                page.ensure_content()
+                page.place_preview()
+                return
+        if reference is not None:
+            reference.place_legacy_preview()
+            return
         shell = self._shared_preview_shell
         if self.current_page == "overview":
             if self._overview_preview_slot.indexOf(shell) < 0:
@@ -5959,15 +6029,15 @@ class ControlCenter(QMainWindow):
         self.virtual_mouse_opt_in_checkbox = virtual_mouse_opt_in
         virtual_mouse_opt_in.setChecked(self.settings.virtual_mouse_opt_in)
         virtual_mouse_opt_in.toggled.connect(lambda state: self.change("virtual_mouse_opt_in", state))
-        self.setting(mouse_options.body, "Virtual mouse opt-in", "Disabled by default. This route uses an administrator-installed local input driver so compatible software receives driver-level relative movement instead of Windows synthetic input.", virtual_mouse_opt_in)
+        self.setting(mouse_options.body, "Virtual mouse opt-in", "Disabled by default. This uses the locally installed FakerInput virtual mouse device.", virtual_mouse_opt_in)
         self.virtual_mouse_install_button = QPushButton("Install virtual mouse component")
         self.virtual_mouse_install_button.clicked.connect(self.install_virtual_mouse_component)
-        self.setting(mouse_options.body, "Virtual mouse component", "Import the official Interception package and install its driver with Windows administrator approval. Restart Windows after installation.", self.virtual_mouse_install_button)
+        self.setting(mouse_options.body, "Virtual mouse component", "Install the signed FakerInput 0.1.1 x64 package with Windows administrator approval.", self.virtual_mouse_install_button)
         self.virtual_mouse_remove_button = QPushButton("Remove")
         self.virtual_mouse_remove_button.setAccessibleName(self.t("Remove virtual mouse component"))
         self.virtual_mouse_remove_button.setObjectName("dangerButton")
         self.virtual_mouse_remove_button.clicked.connect(self.remove_virtual_mouse_component)
-        self.setting(mouse_options.body, "Virtual mouse component removal", "Removes the shared Interception mouse and keyboard driver. Other applications using it will be affected. Administrator approval and a Windows restart are required.", self.virtual_mouse_remove_button)
+        self.setting(mouse_options.body, "Virtual mouse component removal", "Removes the shared FakerInput driver with Windows administrator approval. Other applications using it will be affected.", self.virtual_mouse_remove_button)
         self.virtual_mouse_removal_status = QLabel("")
         self.virtual_mouse_removal_status.setWordWrap(True)
         mouse_options.body.addWidget(self.virtual_mouse_removal_status)
@@ -6018,7 +6088,7 @@ class ControlCenter(QMainWindow):
         serial_port.setPlaceholderText("COM3")
         serial_port.editingFinished.connect(lambda: self.change("hardware_serial_port", serial_port.text().strip()))
         self.setting(hardware_settings, "Serial port", "Required for MAKCU and Vapor Lock HID bridge output. Use the Windows COM port assigned to the connected device.", serial_port)
-        self.setting(hardware_settings, "Serial baud rate", "Used for the selected serial device. MAKCU legacy firmware commonly uses 115200; use the device's configured rate when it differs.", self.range("hardware_serial_baud", 1200, 1000000, 0))
+        self.setting(hardware_settings, "Serial baud rate", "Use 115200 for the USB bridge or the configured rate for MAKCU.", self.range("hardware_serial_baud", 1200, 4000000, 0))
         kmbox_address = QLineEdit(self.settings.kmbox_net_address)
         kmbox_address.setProperty('guideField', 'kmbox_net_address')
         kmbox_address.setPlaceholderText("192.168.2.88")
@@ -6094,10 +6164,12 @@ class ControlCenter(QMainWindow):
         curve = QComboBox()
         curve.addItem("Linear", "linear")
         curve.addItem("Quadratic precision", "quadratic")
+        curve.addItem("ABCurves continuous", "abcurves")
+        self.response_curve_combo = curve
         curve.setCurrentIndex(max(0, curve.findData(self.settings.response_curve)))
         curve.currentIndexChanged.connect(lambda index: self.change("response_curve", str(curve.itemData(index))))
         self._discrete_registry.register('discrete.response_curve.1', 'response_curve', curve)
-        self.setting(safeguards, "Response curve", "Quadratic response reduces small corrections while retaining larger pan commands.", self.feature_control(curve))
+        self.setting(safeguards, "Response curve", "ABCurves plans continuous pointer motion in 32 ms blocks and can pause before moving. Pointer units use a 1:1 count approximation. Switching this mode applies next session. Xbox stick output uses Linear or Quadratic.", self.feature_control(curve))
         invert_x = QCheckBox("Invert horizontal output")
         invert_x.setChecked(self.settings.invert_x)
         invert_x.toggled.connect(lambda state: self.change("invert_x", state))
@@ -6531,9 +6603,9 @@ class ControlCenter(QMainWindow):
         return page
 
     def dataset_page(self) -> QWidget:
-        page, layout = self.new_page("Training Data", "Collect source frames, create reviewable labels, build a YOLO dataset, and optionally train a local model without leaving Vapor Lock.")
-        tabs = self.settings_tabs(layout, "Collection", "Annotation Suite", "Ultralytics", "Review", minimum_height=360,
-                                  owner_attribute="training_data_tabs")
+        page, layout = self.new_page("Training Data", "Collect images, review annotations, build datasets, and train a local detector.")
+        tabs = self.settings_tabs(layout, "Collection", "Annotation Suite", "Training", "Review",
+                                  minimum_height=360, owner_attribute="training_data_tabs")
         from control_desk_ui import card as desk_card, label as desk_label, link
         from mission_layout import ActionFlow, TaskColumns, TaskCard
         workflows = QGridLayout()
@@ -6708,7 +6780,7 @@ class ControlCenter(QMainWindow):
         self.setting(annotation, "NMS overlap threshold", "Suppress duplicate boxes in annotation results. Lower values remove more overlaps. Different classes remain separate.", self.range("dataset_annotation_nms_iou", 0.01, 0.99, 2))
         from batch7_ui import add_annotation_mode
         add_annotation_mode(self,annotation)
-        from annotation_suite_ui import add_effects_controls, add_ultralytics_tab
+        from annotation_suite_ui import add_effects_controls
         add_effects_controls(self, annotation_effects.body, 'dataset')
         from mission_layout import WrappedPath
         source_note=WrappedPath(self.settings.dataset_directory or str(ROOT/'datasets'))
@@ -6725,11 +6797,11 @@ class ControlCenter(QMainWindow):
         self.setting(archive, "Validation split", "Fraction of annotated images placed in the validation split when the archive is built.", self.range("dataset_export_val_split", 0.01, 0.50, 2))
         self.dataset_include_provisional = QCheckBox("Include stable automatic labels")
         self.setting(archive, "Automatic labels", "Include positive suggestions that meet the configured agreement. Imported positives and current reviewed labels are included automatically.", self.dataset_include_provisional)
-        package = QPushButton("Build Ultralytics ZIP")
+        package = QPushButton("Build dataset ZIP")
         package.setProperty('missionIcon', 'package')
         package.clicked.connect(self.package_dataset)
         self.dataset_package_button = package
-        self.setting(archive, "Dataset archive", "Build a ready-to-upload ZIP in this dataset folder with paired images, labels, data.yaml, and classes.txt.", package)
+        self.setting(archive, "Dataset archive", "Build a local dataset ZIP in this folder with paired images, labels, data.yaml, and classes.txt.", package)
         archive.addStretch(1)
         stop_task = QPushButton("Stop background task")
         stop_task.setProperty('missionIcon','stop')
@@ -6744,8 +6816,7 @@ class ControlCenter(QMainWindow):
         self.dataset_worker_status.setWordWrap(True)
         annotation.addWidget(self.dataset_worker_status)
         annotation.addStretch(1)
-        add_ultralytics_tab(self, tabs['Ultralytics'])
-        training = self.ultralytics_training_layout
+        training = tabs["Training"]
         collection.addStretch(1)
 
         from mission_layout import ActionFlow, TaskRegions
@@ -6930,7 +7001,7 @@ class ControlCenter(QMainWindow):
         check_runtime.clicked.connect(self.check_training_runtime)
         runtime_row.addWidget(install_runtime)
         runtime_row.addWidget(check_runtime)
-        runtime_controls.setToolTip('Downloads the optional local Ultralytics runtime into this Vapor Lock copy only when requested. Stop ends an install before it becomes active.')
+        runtime_controls.setToolTip('Downloads the selected training runtime into this VaporLock copy when requested.')
         training.addWidget(self._tuning_lock.wrap(runtime_controls))
         training.addWidget(self.training_runtime_status)
         training=run_card.body
@@ -6945,7 +7016,7 @@ class ControlCenter(QMainWindow):
         training_models_refresh.setProperty('missionIcon','refresh')
         training_models_refresh.clicked.connect(self.refresh_training_libraries)
         training_model_layout.addWidget(training_models_refresh)
-        self.setting(training, "Base model", "Trainable .pt checkpoints and .yaml model definitions from the local models library. ONNX files are deployment exports and cannot be used as a training base.", training_model_row)
+        self.setting(training, "Base model", "Use a compatible checkpoint or start fresh with the VaporLock detector. ONNX files are deployment exports.", training_model_row)
         self.training_dataset_library = QComboBox()
         self.populate_training_dataset_library()
         self.training_dataset_library.currentIndexChanged.connect(self.select_training_dataset)
@@ -6957,13 +7028,12 @@ class ControlCenter(QMainWindow):
         training_dataset_refresh.setProperty('missionIcon','refresh')
         training_dataset_refresh.clicked.connect(self.refresh_training_libraries)
         training_dataset_layout.addWidget(training_dataset_refresh)
-        self.setting(training, "Prepared dataset", "Choose a dataset build created in the Collection tab. Each choice points to a local data.yaml file.", training_dataset_row)
-        self.setting(training, "Run name", "Name used for local checkpoints and optional Ultralytics Platform synchronization.", self.text_setting("training_name"))
-        self.setting(output_card.body, "Platform project", "Optional account project path, such as username/project. Leave blank for fully local training.", self.text_setting("training_platform_project"))
-        self.training_api_key = QLineEdit()
-        self.training_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.training_api_key.setPlaceholderText("Optional Ultralytics API key for this run only")
-        self.setting(output_card.body, "Platform API key", "Optional and never saved. When supplied with a Platform project, Ultralytics receives the run through its own authenticated training integration.", self.training_api_key)
+        browse_dataset = QPushButton("Browse…")
+        browse_dataset.setProperty('missionIcon', 'folder')
+        browse_dataset.clicked.connect(self.browse_training_dataset)
+        training_dataset_layout.addWidget(browse_dataset)
+        self.setting(training, "Prepared dataset", "Select a dataset from Collection or browse to a local data.yaml file.", training_dataset_row)
+        self.setting(training, "Run name", "Name used for the checkpoint and exported model.", self.text_setting("training_name"))
         preflight = QPushButton("Run training preflight")
         preflight.setProperty('missionIcon','pulse')
         preflight.clicked.connect(self.run_training_preflight)
@@ -6987,24 +7057,17 @@ class ControlCenter(QMainWindow):
         run_actions.body.addWidget(training_action_row)
         self.setting(training, "Epochs", "Maximum full passes over the training set.", self.range("training_epochs", 1, 100000, 0))
         self.setting(training, "Image size", "Square training resolution. Larger values can improve detail at a substantial memory and time cost.", self.range("training_imgsz", 32, 4096, 0))
-        self.setting(training, "Batch", "Use auto to let Ultralytics choose a memory-safe batch size, or enter a positive integer.", self.text_setting("training_batch"))
+        self.setting(training, "Batch", "Use the selected trainer's automatic batch size or enter a positive integer.", self.text_setting("training_batch"))
         device = QComboBox()
         for label, value in (("Automatic", "auto"), ("GPU 0", "0"), ("Automatic idle GPU", "-1"), ("CPU", "cpu")):
             device.addItem(label, value)
         device.setCurrentIndex(max(0, device.findData(self.settings.training_device)))
         device.currentIndexChanged.connect(lambda index: self.change("training_device", str(device.itemData(index))))
         self._discrete_registry.register('discrete.training_device.1', 'training_device', device)
-        self.setting(training, "Training device", "Choose the local compute device used by Ultralytics. GPU training requires a compatible PyTorch runtime and driver.", device)
+        self.setting(training, "Training device", "GPU training requires a compatible PyTorch runtime and driver.", device)
         training=optimization_card.body
         self.setting(training, "Data workers", "Number of background image-loading workers used during training.", self.range("training_workers", 0, 64, 0))
         self.setting(training, "Early-stop patience", "Stop after this many non-improving epochs. Use zero to disable early stopping.", self.range("training_patience", 0, 100000, 0))
-        cache = QComboBox()
-        for label, value in (("Disk cache", "disk"), ("Memory cache", "ram"), ("No cache", "false")):
-            cache.addItem(label, value)
-        cache.setCurrentIndex(max(0, cache.findData(self.settings.training_cache)))
-        cache.currentIndexChanged.connect(lambda index: self.change("training_cache", str(cache.itemData(index))))
-        self._discrete_registry.register('discrete.training_cache.1', 'training_cache', cache)
-        self.setting(training, "Dataset cache", "Choose disk cache, memory cache, or no cache. Memory cache can substantially reduce training time but uses available RAM.", cache)
         optimizer = QComboBox()
         for label, value in (("Automatic", "auto"), ("SGD", "SGD"), ("Adam", "Adam"), ("AdamW", "AdamW"), ("RMSProp", "RMSProp")):
             optimizer.addItem(label, value)
@@ -7016,20 +7079,19 @@ class ControlCenter(QMainWindow):
         self.setting(training, "Final learning-rate factor", "End-of-schedule multiplier applied to the initial learning rate.", self.range("training_lrf", 0.000001, 1.0, 6))
         self.setting(training, "Weight decay", "Regularization strength used to reduce overfitting.", self.range("training_weight_decay", 0.0, 1.0, 6))
         self.setting(training, "Warmup epochs", "Gradually ramps learning rate at the beginning of training.", self.range("training_warmup_epochs", 0.0, 1000.0, 2))
-        self.setting(training, "Close mosaic", "Disable mosaic augmentation this many epochs before the end of training.", self.range("training_close_mosaic", 0, 100000, 0))
         self.setting(training, "Dataset fraction", "Use a fraction of the prepared dataset for a faster experimental run.", self.range("training_fraction", 0.01, 1.0, 2))
-        for title, field_name, detail in (("Mixed precision", "training_amp", "Use automatic mixed precision when supported by the selected device."), ("Pretrained weights", "training_pretrained", "Retain pretrained weights when the selected base checkpoint supports them."), ("Cosine schedule", "training_cos_lr", "Use cosine learning-rate decay."), ("Deterministic run", "training_deterministic", "Favor repeatability over some performance optimizations."), ("Export ONNX", "training_export_onnx", "Export the best checkpoint to ONNX and add it to the model library after training."), ("Dynamic ONNX", "training_dynamic_onnx", "Allow variable input dimensions in the exported ONNX model.")):
+        for title, field_name, detail in (("Mixed precision", "training_amp", "Use automatic mixed precision when supported by the selected device."), ("Cosine schedule", "training_cos_lr", "Use cosine learning-rate decay."), ("Deterministic run", "training_deterministic", "Favor repeatability over some performance optimizations."), ("Export ONNX", "training_export_onnx", "Export the best checkpoint to ONNX and add it to the model library after training."), ("Dynamic ONNX", "training_dynamic_onnx", "Allow variable input dimensions in the exported ONNX model.")):
             control = QCheckBox("Enabled")
             control.setChecked(bool(getattr(self.settings, field_name)))
             control.toggled.connect(lambda state, name=field_name: self.change(name, state))
-            self._discrete_registry.register({'training_amp': 'discrete.training_amp.1', 'training_pretrained': 'discrete.training_pretrained.1', 'training_cos_lr': 'discrete.training_cos_lr.1', 'training_deterministic': 'discrete.training_deterministic.1', 'training_export_onnx': 'discrete.training_export_onnx.1', 'training_dynamic_onnx': 'discrete.training_dynamic_onnx.1'}[field_name], field_name, control)
+            self._discrete_registry.register({'training_amp': 'discrete.training_amp.1', 'training_cos_lr': 'discrete.training_cos_lr.1', 'training_deterministic': 'discrete.training_deterministic.1', 'training_export_onnx': 'discrete.training_export_onnx.1', 'training_dynamic_onnx': 'discrete.training_dynamic_onnx.1'}[field_name], field_name, control)
             self.setting(output_card.body if field_name in ('training_amp','training_export_onnx','training_dynamic_onnx') else training, title, detail, control)
         self.setting(training, "Random seed", "Seed used by the training run. Zero is a valid fixed seed.", self.range("training_seed", 0, 2147483647, 0))
         advanced = QPushButton("Advanced training settings")
         advanced.setProperty('missionIcon','gear')
         advanced.setObjectName('advanced_training_settings')
         advanced.clicked.connect(self.edit_advanced_training)
-        self.setting(training, "Advanced training settings", "Configure supported augmentation and loss options with explicit overrides. Changes apply to the next training run.", advanced)
+        self.setting(training, "Advanced training settings", "Adjust training image augmentation. Changes apply to the next training run.", advanced)
         self.training_start_button = QPushButton("Start local training")
         training=run_actions.body
         self.training_start_button.setProperty('missionIcon','start')
@@ -7327,7 +7389,7 @@ class ControlCenter(QMainWindow):
         return page
 
     def range(self, field: str, low: float, high: float, decimals: int = 0, suffix: str = "") -> RangeControl:
-        expert_range = None
+        expert_range = (1200, 4_000_000) if field == "hardware_serial_baud" else None
         if field in RUN_FIELDS:
             expert_range = (1, MAX_RUNS)
         if field in FRAME_RATE_FIELDS:
@@ -7337,7 +7399,7 @@ class ControlCenter(QMainWindow):
                                expert_range=expert_range)
         if field.startswith('cloud_'):
             control.spin.setRange(low,high)
-        if field in {'dataset_annotation_nms_iou','ultralytics_annotation_nms_iou'}:
+        if field == 'dataset_annotation_nms_iou':
             control.spin.setRange(.01,.99)
         control.setProperty('guideField', field)
         if not field.startswith('cloud_'):
@@ -7424,8 +7486,12 @@ class ControlCenter(QMainWindow):
 
     @tuning_guard
     def change(self, field: str, value: object) -> None:
+        if field == "response_curve" and value not in SETTING_ENUMS["response_curve"]:
+            raise ValueError("Choose Linear, Quadratic or ABCurves.")
         if field == "true_capture_enabled" and type(value) is not bool:
             raise ValueError("True Capture must be on or off.")
+        if field == "use_model_confidence" and type(value) is not bool:
+            raise ValueError("Saved model confidence must be on or off.")
         if field in MODEL_FIELDS:
             validate_additional_models(value)
         if field in RUN_FIELDS and (type(value) is not int or not 1 <= value <= MAX_RUNS):
@@ -7483,7 +7549,7 @@ class ControlCenter(QMainWindow):
         if field == 'training_extra_arguments':
             from training_security import load_extra_arguments
             load_extra_arguments(value)
-        if field in {'dataset_annotation_nms_iou','ultralytics_annotation_nms_iou'}:
+        if field == 'dataset_annotation_nms_iou':
             if type(value) not in (int,float) or not .01 <= value <= .99:
                 raise ValueError('Invalid annotation NMS threshold')
             value=float(value)
@@ -7507,9 +7573,6 @@ class ControlCenter(QMainWindow):
             raise ValueError('Invalid annotation backend')
         if field in CAPTURE_FIELDS:
             value = validated_capture_field(field, value)
-        if field == 'ultralytics_key_protected':
-            from ultralytics_credentials import validate_envelope
-            validate_envelope(value)
         legacy_durations = {"max_missed": "track_retention_ms", "lost_target_timeout": "lost_target_timeout_ms", "occlusion_grace_frames": "occlusion_grace_ms"}
         if field in legacy_durations:
             setattr(self.settings, field, value)
@@ -7545,8 +7608,14 @@ class ControlCenter(QMainWindow):
                 self.settings.desktop_overlay_visible = value
             if field == "capture_privacy_masks" or (field == "preview_enabled" and not value):
                 self.clear_preview()
+            elif field == "preview_enabled":
+                self.refresh_preview_status()
             if field in VIDEO_FIELDS and hasattr(self, "capture_input"):
                 self.capture_input.sync()
+                if field == "capture_source" and self.current_route == "settings208.capture":
+                    page = self.stack.currentWidget()
+                    if hasattr(page, "capture_panel"):
+                        page.open_panel()
                 if field == "capture_source" and value == "window":
                     QTimer.singleShot(0, self.capture_input.refresh_windows)
                 if field == "capture_source" and value == "device":
@@ -7563,31 +7632,22 @@ class ControlCenter(QMainWindow):
                 self.refresh_gpu_capture_control()
             if field in {"confidence", "acquire_confidence", "retain_confidence"}:
                 self.refresh_target_confidence_summary()
+            if field == "use_model_confidence":
+                self.refresh_model_confidence_control()
             if field.endswith(('_effects_enabled','_effects_extra_copies')):
                 prefix=field.split('_effects_')[0]
                 control=getattr(self,'_annotation_effect_counts',{}).get(prefix)
                 if control is not None:
                     control.setEnabled(getattr(self.settings,prefix+'_effects_enabled') and getattr(self.settings,prefix+'_effects_extra_copies'))
-            for prefix in ('dataset', 'ultralytics'):
-                if field in {'model_path', prefix + '_annotation_model', prefix + '_annotation_additional_models', prefix + '_annotation_passes'}:
-                    picker = getattr(self, prefix + '_annotation_models', None)
-                    if picker is not None:
-                        picker.refresh_summary()
+            if field in {"model_path", "dataset_annotation_model", "dataset_annotation_additional_models", "dataset_annotation_passes"}:
+                picker = getattr(self, "dataset_annotation_models", None)
+                if picker is not None:
+                    picker.refresh_summary()
             if field.startswith('dataset_') or field=='model_path':
                 self._local_effect_preview=None
                 if hasattr(self,'dataset_effects_target'):
                     from annotation_suite_ui import refresh_local_target
                     refresh_local_target(self)
-            if field.startswith('ultralytics_') or (field=='model_path' and not self.settings.ultralytics_annotation_model):
-                from annotation_suite_ui import refresh_run_summary
-                refresh_run_summary(self)
-                self._ultralytics_preview = None
-                if hasattr(self, 'ultralytics_apply_button'):
-                    self.ultralytics_apply_button.setEnabled(False)
-                    self.ultralytics_inspect_button.setEnabled(False)
-                if field == 'ultralytics_key_protected':
-                    from annotation_suite_ui import refresh_key_status
-                    refresh_key_status(self)
             if field == 'dataset_directory':
                 self.refresh_dataset_destination()
             if field == 'dataset_capture_confidence_enabled' and hasattr(self, 'dataset_capture_confidence_editor'):
@@ -7626,18 +7686,18 @@ class ControlCenter(QMainWindow):
             "inference_dml_device", "inference_cuda_device", "inference_trt_device", "dataset_annotation_batch",
             "exclusion_zones",
             "model_class_aliases",
-            "model_path", "dataset_directory", "dataset_annotation_model", "training_extra_arguments", "training_platform_project", "training_base_model", "training_dataset", "motion_compensation_library", "hardware_serial_port",
+            "model_path", "dataset_directory", "dataset_annotation_model", "training_extra_arguments", "training_base_model", "training_dataset", "motion_compensation_library", "hardware_serial_port",
             "kmbox_net_address", "kmbox_net_device_code", "kmbox_a_library_path",
             "local_api_enabled", "local_api_lan_enabled", "local_api_port",
         }
         return {field: deepcopy(getattr(self.settings, field)) for field in Settings.__dataclass_fields__
-                if field not in blocked and not field.startswith(('ultralytics_', 'cloud_'))}
+                if field not in blocked and not field.startswith('cloud_')}
 
     @staticmethod
     def api_write_only_fields() -> set[str]:
         """Allow integrations to configure transports without reading identifiers back."""
         return {
-            "model_path", "dataset_directory", "dataset_annotation_model", "training_extra_arguments", "training_platform_project", "training_base_model", "training_dataset", "motion_compensation_library",
+            "model_path", "dataset_directory", "dataset_annotation_model", "training_extra_arguments", "training_base_model", "training_dataset", "motion_compensation_library",
             "hardware_serial_port", "kmbox_net_address", "kmbox_net_device_code", "kmbox_a_library_path",
         }
 
@@ -7990,7 +8050,7 @@ class ControlCenter(QMainWindow):
         except ValueError:
             self.log("WARN", "Local API rejected an invalid model identifier.")
             return
-        if action != "select" or candidate.suffix.lower() not in (".onnx", ".cloud") or not candidate.is_file():
+        if action != "select" or candidate.suffix.lower() not in MODEL_SUFFIXES or not candidate.is_file():
             self.log("WARN", "Local API requested an unavailable model operation.")
             return
         self.change("model_path", str(candidate))
@@ -8056,6 +8116,8 @@ class ControlCenter(QMainWindow):
         if isinstance(current, bool):
             return value if isinstance(value, bool) else None
         if isinstance(current, int) and not isinstance(current, bool):
+            if field == "hardware_serial_baud":
+                return value if type(value) is int and 1200 <= value <= 4_000_000 else None
             return value if type(value) is int and -1_000_000 <= value <= 1_000_000 else None
         if isinstance(current, float):
             return float(value) if type(value) in (int, float) and math.isfinite(float(value)) and -1_000_000 <= float(value) <= 1_000_000 else None
@@ -8073,6 +8135,30 @@ class ControlCenter(QMainWindow):
             return False
         if not self._undo_history:
             return False
+        if self._undo_history[-1][0] == '__settings208_group__':
+            from settings_208_guards import edit_reason
+            values = self._undo_history[-1][1]
+            for name in values:
+                reason = edit_reason(self, name)
+                if reason:
+                    self.log('INFO', reason)
+                    return False
+            before = {name: deepcopy(getattr(self.settings, name)) for name in values}
+            previous = self._undo_in_progress
+            self._undo_in_progress = True
+            try:
+                for name, value in values.items():
+                    self.change(name, deepcopy(value))
+                if any(getattr(self.settings, name) != value for name, value in values.items()):
+                    for name, value in before.items(): self.change(name, value)
+                    return False
+            finally:
+                self._undo_in_progress = previous
+            self._undo_history.pop()
+            self._last_edit = (None, 0.0)
+            self.undo_button.setEnabled(bool(self._undo_history))
+            self.rebuild_pages()
+            return True
         from batch6_settings import FIELDS
         from batch7_settings import FIELDS as FIELDS7, validate as validate7
         from crosshair_reference import FIELDS as CROSSHAIR_FIELDS
@@ -8221,6 +8307,11 @@ class ControlCenter(QMainWindow):
     def start_capture(self) -> None:
         if getattr(self, "_runtime_repair_open", False):
             return
+        pages = getattr(self, "_settings208_pages", None)
+        output_page = pages.pages.get("settings208.output") if pages is not None else None
+        check = getattr(output_page, "bridge_check", None)
+        if check is not None and check.active:
+            check.cancel()
         if self.cloud_background_busy():
             self.reject_cloud_busy_start()
             return
@@ -8257,16 +8348,25 @@ class ControlCenter(QMainWindow):
             self.log("INFO", "Acceleration installation is still running. Capture will be available when it completes.")
             return
         cloud=Path(self.settings.model_path).suffix.lower()=='.cloud'
-        requested = ('dml' if cloud else self.acceleration.recommended_provider()) if self.settings.provider == "auto" else self.settings.provider
+        required = required_model_provider(self.settings.model_path)
+        requested = 'dml' if cloud and self.settings.provider == 'auto' else self._model_acceleration_provider()
         if cloud:
             if self.settings.require_native_pixels:
-                self.log('WARN', self.t('Require 1:1 model input is available for ONNX models. Choose ONNX or turn it off under Model interpretation.'))
+                self.log('WARN', self.t('Require 1:1 model input needs a local ONNX or .vl model. Turn it off under Model interpretation to use a cloud model.'))
                 self.show_model_start_failure()
                 return
-            from cloud_dependencies import ready_for
+            from cloud_dependencies import CLOUD_CUDA_HELP, CLOUD_TOOLS_HELP, ready_for
             if not ready_for(requested) or self.engine.executable_for('cpu') is None:
-                self.log('INFO', '.cloud requires its bundled CPU, DirectML or CUDA component and native capture engine. TensorRT is not supported for .cloud.')
-                self.show_model_start_failure()
+                if requested not in ('cpu', 'dml', 'cuda'):
+                    message = '.cloud supports CPU, DirectML and CUDA. TensorRT is available for ONNX.'
+                elif self.engine.executable_for('cpu') is None:
+                    message = 'Restore the native capture engine from the Community Windows ZIP.'
+                elif getattr(sys, 'frozen', False):
+                    message = CLOUD_CUDA_HELP if requested == 'cuda' else CLOUD_TOOLS_HELP
+                else:
+                    message = 'Prepare the selected .cloud runtime with BuildCommunity.ps1.'
+                self.log('INFO', message)
+                self.show_model_selection_status(message, {})
                 return
         elif requested == "trt" and not self.acceleration.is_installed(requested):
             if self.acceleration.setup_files_present(requested):
@@ -8276,7 +8376,10 @@ class ControlCenter(QMainWindow):
             self.show_model_start_failure()
             return
         elif requested in {"cuda", "dml"} and not self.acceleration.is_installed(requested):
-            self.log("INFO", f"{self.engine.provider_label(requested)} is not installed yet. Install it from Model Library or use CPU.")
+            if required:
+                self.log("INFO", ".vl models require the DirectML engine. Check its installation in Model Library.")
+            else:
+                self.log("INFO", f"{self.engine.provider_label(requested)} is not installed yet. Install it from Model Library or use CPU.")
             self.show_model_start_failure()
             return
         source = self.settings.capture_source
@@ -8291,14 +8394,6 @@ class ControlCenter(QMainWindow):
         self.synchronize_motion_compensation_for_start()
         session_settings = self.session_settings()
         observe_only = self.session_mode == "observe" or session_settings.capture_source == "file"
-        if not observe_only and session_settings.output_transport == "virtual-mouse":
-            from virtual_mouse_component import library_ready
-            if not library_ready(ROOT):
-                message = self.t("Virtual mouse setup is incomplete. Open Aim & Output and choose Set up virtual mouse.")
-                self.log("WARN", message)
-                self.show_page("output")
-                self.refresh_controller_bridge_controls()
-                return
         if not observe_only and self.settings.output_transport == "virtual-mouse" and not self.settings.virtual_mouse_opt_in:
             if self._tuning_locked:
                 self.log('INFO', self.t('Unlock tuning to change settings.'))
@@ -8306,7 +8401,7 @@ class ControlCenter(QMainWindow):
             answer = QMessageBox.question(
                 self,
                 "Enable virtual mouse transport",
-                "This optional transport uses a local administrator-installed input driver. Install it from Movement and restart Windows before starting capture. Enable this transport?",
+                "This transport uses the FakerInput virtual mouse device. Use Set up virtual mouse under Aim & Output to install it. Enable this transport?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -8445,6 +8540,12 @@ class ControlCenter(QMainWindow):
         if hasattr(self, "output_transport_status"):
             self.output_transport_status.setText(message)
 
+    def _model_acceleration_provider(self) -> str:
+        required = required_model_provider(self.settings.model_path)
+        if required:
+            return required
+        return self.acceleration.recommended_provider() if self.settings.provider == "auto" else self.settings.provider
+
     def refresh_acceleration_controls(self) -> None:
         self.refresh_cuda_preprocess_controls()
         if not hasattr(self, "acceleration_button"):
@@ -8454,7 +8555,7 @@ class ControlCenter(QMainWindow):
             self.acceleration_button.setEnabled(False)
             self.set_acceleration_detail('Native capabilities are unverified.')
             return
-        requested = self.acceleration.recommended_provider() if self.settings.provider == "auto" else self.settings.provider
+        requested = self._model_acceleration_provider()
         if requested == "cpu":
             self.acceleration_button.setEnabled(False)
             needs_onnx = Path(self.settings.model_path).suffix.lower() == ".onnx"
@@ -8502,10 +8603,13 @@ class ControlCenter(QMainWindow):
     def render_model_selection_status(self) -> None:
         from cloud_model_ui import interpretation
         interpretation(self)
+        self.refresh_model_confidence_control()
         if not hasattr(self, 'acceleration_detail'): return
         notice = self.t('Changing the model or provider stops the current session. The new selection loads when you select Start.')
         status = getattr(self, '_model_selection_status_copy', None)
         parts = [self.t(getattr(self, '_acceleration_detail_base', '')), notice]
+        if required_model_provider(self.settings.model_path):
+            parts.append(self.t('The selected .vl model uses DirectML. The provider preference applies to other model formats.'))
         if status is not None: parts.append(self.tf(status[0], **status[1]))
         self.acceleration_detail.setTextFormat(Qt.TextFormat.PlainText)
         self.acceleration_detail.setProperty('_vaporlock_i18n_skip', True)
@@ -8531,11 +8635,38 @@ class ControlCenter(QMainWindow):
         for field, value in order:
             self.change(field, value)
 
+    def refresh_model_confidence_control(self) -> None:
+        use_saved = uses_saved_model_confidence(self.settings.model_path, self.settings.use_model_confidence)
+        if hasattr(self, 'model_confidence_choice'):
+            with QSignalBlocker(self.model_confidence_choice):
+                self.model_confidence_choice.setChecked(use_saved)
+                self.model_confidence_choice.setEnabled(required_model_provider(self.settings.model_path) == 'dml')
+        if hasattr(self, '_manual_confidence_editor'):
+            self._manual_confidence_editor.setEnabled(not use_saved)
+            hint = ('The next session uses the confidence saved in the .vl model.'
+                    if use_saved else 'Discard detections below this confidence.')
+            self._manual_confidence_editor.setToolTip(self.t(hint))
+        self.refresh_target_confidence_summary()
+
     def refresh_target_confidence_summary(self):
         if not hasattr(self, 'target_confidence_summary'): return
         from batch3_settings import confidence_floors
-        acquire, retain = confidence_floors(self.settings)
-        self.target_confidence_summary.setText(self.tf('Effective confidence: acquire {acquire}; retain {retain}.', acquire=f'{acquire:.6g}', retain=f'{retain:.6g}'))
+        running_saved = getattr(self.engine, 'session_uses_saved_model_confidence', False)
+        saved = (reported_model_confidence(self._last_output_data)
+                 if running_saved and getattr(self.engine, 'session_running', False) else None)
+        if saved is not None:
+            acquire, retain = confidence_floors(self.settings, saved)
+            summary = self.tf('Model confidence {confidence} · acquire {acquire} · retain {retain}.',
+                              confidence=f'{saved:.6g}', acquire=f'{acquire:.6g}', retain=f'{retain:.6g}')
+        elif running_saved:
+            summary = self.t('This session uses the cutoff saved in the .vl model.')
+        elif uses_saved_model_confidence(self.settings.model_path, self.settings.use_model_confidence):
+            summary = self.t('The next session uses the cutoff saved in the .vl model. Select Inspect to see it.')
+        else:
+            acquire, retain = confidence_floors(self.settings)
+            summary = self.tf('Effective confidence: acquire {acquire}; retain {retain}.',
+                              acquire=f'{acquire:.6g}', retain=f'{retain:.6g}')
+        self.target_confidence_summary.setText(summary)
 
     def refresh_controller_binding_status(self) -> None:
         if not hasattr(self, "controller_binding_status"):
@@ -8623,14 +8754,14 @@ class ControlCenter(QMainWindow):
             return
         virtual_mouse = self.settings.output_transport == "virtual-mouse"
         if hasattr(self, "virtual_mouse_install_button"):
-            from virtual_mouse_component import installer_ready, library_ready
-            component_present = installer_ready(ROOT) and library_ready(ROOT)
+            from virtual_mouse_component import installer_ready
+            component_present = installer_ready(ROOT)
             self.virtual_mouse_install_button.setEnabled(not self.engine.active and not self._native_closing)
             self.virtual_mouse_install_button.setText(
                 self.t("Install virtual mouse component" if component_present else "Set up virtual mouse"))
         if virtual_mouse:
             self.output_transport_status.setText(self.t(
-                "Virtual mouse requires Interception. Use the setup button below to import the package and install the driver."
+                "Virtual mouse uses FakerInput 0.1.1. Use Set up virtual mouse to install the signed driver."
             ))
             if hasattr(self, "controller_install_button"):
                 self.controller_install_button.setEnabled(True)
@@ -8641,7 +8772,7 @@ class ControlCenter(QMainWindow):
             if relative:
                 text = self.relative_mouse_elevation.message or "Relative mouse uses standard Windows input. Use administrator approval when the destination app runs elevated."
             else:
-                text = "The selected transport is configured in this page and the Hardware tab. Device connection is verified when capture starts."
+                text = "Set up the selected adapter under Output devices. Opening a serial port alone cannot confirm a firmware match."
             self.output_transport_status.setText(self.t(text))
             if hasattr(self, "controller_install_button"):
                 self.controller_install_button.setEnabled(True)
@@ -8663,7 +8794,7 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('device-install')
     def install_virtual_mouse_component(self, *, native_guard=lambda: True) -> None:
-        from virtual_mouse_component import installer_path, installer_ready, launch_installation, library_ready
+        from virtual_mouse_component import installer_path, installer_ready, launch_installation
         def permitted():
             return (not self._native_closing and not self.engine.active and not self._policy_start_pending
                     and self._pending_controller_start is None and not self.xbox_compatible_bridge.preparing
@@ -8672,12 +8803,12 @@ class ControlCenter(QMainWindow):
         if not permitted():
             self.log("WARN", "Stop the active or pending session before installing the virtual mouse component.")
             return
-        if not (installer_ready(ROOT) and library_ready(ROOT)) and not self.import_virtual_mouse_component(permitted):
+        if not installer_ready(ROOT) and not self.import_virtual_mouse_component(permitted):
             return
         answer = QMessageBox.question(
             self,
             "Install virtual mouse component",
-            "Windows will request administrator approval to install the local virtual mouse driver. Restart Windows before using the transport. Continue?",
+            "Windows will request administrator approval to install the signed FakerInput driver. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -8689,21 +8820,21 @@ class ControlCenter(QMainWindow):
         except (AttributeError, OSError, ValueError) as error:
             self.log("WARN", f"Windows could not start the virtual mouse installer: {error}")
             QMessageBox.warning(self, self.t("Virtual mouse"),
-                                self.t("The Interception installer could not start. Try setup again."))
+                                self.t("The FakerInput installer could not start. Try setup again."))
             return
-        if result <= 32:
+        if not result:
             self.log("WARN", "Windows did not start the virtual mouse installer. Administrator approval may have been declined.")
             return
-        self.log("INFO", "Virtual mouse installer started. Restart Windows after it completes, then return to this transport.")
-        self.output_transport_status.setText("Virtual mouse component installer started. Restart Windows after it completes before starting capture.")
+        self.log("INFO", "Virtual mouse installer started. Finish setup before starting a session.")
+        self.output_transport_status.setText("Virtual mouse installer started. Finish setup before starting a session.")
 
     def import_virtual_mouse_component(self, permitted) -> bool:
-        from virtual_mouse_component import ARCHIVE_URL, import_archive
+        from virtual_mouse_component import DOWNLOAD_URL, import_installer
         dialog = QMessageBox(self)
         dialog.setWindowTitle(self.t("Set up virtual mouse"))
-        dialog.setText(self.t("Download Interception v1.0.1 and select the Interception.zip file. VaporLock verifies the installer and x64 library before Windows asks for administrator approval."))
-        select = dialog.addButton(self.t("Select ZIP…"), QMessageBox.ButtonRole.AcceptRole)
-        download = dialog.addButton(self.t("Download Interception"), QMessageBox.ButtonRole.ActionRole)
+        dialog.setText(self.t("Download the official FakerInput 0.1.1 x64 installer and select its MSI file. VaporLock verifies the file before Windows requests administrator approval."))
+        select = dialog.addButton(self.t("Select installer…"), QMessageBox.ButtonRole.AcceptRole)
+        download = dialog.addButton(self.t("Download FakerInput"), QMessageBox.ButtonRole.ActionRole)
         cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
         dialog.setDefaultButton(cancel)
         while permitted():
@@ -8711,20 +8842,20 @@ class ControlCenter(QMainWindow):
             if not permitted():
                 break
             if dialog.clickedButton() is download:
-                if not QDesktopServices.openUrl(QUrl(ARCHIVE_URL)):
+                if not QDesktopServices.openUrl(QUrl(DOWNLOAD_URL)):
                     QMessageBox.warning(self, self.t("Virtual mouse"),
-                                        self.t("Windows could not open the Interception download page."))
+                                        self.t("Windows could not open the FakerInput download page."))
                 continue
             if dialog.clickedButton() is not select:
                 break
-            path, _ = QFileDialog.getOpenFileName(self, self.t("Select Interception.zip"), "",
-                                                  self.t("Interception ZIP (*.zip)"))
+            path, _ = QFileDialog.getOpenFileName(self, self.t("Select the FakerInput installer"), "",
+                                                  self.t("Windows Installer (*.msi)"))
             if not path or not permitted():
                 break
             try:
-                import_archive(Path(path), ROOT)
+                import_installer(Path(path), ROOT)
             except (OSError, ValueError) as error:
-                self.log("WARN", f"Could not import Interception: {error}")
+                self.log("WARN", f"Could not import FakerInput: {error}")
                 QMessageBox.warning(self, self.t("Virtual mouse"), str(error))
                 continue
             self.refresh_controller_bridge_controls()
@@ -8751,7 +8882,7 @@ class ControlCenter(QMainWindow):
             return 'CANCELLED'
         dialog = QMessageBox(self)
         dialog.setWindowTitle(self.t("Remove virtual mouse component"))
-        dialog.setText(self.t("Remove the shared Interception mouse and keyboard driver? Other applications using this driver will be affected. Windows will request administrator approval. Restart Windows after the removal tool completes."))
+        dialog.setText(self.t("Remove the shared FakerInput driver? Other applications using it will be affected. Windows will request administrator approval."))
         remove = dialog.addButton(self.t("Remove"), QMessageBox.ButtonRole.AcceptRole)
         cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
         dialog.setDefaultButton(cancel)
@@ -8770,7 +8901,7 @@ class ControlCenter(QMainWindow):
         except (AttributeError, OSError, ValueError):
             feedback("The virtual mouse removal tool could not be started. Check the installed files and administrator approval.", "WARN")
             return 'MOUSE_REMOVAL_FAILED'
-        if result <= 32:
+        if not result:
             feedback("The virtual mouse removal tool could not be started. Check the installed files and administrator approval.", "WARN")
             return 'MOUSE_REMOVAL_FAILED'
         self.change("virtual_mouse_opt_in", False)
@@ -8787,7 +8918,7 @@ class ControlCenter(QMainWindow):
                 control.setCurrentIndex(control.findData("mouse"))
                 control.blockSignals(previous)
             self.output_transport_status.setText(self.t("Windows mouse input is selected. Profile changes are unsaved."))
-        feedback("Virtual mouse removal started. Wait for the tool to finish, then restart Windows. Virtual mouse transport is disabled. If it was selected, Windows mouse input is now selected. Save any profile changes.")
+        feedback("Virtual mouse removal started. Finish Windows setup before starting a session. VaporLock disabled Virtual mouse and selects Windows mouse input if the profile was using it. Save any profile changes.")
         return 'MOUSE_REMOVAL_STARTED'
 
     @disposable_deny('child-device')
@@ -8881,7 +9012,7 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('runtime-install')
     def install_recommended_acceleration(self) -> None:
-        provider = self.acceleration.recommended_provider() if self.settings.provider == "auto" else self.settings.provider
+        provider = self._model_acceleration_provider()
         if provider == "cpu":
             return
         if (
@@ -8911,15 +9042,19 @@ class ControlCenter(QMainWindow):
         else:
             detail = f"{title} runtime setup failed: {message}"
         self.log("INFO" if successful else "WARN", detail)
-        selected = self.acceleration.recommended_provider() if self.settings.provider == "auto" else self.settings.provider
+        selected = self._model_acceleration_provider()
         if provider == selected:
             self.set_acceleration_detail(detail)
 
     def show_page(self, key: str) -> None:
+        reference = getattr(self, '_settings208_pages', None)
+        if reference is not None and reference.show_route(key):
+            return
         if self._live_coordinator is not None:
             self._live_coordinator.show_native_page()
         key = "selection" if key == "detection" else key
         self.current_page = key
+        self.current_route = key
         panel_name = {"games": "game_cards", "profiles": "profile_cards"}.get(key)
         if panel_name and hasattr(self, panel_name):
             getattr(self, panel_name).refresh()
@@ -8933,6 +9068,9 @@ class ControlCenter(QMainWindow):
         self._select_navigation(key)
 
     def _select_navigation(self, route: str) -> None:
+        reference = getattr(self, '_settings208_layout', None)
+        if reference is not None:
+            reference.set_current_route(route)
         self.current_route = route
         active_page = {"detection": "selection", "profiles": "model", "games": "model"}.get(route, route)
         for name, button in self.nav.items():
@@ -9325,6 +9463,10 @@ class ControlCenter(QMainWindow):
         if event_type == b"windows_generic_MSG":
             try:
                 native_message = wintypes.MSG.from_address(int(message))
+                if native_message.message in (0x0231, 0x0232):  # WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
+                    layout = getattr(self, '_settings208_layout', None)
+                    if layout is not None:
+                        layout.interactive_resize(native_message.message == 0x0231)
                 if native_message.message == 0x0312:  # WM_HOTKEY
                     action = self._hotkey_actions.get(int(native_message.wParam))
                     if action:
@@ -9335,7 +9477,10 @@ class ControlCenter(QMainWindow):
         return super().nativeEvent(event_type, message)
 
     def browse_model(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose model", str(ROOT / "models"), "Supported models (*.onnx *.cloud);;ONNX (*.onnx);;VaporLock (*.cloud)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose model", str(ROOT / "models"),
+            "Supported models (*.onnx *.vl *.cloud);;ONNX (*.onnx);;VaporLock detector (*.vl);;VaporLock Cloud (*.cloud)",
+        )
         if path:
             self.model_path.setText(path)
             self.change("model_path", path)
@@ -9351,17 +9496,16 @@ class ControlCenter(QMainWindow):
         models = self.discovered_local_models()
         self.model_library.blockSignals(True)
         self.model_library.clear()
-        self.model_library.addItem("Select a local model (.onnx / .cloud)", "")
+        self.model_library.addItem("Select a local model (.onnx / .vl / .cloud)", "")
         for model in models:
             self.model_library.addItem(str(model.relative_to(models_root)), str(model))
         selected = self.model_library.findData(self._canonical_model_aliases.get(self.settings.model_path, self.settings.model_path))
         self.model_library.setCurrentIndex(max(0, selected))
         self.model_library.blockSignals(False)
         self.sync_model_selection_views()
-        for prefix in ('dataset', 'ultralytics'):
-            picker = getattr(self, prefix + '_annotation_models', None)
-            if picker is not None:
-                picker.populate(models)
+        picker = getattr(self, "dataset_annotation_models", None)
+        if picker is not None:
+            picker.populate(models)
 
     def sync_model_selection_views(self, _index=None) -> None:
         """Synchronize presentation after signal-blocked model refresh/commit."""
@@ -9390,7 +9534,7 @@ class ControlCenter(QMainWindow):
     def refresh_model_library(self) -> None:
         self._api_catalog_cache = None
         self.populate_model_library()
-        self.log("INFO", "Refreshed local ONNX model library")
+        self.log("INFO", "Refreshed local model library")
 
     @disposable_deny('external-open')
     def open_model_folder(self) -> None:
@@ -9429,7 +9573,7 @@ class ControlCenter(QMainWindow):
         self.cancel_model_probes()
         self.settings = replacement
         self.clear_tuning_undo()
-        self._local_effect_preview = self._ultralytics_preview = None
+        self._local_effect_preview = None
         self.dirty = True
         self._profile_change_suffix = 'unsaved changes'
         self.update_profile_summary()
@@ -9695,8 +9839,8 @@ class ControlCenter(QMainWindow):
             self.model_inspection.setText(self.t('Stop the active operation before inspecting a model.'))
             return
         model = resolve_product_path(self.settings.model_path)
-        if not model.is_file() or model.suffix.lower() != '.onnx':
-            self.model_inspection.setText(self.t('Choose an existing ONNX model before inspecting it.'))
+        if not model.is_file() or model.suffix.lower() not in NATIVE_MODEL_SUFFIXES:
+            self.model_inspection.setText(self.t('Choose an existing .onnx or .vl model before inspecting it.'))
             return
         settings = deepcopy(self.settings)
         providers = list(self.engine.candidate_providers(settings))
@@ -9707,7 +9851,11 @@ class ControlCenter(QMainWindow):
             provider = providers.pop(0)
             def finish(result):
                 if result.ok:
-                    self.model_inspection.setText(result.inspection)
+                    description = result.inspection
+                    if model.suffix.lower() == '.vl' and result.saved_confidence is not None:
+                        description += '\n' + self.tf('Confidence saved in model: {confidence}.',
+                                                      confidence=f'{result.saved_confidence:.6g}')
+                    self.model_inspection.setText(description)
                 else: next_provider(result)
             self._probe_model(settings, provider, finish, inspection=True)
         self.model_inspection.setText(self.t('Inspecting model with the selected native provider…'))
@@ -9798,7 +9946,7 @@ class ControlCenter(QMainWindow):
 
     @disposable_deny('model-process')
     def validate_model_runtime(self) -> None:
-        """Prove an ONNX export can load and evaluate live frames safely."""
+        """Check that a native model loads and evaluates frames."""
         if self.engine.active:
             self.model_validation.setText("Stop the active capture session before validating a model.")
             return
@@ -9808,8 +9956,8 @@ class ControlCenter(QMainWindow):
         if model.suffix.lower() == '.cloud':
             self.model_validation.setText(self.t('Use Inspect for .cloud integrity and Observe for live behavior. This ONNX validation tool does not validate .cloud models.'))
             return
-        if not model.is_file() or model.suffix.lower() != ".onnx":
-            self.model_validation.setText("Choose an existing ONNX model before running validation.")
+        if not model.is_file() or model.suffix.lower() not in NATIVE_MODEL_SUFFIXES:
+            self.model_validation.setText(self.t("Choose an existing .onnx or .vl model before running validation."))
             return
         providers = [provider for provider in self.engine.candidate_providers(self.settings) if self.engine.executable_for(provider)]
         if not providers:
@@ -9871,11 +10019,14 @@ class ControlCenter(QMainWindow):
         packaged = COMPONENT_ROOT / ("VaporLockDatasetCuda.exe" if cuda else "VaporLockDatasetTools.exe")
         if packaged.is_file():
             return str(packaged), []
+        if getattr(sys, 'frozen', False):
+            return None
         source = ROOT / "ui" / "dataset_worker.py"
         if source.is_file():
             matched_python = ROOT / ('.venv-annotation-cuda' if cuda else '.venv-annotation-dml') / 'Scripts' / 'python.exe'
             if matched_python.is_file():
-                return str(matched_python), ['-I', '-B', str(ROOT / 'tools' / ('run_dataset_cuda_worker.py' if cuda else 'run_dataset_worker.py'))]
+                entry = source.with_name('dataset_cuda_worker.py') if cuda else source
+                return str(matched_python), ['-I', '-B', str(entry)]
             if not cuda:
                 from importlib.util import find_spec
                 if find_spec("onnxruntime") is None:
@@ -10436,7 +10587,9 @@ class ControlCenter(QMainWindow):
     def training_model_candidates(self) -> list[Path]:
         models_root = ROOT / "models"
         models_root.mkdir(exist_ok=True)
-        return sorted((candidate for candidate in models_root.rglob("*") if candidate.is_file() and candidate.suffix.lower() in {".pt", ".yaml", ".yml"}), key=lambda candidate: candidate.name.casefold())
+        return sorted((candidate for candidate in models_root.rglob("*")
+                       if candidate.is_file() and candidate.suffix.lower() == ".vldet"),
+                      key=lambda candidate: candidate.name.casefold())
 
     def training_dataset_candidates(self) -> list[Path]:
         root = self.dataset_root_for_tools()
@@ -10451,7 +10604,7 @@ class ControlCenter(QMainWindow):
         models_root = ROOT / "models"
         self.training_model_library.blockSignals(True)
         self.training_model_library.clear()
-        self.training_model_library.addItem("Select a trainable .pt or .yaml model", "")
+        self.training_model_library.addItem("Train from scratch", "")
         for model in self.training_model_candidates():
             self.training_model_library.addItem(str(model.relative_to(models_root)), str(model))
         self.training_model_library.setCurrentIndex(max(0, self.training_model_library.findData(self.settings.training_base_model)))
@@ -10463,8 +10616,13 @@ class ControlCenter(QMainWindow):
         root = self.dataset_root_for_tools()
         self.training_dataset_library.blockSignals(True)
         self.training_dataset_library.clear()
-        self.training_dataset_library.addItem("Build a dataset in Collection first", "")
-        for data in self.training_dataset_candidates():
+        self.training_dataset_library.addItem("Select a local dataset", "")
+        datasets = self.training_dataset_candidates()
+        if self.settings.training_dataset:
+            selected = resolve_product_path(self.settings.training_dataset)
+            if selected not in datasets and selected.is_file() and selected.name.lower() == "data.yaml":
+                datasets.insert(0, selected)
+        for data in datasets:
             try:
                 label = str(data.parent.relative_to(root))
             except ValueError:
@@ -10472,6 +10630,20 @@ class ControlCenter(QMainWindow):
             self.training_dataset_library.addItem(label, str(data))
         self.training_dataset_library.setCurrentIndex(max(0, self.training_dataset_library.findData(self.settings.training_dataset)))
         self.training_dataset_library.blockSignals(False)
+
+    @tuning_guard
+    def browse_training_dataset(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, self.t("Choose a prepared dataset"), str(self.dataset_root_for_tools()),
+            self.t("Dataset descriptor (data.yaml)"))
+        if not filename:
+            return
+        descriptor = Path(filename)
+        if descriptor.name.lower() != "data.yaml" or not descriptor.is_file():
+            QMessageBox.information(self, self.t("Training"), self.t("Choose a local data.yaml file."))
+            return
+        self.change("training_dataset", str(descriptor))
+        self.populate_training_dataset_library()
 
     def select_training_model(self, index: int) -> None:
         self.change("training_base_model", str(self.training_model_library.itemData(index) or ""))
@@ -10484,17 +10656,12 @@ class ControlCenter(QMainWindow):
         self.populate_training_dataset_library()
 
     @disposable_deny('training-process')
-    def start_training_worker(self, arguments: list[str], api_key: str = "") -> None:
+    def start_training_worker(self, arguments: list[str]) -> None:
         from api_jobs import admission
         if not admission(self,'training'):
             self.log('WARN','Stop conflicting work or unlock tuning before starting a training task.');return
-        from training_security import MAX_RECORD, Redactor, authentication_environment, credential_packet
-        try:
-            packet = credential_packet(api_key.strip() if arguments and arguments[0] == 'train' else '')
-        except ValueError as error:
-            QMessageBox.information(self, 'Training', str(error))
-            return
-        redactor = Redactor(api_key.strip())
+        from training_security import MAX_RECORD, Redactor
+        redactor = Redactor()
         current = getattr(self, "_training_worker", None)
         if current is not None:
             try:
@@ -10514,11 +10681,6 @@ class ControlCenter(QMainWindow):
         self._training_worker_stderr = b""
         run_record: dict[str, object] | None = None
         run_completed = False
-        environment = QProcessEnvironment.systemEnvironment()
-        for name in environment.keys():
-            if authentication_environment(name):
-                environment.remove(name)
-        process.setProcessEnvironment(environment)
         for button in (getattr(self, "training_install_button", None), getattr(self, "training_start_button", None)):
             if button is not None:
                 button.setEnabled(False)
@@ -10571,7 +10733,7 @@ class ControlCenter(QMainWindow):
                         "status": "running",
                     }
                     self.training_status.setText(f"Training {payload.get('name', 'model')} in the background…")
-                    self.log("INFO", "Local Ultralytics training started.")
+                    self.log("INFO", "Local detector training started.")
                 elif event == "training-progress":
                     message = str(payload.get("message", "Training is progressing."))
                     self.training_status.setText(message)
@@ -10602,8 +10764,6 @@ class ControlCenter(QMainWindow):
                     exported = Path(str(payload.get("onnx", ""))).name if payload.get("onnx") else ""
                     self.training_status.setText(f"Training complete: {checkpoint}" + (f" · exported {exported}" if exported else ""))
                     self.log("INFO", f"Local training completed: {payload.get('checkpoint', '')}")
-                    if payload.get("platform_url"):
-                        self.training_status.setText(self.training_status.text() + f" · {payload['platform_url']}")
                     if payload.get("onnx"):
                         if payload.get("onnx_validated"):
                             self.training_status.setText(self.training_status.text() + " · ONNX structure verified")
@@ -10623,8 +10783,7 @@ class ControlCenter(QMainWindow):
                     self.log("WARN", f"Training worker: {payload.get('message', 'unknown error')}")
 
         def consume_stderr() -> None:
-            # SDK details come through sanitized structured stdout. Raw startup
-            # stderr can contain partial credentials, so retain only its presence.
+            # Startup errors can contain environment details. Keep the log bounded.
             if bytes(process.readAllStandardError()):
                 self._training_worker_stderr = b'Training process reported a startup or runtime error.'
 
@@ -10663,19 +10822,9 @@ class ControlCenter(QMainWindow):
             if error == QProcess.ProcessError.FailedToStart:
                 finished(-1, QProcess.ExitStatus.CrashExit)
         process.errorOccurred.connect(failed)
-        def handoff() -> None:
-            offset = 0
-            while offset < len(packet):
-                written = process.write(packet[offset:])
-                if written <= 0:
-                    process.kill()
-                    self.training_status.setText('Training task stopped: credential handoff failed.')
-                    return
-                offset += written
-            process.closeWriteChannel()
-        process.started.connect(handoff)
         from api_jobs import bind
         bind(self,process,'training')
+        process.started.connect(process.closeWriteChannel)
         process.start(executable, prefix + ["--root", str(ROOT), *arguments])
 
     def sync_background_controls(self) -> None:
@@ -10698,15 +10847,6 @@ class ControlCenter(QMainWindow):
                 self.dataset_review_analyze.setEnabled(not busy)
                 self.dataset_review_stop.setVisible(busy and bool(process.property('vaporlock_review_analysis')))
                 self.dataset_annotation_backend.setEnabled(not busy)
-                from annotation_suite_ui import fingerprint
-                preview=getattr(self,'_ultralytics_preview',None)
-                allowed=not False and not False
-                self.ultralytics_annotation_backend.setEnabled(not busy and allowed)
-                self.ultralytics_preview_button.setEnabled(not busy and allowed)
-                self.ultralytics_stop_button.setEnabled(busy and bool(process.property('vaporlock_cloud_worker')))
-                ready=not busy and allowed and bool(preview and preview['fingerprint']==fingerprint(self.settings))
-                self.ultralytics_inspect_button.setEnabled(ready)
-                self.ultralytics_apply_button.setEnabled(ready)
 
     def check_training_runtime(self) -> None:
         self.training_runtime_status.setText("Checking local training runtime…")
@@ -10725,46 +10865,33 @@ class ControlCenter(QMainWindow):
         self.start_training_worker(["preflight", "--data", str(dataset)])
 
     def start_local_training(self) -> None:
-        model = resolve_product_path(self.settings.training_base_model)
+        selected_model = self.training_model_library.currentData()
+        model = resolve_product_path(selected_model) if selected_model else None
         dataset = resolve_product_path(self.settings.training_dataset)
-        if not model.is_file() or model.suffix.lower() not in {".pt", ".yaml", ".yml"}:
-            QMessageBox.information(self, "Training", "Choose a trainable .pt checkpoint or .yaml model definition from the model library.")
+        if model is not None and (not model.is_file() or model.suffix.lower() != ".vldet"):
+            QMessageBox.information(self, "Training", "Choose a .vldet checkpoint or train from scratch.")
             return
         if not dataset.is_file() or dataset.name.lower() != "data.yaml":
             QMessageBox.information(self, "Training", "Build and select a prepared dataset first.")
             return
-        api_key = self.training_api_key.text().strip() if hasattr(self, "training_api_key") else ""
-        platform_project = self.settings.training_platform_project.strip()
-        from training_security import load_extra_arguments, validate_platform
-        try:
-            load_extra_arguments(self.settings.training_extra_arguments)
-            validate_platform(platform_project, api_key)
-        except ValueError as error:
-            QMessageBox.information(self, 'Training', str(error))
-            return
-        if bool(api_key) != bool(platform_project):
-            QMessageBox.information(self, "Training", "Enter both a Platform project path and API key, or leave both blank for fully local training.")
-            return
         arguments = [
-            "train", "--model", str(model), "--data", str(dataset), "--name", self.settings.training_name,
-            "--platform-project", self.settings.training_platform_project, "--epochs", str(self.settings.training_epochs),
+            "train", "--model", str(model) if model is not None else "scratch", "--data", str(dataset), "--name", self.settings.training_name,
+            "--epochs", str(self.settings.training_epochs),
             "--imgsz", str(self.settings.training_imgsz), "--batch", self.settings.training_batch,
             "--device", self.settings.training_device, "--workers", str(self.settings.training_workers),
             "--patience", str(self.settings.training_patience), "--optimizer", self.settings.training_optimizer,
             "--lr0", str(self.settings.training_lr0), "--lrf", str(self.settings.training_lrf),
             "--weight-decay", str(self.settings.training_weight_decay), "--warmup-epochs", str(self.settings.training_warmup_epochs),
-            "--close-mosaic", str(self.settings.training_close_mosaic), "--cache", self.settings.training_cache,
             "--seed", str(self.settings.training_seed), "--fraction", str(self.settings.training_fraction),
             "--extra", self.settings.training_extra_arguments,
             "--amp" if self.settings.training_amp else "--no-amp",
-            "--pretrained" if self.settings.training_pretrained else "--no-pretrained",
             "--cos-lr" if self.settings.training_cos_lr else "--no-cos-lr",
             "--deterministic" if self.settings.training_deterministic else "--no-deterministic",
             "--export-onnx" if self.settings.training_export_onnx else "--no-export-onnx",
             "--dynamic-onnx" if self.settings.training_dynamic_onnx else "--no-dynamic-onnx",
         ]
         self.training_status.setText("Starting local training…")
-        self.start_training_worker(arguments, api_key)
+        self.start_training_worker(arguments)
 
     def stop_training_worker(self) -> None:
         process = getattr(self, "_training_worker", None)
@@ -10793,7 +10920,7 @@ class ControlCenter(QMainWindow):
             self._training_worker = None
 
     @disposable_deny('dataset-process')
-    def start_dataset_worker(self, arguments: list[str], *, stdin_payload=None, workflow='local', preview_fingerprint=None) -> bool:
+    def start_dataset_worker(self, arguments: list[str]) -> bool:
         from api_jobs import admission
         if not admission(self,'dataset'):
             self.log('WARN','Stop conflicting work or unlock tuning before starting a dataset task.');return False
@@ -10808,7 +10935,15 @@ class ControlCenter(QMainWindow):
         requested_provider = arguments[arguments.index('--provider')+1] if '--provider' in arguments else 'cpu'
         command = self.dataset_worker_command(requested_provider)
         if command is None:
-            QMessageBox.warning(self, "Training data", "The packaged dataset worker is missing. Rebuild the application.")
+            if not getattr(sys, 'frozen', False):
+                flag = '-AnnotationCUDA' if requested_provider == 'cuda' else '-AnnotationDML'
+                message = f"Prepare annotation with BuildCommunity.ps1 {flag} -SkipNativeBuild."
+            elif requested_provider == 'cuda':
+                message = (f"Extract VaporLock-{PRODUCT_VERSION}-Annotation-CUDA-Addon.zip beside the VaporLock "
+                           "folder and set up CUDA in Model Library. You can also choose DirectML or CPU.")
+            else:
+                message = "Restore the dataset worker from the matching Community Windows ZIP."
+            QMessageBox.warning(self, "Training data", message)
             return False
         executable, prefix = command
         process = QProcess(self)
@@ -10819,33 +10954,18 @@ class ControlCenter(QMainWindow):
         review_analysis = bool(arguments and arguments[0] == 'review-queue')
         process.setProperty('vaporlock_review_analysis', review_analysis)
         process.setProperty('vaporlock_assist_worker',assist)
-        cloud = workflow == 'ultralytics'
-        process.setProperty('vaporlock_cloud_worker', cloud)
-        if cloud:
-            from annotation_output import plain
-            cloud_root=plain(arguments[arguments.index('--dataset')+1])
-            cancel_path=cloud_root/('.vaporlock-ultralytics-stop-'+uuid.uuid4().hex)
-            arguments=[*arguments,'--cancel-file',str(cancel_path)]
-            process.setProperty('vaporlock_cloud_cancel_path',str(cancel_path))
         def current_worker_status():
             if review_analysis:
                 return self.dataset_review_analysis_status
-            return self.ultralytics_worker_status if cloud else self.dataset_worker_status
+            return self.dataset_worker_status
 
         worker_status = current_worker_status()
         if review_analysis:
             worker_status.setText(self.t("Analyzing review priority…"))
         self.dataset_review_analyze.setEnabled(False)
         self.dataset_review_stop.setVisible(review_analysis)
-        backend_status = self.ultralytics_backend_status if cloud else self.dataset_backend_status
-        process.setProperty('vaporlock_started_at',time.monotonic())
-        if cloud:
-            self._ultralytics_job_target=self.settings.ultralytics_owner+'/'+self.settings.ultralytics_dataset
-            self._ultralytics_elapsed_snapshot=None;self._ultralytics_final_seconds=None;self._ultralytics_result_payload=None
-            self.ultralytics_activity_clock.clear();self.ultralytics_result_details.clear()
-            from annotation_suite_ui import refresh_run_summary
-            refresh_run_summary(self)
-        annotation_requested = bool(arguments and arguments[0] in ('annotate','platform-preview'))
+        backend_status = self.dataset_backend_status
+        annotation_requested = bool(arguments and arguments[0] == 'annotate')
         if annotation_requested:
             backend_status.setText(self.t('Initializing annotation backend…'))
         self.dataset_annotation_backend.setEnabled(False)
@@ -10856,31 +10976,18 @@ class ControlCenter(QMainWindow):
             self.dataset_worker_stop_button.setEnabled(True)
         if hasattr(self, "dataset_review_panel") and not assist:
             self.dataset_review_panel.setEnabled(False)
-        for name in ('ultralytics_preview_button','ultralytics_apply_button','ultralytics_annotation_backend'):
-            if hasattr(self,name):getattr(self,name).setEnabled(False)
-        self.ultralytics_stop_button.setEnabled(cloud)
-        if cloud:
-            worker_status.setText(self.t('Ultralytics task is running…'))
-
-        def handoff() -> None:
-            if self._dataset_worker is not process or self._native_closing:
-                if stdin_payload is not None:stdin_payload.clear()
-                process.closeWriteChannel();process.terminate();return
-            if stdin_payload is None:
-                process.closeWriteChannel()
-                return
-            data=json.dumps(stdin_payload,ensure_ascii=True).encode('ascii')
-            stdin_payload.clear()
-            if len(data)>2048 or process.write(data)!=len(data):
-                process.kill()
+        def close_input() -> None:
             process.closeWriteChannel()
-        process.started.connect(handoff)
+            if self._dataset_worker is not process or self._native_closing:
+                process.terminate()
+
+        process.started.connect(close_input)
 
         def consume() -> None:
             if self._dataset_worker is not process:
                 process.readAllStandardOutput();return
             worker_status = current_worker_status()
-            backend_status = self.ultralytics_backend_status if cloud else self.dataset_backend_status
+            backend_status = self.dataset_backend_status
             self._dataset_worker_buffer += bytes(process.readAllStandardOutput())
             if len(self._dataset_worker_buffer)>1048576:
                 self._dataset_worker_buffer=b''
@@ -10900,10 +11007,6 @@ class ControlCenter(QMainWindow):
                     assist_owner.receive(process,payload);continue
                 if assist and event in ('assist_error','provider_error'):
                     assist_owner.error_code=payload.get('code')
-                if cloud and type(event) is str and event.startswith('cloud_'):
-                    from annotation_suite_ui import cloud_event
-                    cloud_event(self,payload,preview_fingerprint)
-                    continue
                 if event == 'annotation_batch':
                     from batch6_ui import show_batch_report
                     show_batch_report(self,backend_status,worker_status,payload)
@@ -10927,7 +11030,7 @@ class ControlCenter(QMainWindow):
                     if bounded(initialization):self.log('INFO',self.tf('Annotation model initialization: {seconds}s.',seconds=round(initialization/1000,2)))
                 elif event == 'annotation_stage':
                     from annotation_progress import show_stage
-                    show_stage(self,payload,cloud=cloud)
+                    show_stage(self,payload)
                 elif event == 'provider_error':
                     process.setProperty('vaporlock_provider_status', True)
                     process.setProperty('vaporlock_reported_error', True)
@@ -10945,8 +11048,8 @@ class ControlCenter(QMainWindow):
                     worker_status.setText(self.tf("Working: {current}/{total} · {file}", current=payload.get('current', 0), total=payload.get('total', 0), file=payload.get('file', '')))
                     if 'timing' in payload:
                         from annotation_progress import show_stage,show_timing
-                        show_stage(self,dict(type='annotation_stage',stage='annotating',current=payload.get('current'),total=payload.get('total'),passes=payload.get('passes'),pass_current=payload.get('passes')),cloud=cloud)
-                        show_timing(self,payload,cloud=cloud)
+                        show_stage(self,dict(type='annotation_stage',stage='annotating',current=payload.get('current'),total=payload.get('total'),passes=payload.get('passes'),pass_current=payload.get('passes')))
+                        show_timing(self,payload)
                 elif event == "started":
                     worker_status.setText(self.tf("Annotating {images} source images in the background.", images=payload.get('images', 0)))
                 elif event == "complete":
@@ -10980,7 +11083,7 @@ class ControlCenter(QMainWindow):
                     worker_status.setText(self.tf("Review priority updated · {prioritized} of {images} images flagged.",
                         images=payload.get('images', 0), prioritized=payload.get('prioritized', 0)))
                 elif event == "packaged":
-                    self.dataset_worker_status.setText(self.tf("Ultralytics ZIP ready: {archive}", archive=Path(str(payload.get('archive', ''))).name))
+                    self.dataset_worker_status.setText(self.tf("Dataset ZIP ready: {archive}", archive=Path(str(payload.get('archive', ''))).name))
                     if "reviewed" in payload:
                         self.dataset_worker_status.setText(self.dataset_worker_status.text() + "\n" + self.tf(
                             "{reviewed} reviewed · {imported} imported · {provisional} automatic · {excluded} excluded",
@@ -10992,10 +11095,10 @@ class ControlCenter(QMainWindow):
                 elif event == "error":
                     process.setProperty("vaporlock_reported_error", True)
                     message = self.t(str(payload.get('message', 'unknown error')))
-                    if not cloud or not process.property('vaporlock_cloud_outcome'):
-                        summary=process.property('vaporlock_annotation_summary') or ''
-                        worker_status.setText((summary+'\n' if summary else '')+self.tf("Dataset task stopped: {message}", message=message))
-                        if summary:worker_status.setText(worker_status.text()+'\n'+self.t('Image effects stopped. Labels remain saved; interrupted image changes may require recovery.'))
+                    summary = process.property('vaporlock_annotation_summary') or ''
+                    worker_status.setText((summary + '\n' if summary else '') + self.tf("Dataset task stopped: {message}", message=message))
+                    if summary:
+                        worker_status.setText(worker_status.text() + '\n' + self.t('Image effects stopped. Labels remain saved; interrupted image changes may require recovery.'))
                     self.log("WARN", f"Dataset worker: {payload.get('message', 'unknown error')}")
 
         def finished(code: int, _status: QProcess.ExitStatus) -> None:
@@ -11006,61 +11109,35 @@ class ControlCenter(QMainWindow):
                 if self._dataset_worker is not process:return
                 consume()
                 worker_status = current_worker_status()
-                backend_status = self.ultralytics_backend_status if cloud else self.dataset_backend_status
+                backend_status = self.dataset_backend_status
                 if annotation_requested and not process.property('vaporlock_provider_status'):
                     backend_status.setText(self.t('Annotation backend did not start.'))
                 if code != 0 and not process.property("vaporlock_reported_error"):
-                    if cloud:
-                        if process.property('vaporlock_cloud_outcome'):
-                            warning=self.t('Cloud worker exited unexpectedly after reporting its result. Check the operation report.')
-                            self.ultralytics_result_details.setText(self.ultralytics_result_details.text()+'\n'+warning)
-                            self.log('WARN',warning)
-                        else:
-                            worker_status.setText(self.t('Cloud task ended without a final result. Pending writes may be uncertain; inspect the local operation report.'))
-                    else:
-                        summary=process.property('vaporlock_annotation_summary') or ''
-                        worker_status.setText(summary+'\n'+self.t('Image effects stopped. Labels remain saved; interrupted image changes may require recovery.') if summary
-                            else self.t("Dataset task stopped. Review the Status & Diagnostics log."))
+                    summary = process.property('vaporlock_annotation_summary') or ''
+                    worker_status.setText(summary + '\n' + self.t('Image effects stopped. Labels remain saved; interrupted image changes may require recovery.') if summary
+                                          else self.t("Dataset task stopped. Review the Status & Diagnostics log."))
             except Exception:
                 try:self.log('WARN','Dataset worker status could not be refreshed. Review its saved report.')
                 except RuntimeError:pass
             finally:
-                # Release ownership and credentials even if a view was deleted
-                # or a status callback failed. UI restoration comes afterwards.
-                owned=self._dataset_worker is process
+                owned = self._dataset_worker is process
                 if owned:
-                    self._dataset_worker=None
+                    self._dataset_worker = None
+                if assist:
                     try:
-                        if cloud:
-                            started=process.property('vaporlock_started_at')
-                            if isinstance(started,(int,float)):
-                                self._ultralytics_final_seconds=round(time.monotonic()-started,1)
-                                from annotation_progress import refresh_activity
-                                refresh_activity(self)
-                    except RuntimeError:pass
-                if stdin_payload is not None:stdin_payload.clear()
+                        assist_owner.finished(process, code)
+                    except RuntimeError:
+                        assist_owner.release()
                 try:
-                    cancel_identity=process.property('vaporlock_cloud_cancel_identity')
-                    if cancel_identity:
-                        from dataset_transaction import HeldFile
-                        try:
-                            with HeldFile(process.property('vaporlock_cloud_cancel_path')) as marker:
-                                if marker.snapshot()==cancel_identity:marker.delete()
-                        except (OSError,ValueError):pass
-                finally:
-                    if assist:
-                        try:assist_owner.finished(process,code)
-                        except RuntimeError:assist_owner.release()
-                    try:process.deleteLater()
-                    except RuntimeError:pass
+                    process.deleteLater()
                     if owned:
-                        try:
-                            self.sync_background_controls()
-                            if not assist and hasattr(self,'dataset_review_panel'):
-                                self.refresh_dataset_review()
-                                if review_analysis and code == 0 and process.property('vaporlock_review_priorities_ready'):
-                                    self.dataset_review_list.setCurrentRow(0)
-                        except RuntimeError:pass
+                        self.sync_background_controls()
+                        if not assist and hasattr(self, 'dataset_review_panel'):
+                            self.refresh_dataset_review()
+                            if review_analysis and code == 0 and process.property('vaporlock_review_priorities_ready'):
+                                self.dataset_review_list.setCurrentRow(0)
+                except RuntimeError:
+                    pass
 
         process.readyReadStandardOutput.connect(consume)
         process.finished.connect(finished)
@@ -11071,8 +11148,7 @@ class ControlCenter(QMainWindow):
                     self.dataset_backend_status.setText(self.t('Annotation backend did not start.'))
                 finished(-1, QProcess.ExitStatus.CrashExit)
         process.errorOccurred.connect(failed)
-        # Cloud subprocess errors can contain signed URLs from third-party
-        # libraries. Discard raw stderr rather than forwarding it to logs.
+        # Worker diagnostics are delivered through the bounded stdout protocol.
         process.readyReadStandardError.connect(lambda: process.readAllStandardError())
         from api_jobs import bind
         bind(self,process,'annotation')
@@ -11094,30 +11170,12 @@ class ControlCenter(QMainWindow):
             if process.state() == QProcess.ProcessState.NotRunning:
                 self._dataset_worker = None
                 return
-            status=self.ultralytics_worker_status if process.property('vaporlock_cloud_worker') else self.dataset_worker_status
+            status = self.dataset_worker_status
             if process.property('vaporlock_review_analysis'):
                 status = self.dataset_review_analysis_status
             summary=process.property('vaporlock_annotation_summary') or ''
             status.setText(summary+'\n'+self.t('Stopping image effects. Labels remain saved; interrupted image changes may require recovery.') if summary
                 else self.t("Stopping background dataset task…"))
-            if process.property('vaporlock_cloud_worker'):
-                self._ultralytics_preview=None
-                status.setText(status.text()+'\n'+self.t('Completed cloud changes are retained. Review the operation report before another Apply.'))
-                from annotation_output import write_new
-                from dataset_transaction import snapshot_file
-                marker=Path(process.property('vaporlock_cloud_cancel_path'))
-                try:
-                    if not marker.exists():
-                        write_new(marker,b'cancel\n')
-                        process.setProperty('vaporlock_cloud_cancel_identity',snapshot_file(marker))
-                except (ValueError,OSError):
-                    status.setText(self.t('Stop request could not be saved. The task may still be running; review its report.'))
-                    return
-                # Let the current bounded request settle and flush its receipt.
-                # Forced timeout preserves any pending mutation as uncertain.
-                process.setProperty('vaporlock_user_cancelled',True)
-                self.schedule_worker_kill(process,30000)
-                return
             process.setProperty('vaporlock_user_cancelled',True)
             process.terminate()
             self.schedule_worker_kill(process, 2000)
@@ -11187,14 +11245,14 @@ class ControlCenter(QMainWindow):
 
     def package_dataset(self) -> None:
         root = self.dataset_root_for_tools()
-        self.dataset_worker_status.setText(self.t("Building Ultralytics ZIP…"))
+        self.dataset_worker_status.setText(self.t("Building dataset ZIP…"))
         arguments = ["package", "--dataset", str(root), "--val-split", str(self.settings.dataset_export_val_split)]
         if self.dataset_include_provisional.isChecked():
             arguments.append("--include-provisional")
         self.start_dataset_worker(arguments)
 
     def refresh_readiness(self) -> None:
-        provider = self.engine.provider_label(self.settings.provider)
+        provider = self.engine.provider_label(required_model_provider(self.settings.model_path) or self.settings.provider)
         self._desk_model_available = bool(self.settings.model_path and resolve_product_path(self.settings.model_path).is_file())
         if self._desk_model_available:
             self.readiness.setText(self.tf("Model selected: {model} · {provider}", model=Path(self.settings.model_path).name, provider=provider))
@@ -11288,6 +11346,84 @@ class ControlCenter(QMainWindow):
         PROFILE_DIRECTORY.mkdir(exist_ok=True)
         self.write_profile(self._active_profile_path or PROFILE_DIRECTORY / "default.json")
 
+    @tuning_guard
+    def apply_settings208_changes(self, changes) -> bool:
+        """Apply one preset as one reversible, validated native settings edit."""
+        if not isinstance(changes, dict) or not changes:
+            return False
+        payload = asdict(self.settings)
+        for name in changes:
+            if name not in payload:
+                raise ValueError('Unknown profile setting')
+        from settings_208_guards import edit_reason
+        for name in changes:
+            reason = edit_reason(self, name)
+            if reason:
+                self.log('INFO', reason)
+                return False
+        candidate = self.prepare_profile_bytes(json.dumps({**payload, **changes}, allow_nan=False).encode())
+        updates = {name: deepcopy(getattr(candidate, name)) for name in changes}
+        before = {name: deepcopy(getattr(self.settings, name)) for name in updates}
+        if before == updates:
+            return True
+        previous = self._undo_in_progress
+        self._undo_in_progress = True
+        try:
+            for name, value in updates.items():
+                self.change(name, value)
+            if any(getattr(self.settings, name) != value for name, value in updates.items()):
+                for name, value in before.items():
+                    self.change(name, value)
+                return False
+        except (ValueError, TypeError, OverflowError):
+            for name, value in before.items():
+                self.change(name, value)
+            raise
+        finally:
+            self._undo_in_progress = previous
+        if not previous:
+            self._undo_history.append(('__settings208_group__', before))
+            self._undo_history = self._undo_history[-100:]
+            self._last_edit = (None, 0.0)
+            self.undo_button.setEnabled(True)
+        reference = getattr(self, '_settings208_pages', None)
+        if reference is not None:
+            reference.refresh()
+        return True
+
+    def export_settings208_profile(self) -> bool:
+        """Export a copy without switching profiles or clearing unsaved edits."""
+        owner = self._live_owner
+        if owner is not None and not owner.authorize('saveProfileAs'):
+            return False
+        stamp = owner.stamp() if owner is not None else None
+        path, _filter = QFileDialog.getSaveFileName(self, self.t('Export profile JSON'),
+            str(ROOT / (self.settings.profile_name + '.json')), 'JSON profiles (*.json)')
+        if not path:
+            return False
+        temporary = None
+        try:
+            target = writable_native_path(Path(path).with_suffix('.json'))
+            if owner is not None and (not owner.authorize('saveProfileAs') or owner.stamp() != stamp):
+                return False
+            payload = self.portable_profile(self.settings)
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=target.parent,
+                    suffix='.tmp', delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(payload, stream, indent=2, allow_nan=False)
+            if owner is not None and (not owner.authorize('saveProfileAs') or owner.stamp() != stamp):
+                return False
+            writable_native_path(target)
+            temporary.replace(target)
+            self.log('INFO', self.tf('Exported profile copy: {path}', path=str(target)))
+            return True
+        except (OSError, ValueError, TypeError) as error:
+            QMessageBox.warning(self, self.t('Profile error'), str(error))
+            return False
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     def save_profile_as(self) -> None:
         if self._live_owner is not None:
             self._live_owner.save_native_profile(picker=True)
@@ -11301,7 +11437,6 @@ class ControlCenter(QMainWindow):
     def portable_profile(settings: Settings) -> dict:
         payload = asdict(settings)
         for name in ("model_path", "dataset_directory", "dataset_annotation_model",
-                     "ultralytics_annotation_model", "ultralytics_output_directory",
                      "training_base_model", "training_dataset", "cloud_project", "cloud_output",
                      "cloud_initial_model", "cloud_checkpoint", "motion_compensation_library"):
             payload[name] = profile_path(getattr(settings, name))
@@ -11380,7 +11515,6 @@ class ControlCenter(QMainWindow):
 
     def prepare_default_profile(self) -> Settings:
         from default_profile import DEFAULT_PROFILE_JSON
-
         return self.prepare_profile_bytes(DEFAULT_PROFILE_JSON)
 
     def prepare_profile_bytes(self, data: bytes) -> Settings:
@@ -11447,9 +11581,7 @@ class ControlCenter(QMainWindow):
             allowed.setdefault("max_speed", float(allowed.get("max_step", 24)) * 60.0)
             if type(allowed.get("inference_fps")) is int and allowed["inference_fps"] == 0:
                 allowed["inference_fps"] = 1  # Effective rate of older profiles with a zero value.
-            from ultralytics_credentials import validate_envelope
-            validate_envelope(allowed.get('ultralytics_key_protected', ''))
-            for path_field in ("model_path", "dataset_directory", "dataset_annotation_model", "ultralytics_annotation_model", "ultralytics_output_directory", "training_base_model", "training_dataset", "motion_compensation_library", "cloud_project", "cloud_output", "cloud_initial_model", "cloud_checkpoint"):
+            for path_field in ("model_path", "dataset_directory", "dataset_annotation_model", "training_base_model", "training_dataset", "motion_compensation_library", "cloud_project", "cloud_output", "cloud_initial_model", "cloud_checkpoint"):
                 if path_field in allowed and allowed[path_field]:
                     allowed[path_field] = str(resolve_product_path(str(allowed[path_field])))
             for model_field in MODEL_FIELDS:
@@ -11467,19 +11599,23 @@ class ControlCenter(QMainWindow):
                     raise ValueError(f"Invalid profile value for {name}.")
                 if name in SETTING_ENUMS and value not in SETTING_ENUMS[name]:
                     raise ValueError(f"Invalid profile choice for {name}.")
+            base_model = allowed.get("training_base_model", "")
+            if base_model and Path(base_model).suffix.lower() != ".vldet":
+                allowed["training_base_model"] = ""
+            from training_security import migrate_extra_arguments
+            if "training_extra_arguments" in allowed:
+                allowed["training_extra_arguments"] = migrate_extra_arguments(allowed["training_extra_arguments"])
             replacement = Settings(**allowed)
             enabled = replacement.desktop_overlay_enabled and replacement.desktop_overlay_visible
             replacement.desktop_overlay_enabled = replacement.desktop_overlay_visible = enabled
-            from training_security import load_extra_arguments
-            load_extra_arguments(replacement.training_extra_arguments)
-            if any(not .01 <= getattr(replacement,name) <= .99 for name in ('dataset_annotation_nms_iou','ultralytics_annotation_nms_iou')):
+            if not .01 <= replacement.dataset_annotation_nms_iou <= .99:
                 raise ValueError('Invalid annotation NMS threshold.')
+            if not (1 <= replacement.dataset_annotation_passes <= MAX_RUNS
+                    and .01 <= replacement.dataset_annotation_confidence <= .99
+                    and .05 <= replacement.dataset_annotation_iou <= .99):
+                raise ValueError('Invalid annotation settings.')
             from annotation_suite_ui import effect_options
-            effect_options(replacement,'dataset').validate()
-            effect_options(replacement,'ultralytics').validate()
-            if (not 1<=replacement.ultralytics_annotation_passes<=MAX_RUNS or not 1<=replacement.dataset_annotation_passes<=MAX_RUNS or not 1<=replacement.ultralytics_image_limit<=10000
-                    or not .01<=replacement.ultralytics_annotation_confidence<=.99 or not .05<=replacement.ultralytics_annotation_iou<=.99):
-                raise ValueError('Invalid Ultralytics profile settings.')
+            effect_options(replacement, 'dataset').validate()
             if not (valid_frame_rate(replacement.capture_fps, allow_source_rate=True)
                     and valid_frame_rate(replacement.inference_fps)):
                 raise ValueError("Profile capture rate can be zero (source rate) or a positive integer. Detection rate must be positive.")
@@ -11504,7 +11640,6 @@ class ControlCenter(QMainWindow):
         if self._model_selection is not None: self._model_selection.invalidate()
         self.settings = replacement
         self._model_selection_status_copy = None
-        self._ultralytics_preview = None
         self._api_catalog_cache = None
         self.clear_tuning_undo()
         self._active_profile_path = path.resolve() if path is not None else None
@@ -11635,6 +11770,7 @@ class ControlCenter(QMainWindow):
         elif state.startswith("Running"):
             self.clear_performance_history()
             self.session_report_cache.reset()
+        self.refresh_target_confidence_summary()
         self.refresh_controller_bridge_controls()
         self.refresh_session_cockpit()
         self.update_desktop_overlay()
@@ -11664,7 +11800,10 @@ class ControlCenter(QMainWindow):
         observe_device(self,data)
         self.apply_collection_status(data)
         self.session_report_cache.record(data, self.engine.active_provider, self.engine._launch_generation)
+        previous_confidence = reported_model_confidence(self._last_output_data)
         self._last_output_data = data
+        if reported_model_confidence(data) != previous_confidence:
+            self.refresh_target_confidence_summary()
         self._pipeline_received_at = time.monotonic()
         self._update_pipeline_snapshot()
         if hasattr(self, 'pipeline_diagnostics'): self.pipeline_diagnostics.setText(self.pipeline_diagnostic_text())
@@ -11842,6 +11981,9 @@ class ControlCenter(QMainWindow):
         text = self.t(text)
         if self.policy_preview_status.text() != text:
             self.policy_preview_status.setText(text)
+            dock = getattr(self, '_settings208_aim_preview', None)
+            if dock is not None:
+                dock.refresh()
 
     def clear_preview(self, stale: bool = False) -> None:
         self._last_preview_frame = QImage()
@@ -12072,14 +12214,6 @@ class ControlCenter(QMainWindow):
 
 def main() -> None:
     dependency_check = len(sys.argv) == 3 and sys.argv[1] == "--verify-qt-startup"
-    if dependency_check:
-        # Qt needs scheme registration before QApplication. Normal launches
-        # use the native workspace and can skip starting the HTML stack.
-        from vlui_resource_root import native_manifest_identity
-        from vlui_fixed_resources import load_fixed_resources
-        from vlui_qt_host import register_fixed_scheme
-        load_fixed_resources(reviewed_manifest_sha256=native_manifest_identity())
-        register_fixed_scheme()
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 11))

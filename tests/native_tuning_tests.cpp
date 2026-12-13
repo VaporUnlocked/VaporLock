@@ -19,6 +19,7 @@ static Track subject(int id, int classId, double x, double confidence = 0.9) {
 }
 
 #include "tests/aim_output_tests.h"
+#include "tests/abcurves_output_integration_tests.h"
 #include "tests/auto_tune_drill_tests.h"
 #include "tests/compensation_output_tests.h"
 #include "tests/controller_pipe_tests.h"
@@ -32,6 +33,69 @@ int main() {
     runAutoTuneDrillTests();
     runCrosshairReferenceTests();
     runTrueCaptureGateTests();
+    {
+        const auto manual = modelInspectionReport(L"ONNX fixture", std::nullopt);
+        require(manual == "{\"type\":\"model\",\"message\":\"ONNX fixture\"}",
+                "Model inspection changed the ONNX response");
+        const float stored = 0.005123456f;
+        constexpr std::string_view key = "\"saved_confidence\":";
+        const auto report = modelInspectionReport(L"Fixture \"VL\"", stored);
+        const auto at = report.find(key);
+        require(at != std::string::npos, "VL inspection omitted stored confidence");
+        char* end = nullptr;
+        const auto parsed = std::strtof(report.c_str() + at + key.size(), &end);
+        require(end == report.c_str() + report.size() - 1 && parsed == stored,
+                "VL inspection did not round-trip the numeric confidence");
+        require(report.find("Fixture \\\"VL\\\"") != std::string::npos, "Model inspection lost message escaping");
+        require(modelInspectionReport(L"Zero threshold", 0.f).find("\"saved_confidence\":0") != std::string::npos,
+                "VL inspection omitted a zero stored confidence");
+    }
+    {
+        AppConfig config;
+        config.confidence = 0.005123456f;
+        config.modelConfidenceActive = true;
+        std::ostringstream report;
+        report.imbue(std::locale::classic());
+        report << std::fixed << std::setprecision(2);
+        appendConfidenceTelemetry(report, config);
+        constexpr std::string_view threshold = "\"confidence_threshold\":";
+        const auto wire = report.str();
+        const auto value = wire.find(threshold);
+        require(value != std::string::npos && std::stod(wire.substr(value + threshold.size())) == config.confidence &&
+                wire.find("\"confidence_source\":\"model\"") != std::string::npos,
+                "Effective saved threshold was missing or rounded in runtime telemetry");
+        require(report.precision() == 2 && (report.flags() & std::ios_base::floatfield) == std::ios_base::fixed,
+                "Confidence telemetry changed formatting for subsequent fields");
+        require(!applyLiveSetting(config, L"confidence", L"nan") && config.modelConfidenceActive,
+                "Invalid manual confidence displaced the model threshold");
+        require(applyLiveSetting(config, L"confidence", L"0.73") && config.confidence == 0.73 &&
+                !config.modelConfidenceActive, "Explicit live confidence did not move telemetry to manual mode");
+    }
+    {
+        wchar_t engine[] = L"VaporLock.exe", headless[] = L"--headless", model[] = L"--model";
+        wchar_t saved[] = L"--use-model-confidence", onnx[] = L"missing-confidence-test.ONNX";
+        wchar_t manual[] = L"--confidence", score[] = L"0.62";
+        wchar_t* arguments[] = {engine, headless, saved, model, onnx, manual, score};
+        wchar_t nonfinite[] = L"nan";
+        wchar_t* invalidScore[] = {engine, headless, manual, nonfinite};
+        std::ostringstream stream;
+        auto* previous = std::cout.rdbuf(stream.rdbuf());
+        int rejected = -1, missing = -1, invalid = -1;
+        try {
+            rejected = runHeadless(7, arguments);
+            missing = runHeadless(3, arguments);
+            invalid = runHeadless(4, invalidScore);
+        } catch (...) {
+            std::cout.rdbuf(previous);
+            throw;
+        }
+        std::cout.rdbuf(previous);
+        require(rejected == 2 && missing == 2 &&
+                stream.str().find("--use-model-confidence requires a .vl model") != std::string::npos,
+                "Saved confidence was allowed without a VL model");
+        require(invalid == 2 && stream.str().find("Invalid confidence threshold") != std::string::npos,
+                "Nonfinite CLI confidence was accepted");
+    }
     {
         auto track=subject(17,42,290);
         track.observedBox={12,34,56,78};
@@ -563,6 +627,7 @@ int main() {
         };
         require(privacyPixels == expectedPrivacyPixels, "privacy mask did not round outward or altered unmasked pixels");
         runAimOutputTests();
+        runAbCurvesOutputIntegrationTests();
         runCompensationOutputTests();
         runControllerPipeTests();
         std::cout << "Native tuning tests passed" << std::endl;

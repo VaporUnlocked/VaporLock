@@ -505,7 +505,7 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Images were saved but the labels folder is empty</h3>
-          <p>In <strong>Training Data → Annotation Suite</strong>, choose a primary ONNX model and any additional models, then select <strong>Annotate captured images</strong>. The Ultralytics tab has its own model selection.</p>
+          <p>In <strong>Training Data → Annotation Suite</strong>, choose a primary ONNX model and any additional models, then select <strong>Annotate captured images</strong>.</p>
           <p>Watch the background task status. If the images contain no qualifying detections, the model, annotation confidence, or agreement overlap may need review. Do not lower thresholds merely to produce labels: check several images in Review first.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
@@ -519,7 +519,7 @@
         </article>
         <article class="topic" id="dataset-archive" data-accent="yellow">
           <h3>The dataset ZIP is missing images or labels</h3>
-          <p>Check that images and their paired YOLO label files exist in the chosen dataset folder. Excluded images are not part of the training set. Run <strong>Build Ultralytics ZIP</strong> after annotation and review; the build creates the archive with <code>data.yaml</code>, <code>classes.txt</code>, and the validation split.</p>
+          <p>Check that images and their paired YOLO label files exist in the chosen dataset folder. Excluded images are not part of the training set. Run <strong>Build dataset ZIP</strong> after annotation and review; the build creates the archive with <code>data.yaml</code>, <code>classes.txt</code>, and the validation split.</p>
         </article>
       </section>
 
@@ -545,7 +545,7 @@
         <div class="category-header"><h2>Training: local runs</h2><span class="category-label">RUNTIME &amp; PREFLIGHT</span></div>
         <article class="topic" id="training-runtime">
           <h3>Training says the local runtime is missing</h3>
-          <p>Open <strong>Training Data → Training</strong> and run <strong>Check runtime</strong>. If unavailable, choose <strong>Install training runtime</strong>. This optional Ultralytics runtime is downloaded into the current VaporLock copy only when requested; the normal application does not require it.</p>
+          <p>Open <strong>Training Data → Training</strong> and run <strong>Check runtime</strong>. If unavailable, choose <strong>Install training runtime</strong>. Installation downloads the dependencies for the local VaporLock trainer into the current VaporLock copy.</p>
           <p>Use the Training status to distinguish an install still in progress from a failed one. NVIDIA systems may install the matching CUDA training runtime; others can train on CPU.</p>
         </article>
         <article class="topic" id="onnx-training" data-accent="yellow">

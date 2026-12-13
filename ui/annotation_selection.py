@@ -2,8 +2,8 @@
 from pathlib import Path
 
 
-MODEL_FIELDS = ('dataset_annotation_additional_models', 'ultralytics_annotation_additional_models')
-RUN_FIELDS = ('dataset_annotation_passes', 'ultralytics_annotation_passes')
+MODEL_FIELDS = ('dataset_annotation_additional_models',)
+RUN_FIELDS = ('dataset_annotation_passes',)
 MAX_RUNS = 1_000_000
 
 

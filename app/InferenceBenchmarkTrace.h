@@ -9,7 +9,7 @@ public:
         if (!count || count >= ARRAYSIZE(path)) return;
         m_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (m_file == INVALID_HANDLE_VALUE) throw std::runtime_error("Could not create a new benchmark trace file.");
-        m_buffer = "frame_id,observed_ns,after_inference_ns,result_ns,gpu_capture,source,detections,signature,preprocess_ms,model_ms,postprocess_ms\n";
+        m_buffer = "frame_id,observed_ns,after_inference_ns,result_ns,gpu_capture,source,detections,signature,preprocess_ms,model_ms,postprocess_ms,direct_capture_texture\n";
     }
     ~InferenceBenchmarkTrace() {
         if (m_file != INVALID_HANDLE_VALUE) { flush(); CloseHandle(m_file); }
@@ -17,7 +17,7 @@ public:
     bool active() const { return m_file != INVALID_HANDLE_VALUE; }
     void record(std::uint64_t id, AimTime observed, AimTime inferred, AimTime result, bool gpu,
                 const char* source, const std::vector<Detection>& detections,
-                double preprocessMs, double modelMs, double postprocessMs) {
+                double preprocessMs, double modelMs, double postprocessMs, bool directTexture = false) {
         if (m_file == INVALID_HANDLE_VALUE) return;
         const auto ns = [](AimTime t) { return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count(); };
         std::uint64_t signature = 14695981039346656037ULL;
@@ -32,7 +32,7 @@ public:
         m_buffer += std::to_string(id) + "," + std::to_string(ns(observed)) + "," + std::to_string(ns(inferred))
             + "," + std::to_string(ns(result)) + (gpu ? ",1," : ",0,") + source + "," + std::to_string(detections.size())
             + "," + std::to_string(signature) + "," + std::to_string(preprocessMs) + "," + std::to_string(modelMs)
-            + "," + std::to_string(postprocessMs) + "\n";
+            + "," + std::to_string(postprocessMs) + (directTexture ? ",1\n" : ",0\n");
         if (m_buffer.size() >= 8192 && !flush()) throw std::runtime_error("Could not write the benchmark trace.");
     }
 private:

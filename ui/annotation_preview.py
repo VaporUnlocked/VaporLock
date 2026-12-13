@@ -3,7 +3,6 @@
 No inference, network, credentials, dataset writes or output image copies.
 Local samples show saved labels; the next annotation run decides eligibility.
 """
-from collections import Counter
 from io import BytesIO
 import json
 from pathlib import Path
@@ -12,7 +11,7 @@ import secrets
 from PIL import Image, ImageDraw
 from annotation_output import (MAX_IMAGES, MAX_LABEL_BYTES, decode_image, digest,
     held_directory, parse_labels, plain, read_bytes)
-from annotation_variations import VariationOptions, effect_seed, vary_image
+from annotation_variations import effect_seed, vary_image
 from dataset_paths import display_path
 
 EXTENSIONS = ('.jpg', '.jpeg', '.png', '.bmp', '.webp')
@@ -36,7 +35,7 @@ def source_signature(root):
     return digest(json.dumps([str(root), records, digest(classes)], separators=(',', ':')).encode())
 
 
-def _sample(name, data, labels, names, options, seed):
+def _sample(name, data, labels, options, seed):
     original = decode_image(data)
     changed, effects = vary_image(original, options, effect_seed(seed, name, overwrite=not options.extra_copies))
     # Show the same final encoding used for overwrite, including JPEG effects.
@@ -71,41 +70,10 @@ def local_preview(root, options, *, seed=None):
         try:
             label=root/'labels'/(path.stem+'.txt')
             labels=parse_labels(read_bytes(label,MAX_LABEL_BYTES),len(names)) if label.is_file() and names else []
-            samples.append(_sample(path.name,read_bytes(path),labels,names,options,seed))
+            samples.append(_sample(path.name,read_bytes(path),labels,options,seed))
         except (ValueError,OSError,UnicodeError):unavailable+=1
     if source_signature(root)!=signature:raise ValueError('Preview sources changed.')
     return {'target':display_path(root),'seed':seed,'options':options,'signature':signature,'samples':samples,
-        'sources':len(paths),'labels':None,'replace':len(paths) if options.enabled and not options.extra_copies else 0,
+        'sources':len(paths),
         'copies':len(paths)*options.copies if options.enabled and options.extra_copies else 0,
-        'classes':names,'splits':{},'local':True,'unavailable':unavailable}
-
-
-def cloud_preview(root, expected_sha256):
-    root=plain(root);raw=read_bytes(root/'platform-preview.json',4*1024*1024)
-    if digest(raw)!=expected_sha256:raise ValueError('Preview plan changed.')
-    plan=json.loads(raw);options=VariationOptions(**{**plan['variations'],'effects':tuple(plan['variations']['effects'])}).validate()
-    records=plan['records'];names=plan['target']['classNames']
-    if type(records) is not list or not 1<=len(records)<=MAX_IMAGES:raise ValueError('Preview bounds exceeded.')
-    from ultralytics_annotation import identifier
-    samples=[];splits=Counter();classes=Counter();unavailable=0
-    for record in records:
-        image_id=identifier(record['id'])
-        if record['image'] not in ('images/'+image_id+ext for ext in EXTENSIONS) or record['label']!='labels/'+image_id+'.txt':
-            raise ValueError('Invalid preview source path.')
-        data=read_bytes(root/record['label'],MAX_LABEL_BYTES)
-        if digest(data)!=record['labelSHA256']:raise ValueError('Preview labels changed.')
-        labels=parse_labels(data,len(names),plan['target']['task'])
-        if labels:
-            splits[record['split']]+=1;classes.update(item['classId'] for item in labels)
-            if len(samples)+unavailable<3:
-                try:
-                    image_data=read_bytes(root/record['image'])
-                    if digest(image_data)!=record['sourceSHA256']:raise ValueError('Preview image changed.')
-                    samples.append(_sample(Path(record['image']).name,image_data,labels,names,options,plan['seed']))
-                except (ValueError,OSError,UnicodeError):unavailable+=1
-    return {'target':plan['target']['owner']+'/'+plan['target']['dataset'],'folder':display_path(root),
-        'seed':plan['seed'],'options':options,'samples':samples,'sources':len(records),'labels':plan['annotated'],
-        'replace':plan['annotated'] if options.enabled and not options.extra_copies else 0,
-        'copies':plan['annotated']*options.copies if options.enabled and options.extra_copies else 0,
-        'classes':[f'{names[i]}: {classes[i]}' for i in sorted(classes)],'splits':dict(splits),
-        'local':False,'unavailable':unavailable,'signature':expected_sha256}
+        'classes':names,'unavailable':unavailable}

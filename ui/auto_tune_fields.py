@@ -9,7 +9,7 @@ from math import isfinite
 # a rename or addition before an older tuner writes a misleading report.
 _GROUPS = {
     "profile": "profile_name",
-    "model": "model_path",
+    "model": "model_path use_model_confidence",
     "cloud_project": """
         cloud_project cloud_output cloud_run_name cloud_mode cloud_initial_model cloud_checkpoint
         cloud_recipe_preset cloud_recipe_overrides cloud_import_split
@@ -105,33 +105,26 @@ _GROUPS = {
     "annotation_choice": """
         dataset_annotation_model dataset_annotation_additional_models dataset_annotation_additive
         dataset_annotation_replace dataset_annotation_delete_unannotated dataset_review_approval_key
-        dataset_review_class_slots dataset_export_val_split ultralytics_annotation_model
-        ultralytics_annotation_additional_models ultralytics_image_limit
+        dataset_review_class_slots dataset_export_val_split
     """,
     "annotation": """
         dataset_annotation_batch dataset_annotation_provider dataset_annotation_passes
         dataset_annotation_confidence dataset_annotation_iou dataset_annotation_nms_iou
-        ultralytics_annotation_provider ultralytics_annotation_passes ultralytics_annotation_confidence
-        ultralytics_annotation_iou ultralytics_annotation_nms_iou
     """,
     "augmentation": """
         dataset_effects_enabled dataset_effects_extra_copies dataset_effects_copies dataset_effects_strength
         dataset_effects_blur dataset_effects_colour dataset_effects_exposure dataset_effects_noise
-        dataset_effects_compression ultralytics_effects_enabled ultralytics_effects_extra_copies
-        ultralytics_effects_copies ultralytics_effects_strength ultralytics_effects_blur
-        ultralytics_effects_colour ultralytics_effects_exposure ultralytics_effects_noise
-        ultralytics_effects_compression
+        dataset_effects_compression
     """,
-    "account": "ultralytics_owner ultralytics_dataset ultralytics_key_protected ultralytics_output_directory",
     "training_choice": """
-        training_base_model training_dataset training_name training_platform_project training_pretrained
+        training_base_model training_dataset training_name
         training_seed training_deterministic training_fraction training_export_onnx training_dynamic_onnx
         training_extra_arguments
     """,
     "training": """
         training_epochs training_imgsz training_batch training_device training_workers training_patience
         training_optimizer training_lr0 training_lrf training_weight_decay training_warmup_epochs
-        training_close_mosaic training_cache training_amp training_cos_lr
+        training_amp training_cos_lr
     """,
 }
 
@@ -172,7 +165,6 @@ _CHOICES = {
     "collection": "The user sets collection conditions, image size, and storage limits.",
     "annotation_choice": "The user controls the annotation workflow, review, and export policy.",
     "augmentation": "The user chooses which image variations belong in the training dataset.",
-    "account": "The account and project connection are managed separately.",
     "training_choice": "The user chooses the training data, run identity, and export requirements.",
 }
 

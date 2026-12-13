@@ -1,4 +1,4 @@
-"""ONNX annotation model selections shared by local datasets and Platform previews."""
+"""ONNX model selection for local dataset annotation."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)

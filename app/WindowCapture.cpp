@@ -171,7 +171,7 @@ std::uint64_t WindowInput::discardedFrames() const noexcept {
 }
 
 Input::Result WindowInput::poll(Crop crop, int captureFps, Frame& output,
-                               std::shared_ptr<capture::TextureFrame>* gpuFrame) {
+                                std::shared_ptr<capture::TextureFrame>* gpuFrame, bool shareModelTexture) {
     using Result = Input::Result;
     if (!state_) return Result::Failed;
     auto& state = *state_;
@@ -234,7 +234,7 @@ Input::Result WindowInput::poll(Crop crop, int captureFps, Frame& output,
         if (gpuFrame && description.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
             // Take ownership of the crop before releasing Windows' pooled surface.
             *gpuFrame = state.textures.snapshot(state.device.Get(), state.context.Get(), source.Get(), region,
-                                                sample, sampleRequested, output.sample, true);
+                                                sample, sampleRequested, output.sample, true, shareModelTexture);
             if (*gpuFrame) {
                 output.width = region.width;
                 output.height = region.height;

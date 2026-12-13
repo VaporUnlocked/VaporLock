@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param([switch]$InstallDependencies, [switch]$CloudCPU, [switch]$CloudDML, [switch]$CloudCUDA,
+      [switch]$AnnotationDML, [switch]$AnnotationCUDA,
       [switch]$SkipNativeBuild, [switch]$NativeDirectML, [switch]$SyntheticOnly, [switch]$RefreshManifests,
       [string]$OnnxRoot, [string]$DirectMlOrtRoot, [string]$DirectMlRoot,
       [string]$TensorRtRoot, [string]$CudaToolkit,
@@ -20,6 +21,16 @@ if ($InstallDependencies) {
     Checked $python @('-I','-m','pip','install','-r',(Join-Path $root 'requirements-community.txt'))
 }
 if (-not (Test-Path -LiteralPath $python)) { throw 'Run with -InstallDependencies after installing Python 3.12 x64.' }
+foreach ($kind in @('dml','cuda')) {
+    if (($kind -eq 'dml' -and -not $AnnotationDML) -or ($kind -eq 'cuda' -and -not $AnnotationCUDA)) { continue }
+    $venv = Join-Path $root ('.venv-annotation-' + $kind)
+    $workerPython = Join-Path $venv 'Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $workerPython)) { Checked $python @('-I','-m','venv',$venv) }
+    # Keep the two Python providers separate and matched to the native runtime pins.
+    $wheel = if ($kind -eq 'cuda') { 'onnxruntime-gpu==1.29.0' } else { 'onnxruntime-directml==1.24.4' }
+    Checked $workerPython @('-I','-m','pip','install','--only-binary=:all:', $wheel,
+        'numpy>=1.26,<3','Pillow>=10,<14','xxhash','pyinstaller==6.22.3')
+}
 if ($InstallDependencies -or $CloudCPU -or $CloudDML -or $CloudCUDA) {
     # Workers use -I -S and only import from the fixed application and provider folders.
     $common = Join-Path $root '.venv\Lib\site-packages'

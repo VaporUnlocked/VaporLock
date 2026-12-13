@@ -16,8 +16,9 @@ $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = "false"
 
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $BuildRoot = Join-Path $ProjectRoot "build"
+$ProductVersion = (Get-Content -LiteralPath (Join-Path $ProjectRoot "product_version.txt") -Raw).Trim()
 if (-not $OutputDirectory) {
-    $outputName = if ($PrepareDriverSigningInputs) { "controller-signing-inputs" } else { "controller-host" }
+    $outputName = if ($PrepareDriverSigningInputs) { "controller-signing-inputs" } else { "controller-host-$ProductVersion" }
     $OutputDirectory = Join-Path $BuildRoot $outputName
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]'\/')
@@ -260,7 +261,7 @@ try {
     })
     $receipt = @{
         schema_version = 1
-        version = (Get-Content -LiteralPath (Join-Path $ProjectRoot "product_version.txt") -Raw).Trim()
+        version = $ProductVersion
         driver_signing = "windows-signed"
         signed_usb_ready_protocol = 1
         driver_transport = if ($driverRoot) { "signed-umdf" } else { "signed-usbip" }

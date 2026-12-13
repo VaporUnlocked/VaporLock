@@ -49,7 +49,7 @@ def _native_only_setting(name):
     return (name.startswith('cloud_') or name in SAMPLE_SIZE_FIELDS or name in {
         'preview_lossless', 'require_native_pixels', 'quick_release_key', 'capture_source',
         'capture_privacy_masks', 'video_device', 'video_file', 'video_full_frame',
-        'dataset_annotation_additional_models', 'ultralytics_annotation_additional_models', 'true_capture_enabled'})
+        'dataset_annotation_additional_models', 'true_capture_enabled'})
 
 
 class NativeLiveOwner(QObject):
@@ -233,9 +233,6 @@ class NativeLiveOwner(QObject):
         self._fingerprint, self._semantic, self._targets, self._authority = fingerprint, semantic, targets, authority
         self._mutation_fingerprint = mutation_fingerprint
         # Explicit native summaries, never QWidget text scraping or inspection facts.
-        # Credential changes affect private revisions above, but neither the
-        # plaintext nor encrypted profile value enters producer/display data.
-        settings['ultralytics_key_protected'] = ''
         return NativeSource(self._source_revision, self._display_revision, self._operation_epoch,
             self._selection_epoch, settings, model_state, model_key, model_label, prefs,
             {'input': None, 'resize': self._label(center.t(settings['resize_mode']), 'Unknown'),

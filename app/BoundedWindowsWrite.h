@@ -14,7 +14,8 @@ public:
 
     [[nodiscard]] bool ready() const { return m_event != nullptr; }
 
-    [[nodiscard]] DWORD write(HANDLE handle, const void* data, DWORD size, DWORD timeoutMs) noexcept {
+    [[nodiscard]] DWORD write(HANDLE handle, const void* data, DWORD size, DWORD timeoutMs,
+                              DWORD acceptedPayloadSize = 0) noexcept {
         if (!m_event) return ERROR_NOT_ENOUGH_MEMORY;
         if (!data || !size || timeoutMs == INFINITE) return ERROR_INVALID_PARAMETER;
         if (!ResetEvent(m_event)) return GetLastError();
@@ -36,7 +37,8 @@ public:
             if (failure == ERROR_IO_INCOMPLETE) drainCancelled(handle, operation);
             return failure;
         }
-        return written == size ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+        const bool accepted = written == size || (acceptedPayloadSize && written == acceptedPayloadSize);
+        return accepted ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
     }
 
 private:

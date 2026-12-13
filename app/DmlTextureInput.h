@@ -68,9 +68,11 @@ public:
 
     void attach(const OrtDmlApi* api, Ort::SessionOptions& options) {
         if (!api) throw std::runtime_error("DirectML provider API is unavailable.");
-        ComPtr<ID3D12CommandQueue> queue;
-        Ort::ThrowOnError(api->GetDMLCommandQueue(options, queue.GetAddressOf()));
-        if (!queue) throw std::runtime_error("DirectML did not expose its command queue.");
+        ID3D12CommandQueue* borrowedQueue = nullptr;
+        Ort::ThrowOnError(api->GetDMLCommandQueue(options, &borrowedQueue));
+        if (!borrowedQueue) throw std::runtime_error("DirectML did not expose its command queue.");
+        // The provider factory returns a borrowed pointer. Retain our own reference.
+        ComPtr<ID3D12CommandQueue> queue(borrowedQueue);
         ComPtr<ID3D12Device> device;
         check(queue->GetDevice(IID_PPV_ARGS(&device)), "Get DirectML graphics device");
         const auto type = queue->GetDesc().Type;

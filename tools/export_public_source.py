@@ -17,11 +17,14 @@ import stat
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from abcurves_assets import SOURCE_MEMBERS as ABCURVES_SOURCE_MEMBERS, verified_assets
+
 
 ROOT_FILES = frozenset({
     ".gitattributes", ".gitignore",
     "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "PRIVACY.md",
-    "requirements-community.txt", "requirements-vlui.txt", "BuildCommunity.ps1",
+    "requirements-community.txt", "requirements-vlui.txt", "requirements-motion.txt", "BuildCommunity.ps1",
     "CMakeLists.txt", "CMakePresets.json", "product_version.txt", "RunGui.bat",
     "Start.bat", "Background.png", "VaporLock-Settings-Guide.html",
 })
@@ -31,10 +34,11 @@ CLIENT_DIRS = frozenset({"app", "capture", "config", "controller_host", "control
     "core", "detection", "gui", "hardware", "output", "overlay", "plugins",
     "selection", "tracking", "ui", "acceleration"})
 ASSET_DIRS = frozenset({"assets", "guides"})
+PRIVATE_VL_MODEL_HEADER = b"VLPKG\r\n\x1a"
 TOOLS = frozenset({"export_public_source.py", "build_public_client.py",
     "build_community_bundle.py", "package_community_release.py",
     "refresh_public_manifests.py", "build_settings_guides.py", "build_controller_host.ps1",
-    "restore_controller_resources.cs", "fetch_sam_weights.py"})
+    "restore_controller_resources.cs", "fetch_sam_weights.py", "abcurves_assets.py"})
 BENCHMARK_FILES = frozenset("tools/benchmark/" + name for name in (
     "compare_desktop_latency.py", "desktop_latency.py", "desktop_marker.cpp",
     "desktop_presenter.cpp", "verify_gpu_capture_fallback.py"))
@@ -62,9 +66,12 @@ UI_FILES = (UI_RUNTIME_FILES
 CONTROLLER_TEMPLATES = frozenset({
     "controller_host/profiles/vapor-lock-xbox-one-windows.json"})
 SOURCE_DATA_FILES = frozenset({
+    "detection/vl/CMakeLists.txt",
+    "assets/settings208/Inter-OFL.txt", "assets/settings208/DMMono-OFL.txt",
+    "assets/settings208/Barlow-OFL.txt", "assets/settings208/REFERENCE_ASSETS.json",
     "third_party/qt/LICENSE-GPL-3.0.txt", "third_party/qt/LICENSE-LGPL-3.0.txt",
     "controller_proxy/README.md", "hardware/README.md",
-    "hardware/interception/LICENSE-LGPL-3.0.txt", "ui/requirements.txt",
+    "third_party/fakerinput/LICENSE", "ui/requirements.txt",
     "controller_host/hidmaestro_integration/THIRD-PARTY-NOTICES.txt",
     "controller_host/hidmaestro_integration/LICENSE",
     "assets/cloud-annotation/LICENSE.txt", "assets/cloud-annotation/LICENSE-TinyViT.txt",
@@ -85,7 +92,7 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "cloud_pipe_fixture.cpp", "cloud_owned_pipe_fixture.cpp", "bgra_tensor_resize_tests.cpp",
     "onnx_cache_eligibility_tests.cpp", "tensorrt_cache_tests.cpp", "inference_cadence_tests.cpp",
     "capture_qualification_tests.cpp", "native_tuning_tests.cpp", "native_public_access_tests.cpp",
-    "hardware_output_tests.cpp", "frame_rendering_tests.cpp", "async_telemetry_tests.cpp",
+    "hardware_output_tests.cpp", "recording_adapter_fixture.cpp", "frame_rendering_tests.cpp", "async_telemetry_tests.cpp",
     "dataset_writer_tests.cpp", "cpu_placement_tests.cpp", "inference_metadata_tests.cpp",
     "dml_texture_input_tests.cpp", "trt_texture_input_tests.cpp",
     "tensorrt_rtx_smoke.cpp", "aim_output_tests.h", "compensation_output_tests.h",
@@ -101,7 +108,14 @@ PUBLIC_TEST_FILES = frozenset("tests/" + name for name in (
     "test_auto_tune_drills.py", "test_auto_tune_trial.py", "test_auto_tune_cloud_trial.py",
     "test_auto_tune_workflow.py", "true_capture_gate_tests.h", "true_capture_writer_tests.cpp",
     "test_true_capture_replay.py", "test_true_capture_cloud_replay.py", "test_true_capture_ui.py",
-    "test_true_capture_stop.py", "test_virtual_mouse_component.py"))
+    "test_true_capture_stop.py", "test_virtual_mouse_component.py",
+    "test_independent_training_routing.py", "test_independent_training.py", "test_independent_detector_native.py",
+    "test_abcurves_worker.py", "test_abcurves_packaging.py", "test_abcurves_ui.py",
+    "abcurves_client_tests.cpp", "abcurves_output_integration_tests.h",
+    "test_settings208_style.py", "test_settings208_layout.py", "test_serial_bridge.py",
+    "test_settings208_preview.py", "test_settings208_pages.py", "test_settings208_guards.py", "test_settings208_recipe.py",
+    "test_settings208_panels.py", "test_settings208_capture_panel.py", "test_settings208_geometry.py",
+    "test_settings208_vapor.py"))
 CLOUD_BRANCHES = ("runtime_sdk", "training_source", "config")
 CLOUD_FILES = frozenset({"IMPORT_MANIFEST.json", "requirements-runtime.txt",
     "requirements-training.txt", "RUN_CLOUD.md", "TRAIN_CLOUD.md", "run_cloud.py", "train_cloud.py"})
@@ -128,7 +142,9 @@ BLOCKED_PARTS = frozenset({".git", ".codex", ".codex-remote-attachments", "__pyc
     "customer-data", "customer_data", "license_service", "discord_key_bot", "installer",
     "boss use only - no access granted", "pentest folder"})
 BLOCKED_FILES = frozenset({"AGENTS.md", "qwebchannel.extraction.json", "license-state.json",
-    "activation.json", "installation-identity.json", "admin-client.json", "local-api.json"})
+    "activation.json", "installation-identity.json", "admin-client.json", "local-api.json",
+    "ultralytics_annotation.py", "ultralytics_credentials.py", "training_edition.py",
+    "InterceptionAbi.h"})
 BLOCKED_FILES_CASEFOLD = frozenset(name.casefold() for name in BLOCKED_FILES)
 RETIREMENT_WORDS = re.compile(r"(?:^|_)(?:license|licensing|premium_gate|enforcement|installation_authority|"
     r"start_policy|release_catalog|release_store|release_import|release_history|admin|administrator|"
@@ -141,6 +157,7 @@ TEXT_SCAN_BYTES = 32 * 1024 * 1024
 LIMITATIONS = [
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",
     "No personal models, profiles, datasets, customer records, credentials or service configuration are exported.",
+    "The closed, hash-pinned ABCurves Continuous Planner runtime and its seven pretrained inference assets are included with upstream MIT and provenance notices; recordings and example datasets are excluded.",
     "The one explicitly named controller compatibility JSON is authored component source, not a saved user profile.",
     "No website, administrator suite, bot, licensing service, updater or hosted distribution infrastructure is exported.",
     "Controller build dependencies are fetched and SHA-verified by tools/build_controller_host.ps1. Generated resources and DLLs are excluded.",
@@ -203,12 +220,14 @@ def allowed(relative: str, *, directory: bool = False) -> bool:
     parts = path.parts
     if _blocked(parts, directory=directory) or path.name.casefold() in BLOCKED_FILES_CASEFOLD:
         return False
+    if relative == 'third_party/abcurves' or relative.startswith('third_party/abcurves/'):
+        return _exact_member(relative, ABCURVES_SOURCE_MEMBERS, directory=directory)
     suffix = path.suffix.casefold()
     if not directory and suffix in DATA_EXT and PRIVATE_DATA_NAME.search(path.name):
         return False
     if not directory and suffix in {".key", ".pem", ".pfx", ".p12", ".db", ".sqlite", ".sqlite3",
             ".exe", ".dll", ".pyd", ".lib", ".a", ".so", ".bin", ".pt", ".pth", ".onnx",
-            ".cloud", ".cloudtrain", ".engine", ".plan", ".zip", ".pyc", ".pyo"}:
+            ".cloud", ".cloudtrain", ".vl", ".engine", ".plan", ".zip", ".pyc", ".pyo"}:
         return False
     root = parts[0]
     if len(parts) == 1:
@@ -245,8 +264,8 @@ def allowed(relative: str, *, directory: bool = False) -> bool:
         return _exact_member(relative, PUBLIC_TEST_FILES, directory=directory)
     if root == "third_party":
         if len(parts) == 2:
-            return directory and parts[1] in ("monocypher", "qt")
-        if parts[1] == 'qt':
+            return directory and parts[1] in ("monocypher", "qt", "fakerinput")
+        if parts[1] in ('qt', 'fakerinput'):
             return not directory and relative in SOURCE_DATA_FILES
         return parts[1] == "monocypher" and (directory or suffix in SOURCE_EXT | {".md", ".txt"} or bool(NOTICE_NAME.match(path.name)))
     return False
@@ -314,6 +333,13 @@ def select_files(source: Path, suite: Path | None = None) -> list[tuple[str, Pat
     selected = _walk_selected(source, allowed)
     _check_ui_resource_closure(selected)
     _check_cloud_source_closure(selected)
+    if (source / 'third_party/abcurves').exists():
+        try:
+            assets = verified_assets(source / 'third_party/abcurves')
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise ExportError('ABCurves runtime verification failed: ' + str(err)) from err
+        if {'third_party/abcurves/' + name for name in assets} - {name for name, _ in selected}:
+            raise ExportError('ABCurves source export is missing a verified runtime asset')
     # Do not recurse SDK installations. Include only these explicitly named notices.
     for sdk in SDK_NOTICE_ROOTS:
         for name in ("LICENSE", "LICENSE.txt", "LICENSE.md", "NOTICE", "NOTICE.txt", "ThirdPartyNotices.txt"):
@@ -564,6 +590,8 @@ def inventory(selected: list[tuple[str, Path]]) -> list[dict]:
     rows = []
     for relative, path in selected:
         with read_plain(path) as data:
+            if data[:len(PRIVATE_VL_MODEL_HEADER)] == PRIVATE_VL_MODEL_HEADER:
+                raise ExportError("Private VL model found in selected public source: " + relative)
             risks = secret_findings(data)
             if risks:
                 raise ExportError("Secret-risk scan blocked export: " + relative + " [" + ", ".join(risks) + "]")

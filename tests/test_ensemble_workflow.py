@@ -1,4 +1,4 @@
-"""Multi-model preview, platform apply and display-only review evidence."""
+"""Local annotation commands and display-only review evidence."""
 
 import contextlib
 from hashlib import sha256
@@ -34,71 +34,15 @@ class EnsembleReviewTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == 'win32' and all(importlib.util.find_spec(m)
                      for m in ('onnxruntime', 'onnx', 'xxhash', 'PIL')),
                      'Local ONNX and annotation dependencies are unavailable')
-class EnsemblePlatformTests(unittest.TestCase):
-    def test_preview_and_apply_submit_only_boxes_with_enough_matching_runs(self):
-        from argparse import Namespace
-        from PIL import Image
-        import xxhash
-        from dataset_worker import command_parser, run_annotation
-        from test_ensemble_worker import write_detector
-        from ultralytics_annotation import apply_preview, preview
+class EnsembleLocalWorkflowTests(unittest.TestCase):
+    def test_worker_only_exposes_local_dataset_commands(self):
+        import argparse
+        from dataset_worker import command_parser
 
-        with io.BytesIO() as buffer:
-            Image.new('RGB', (16, 16)).save(buffer, 'PNG')
-            frame = buffer.getvalue()
-
-        class Platform:
-            image_id = '1' * 24
-            target = dict(owner='team', dataset='objects', id='2' * 24,
-                          classNames=['mug', 'book'], task='detect')
-            labels = []
-
-            def dataset(self, owner, dataset):
-                return self.target
-
-            def images(self, target, limit):
-                yield dict(id=self.image_id, imageUrl='fixture')
-
-            def full_image(self, target, image_id):
-                return (dict(hash=xxhash.xxh3_128_hexdigest(frame), width=16, height=16,
-                             extension='png', split='train'), self.labels)
-
-            def download(self, url):
-                return frame
-
-            def set_labels(self, image_id, labels, **kwargs):
-                self.labels = labels
-                return labels
-
-            def close(self):
-                pass
-
-        platform = Platform()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            mug = [4, 1, 12, 7, .9, 0]
-            models = [
-                write_detector(root / 'a.onnx', ['mug', 'book'], [mug]),
-                write_detector(root / 'b.onnx', ['book', 'mug'], [[*mug[:4], .88, 1]]),
-                write_detector(root / 'c.onnx', ['mug', 'book'], [[4, 10, 12, 15, .96, 1]]),
-            ]
-            args = command_parser().parse_args(['platform-preview', '--dataset', str(root),
-                '--model', str(models[0]), '--additional-model', str(models[1]), '--additional-model',
-                str(models[2]), '--owner', 'team', '--cloud-dataset', 'objects', '--options-fingerprint',
-                'test-selection', '--provider', 'cpu', '--passes', '3'])
-            with contextlib.redirect_stdout(io.StringIO()):
-                folder = preview(args, '', run_annotation, client_factory=lambda _: platform)
-            receipt = (folder / 'platform-preview.json').read_bytes()
-            plan = json.loads(receipt)
-            self.assertEqual(platform.labels, [])
-            self.assertEqual(plan['modelSHA256s'], [sha256(p.read_bytes()).hexdigest() for p in models])
-            self.assertEqual([plan['settings'][key] for key in ('runsPerModel', 'totalRuns', 'requiredVotes')],
-                             [3, 9, 6])
-            self.assertEqual(plan['records'][0]['labelCount'], 1)
-            apply = Namespace(dataset=folder, options_fingerprint='test-selection',
-                              plan_sha256=sha256(receipt).hexdigest())
-            self.assertEqual(apply_preview(apply, '', client_factory=lambda _: platform), 0)
-            self.assertEqual(platform.labels, [dict(classId=0, bbox=[.5, .25, .5, .375])])
+        parser = command_parser()
+        commands = next(action for action in parser._actions
+                        if isinstance(action, argparse._SubParsersAction))
+        self.assertEqual(set(commands.choices), {'annotate', 'assist', 'package', 'review-queue'})
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Requires the Control Desk')
     def test_review_of_a_missed_import_preserves_its_export_and_saved_label(self):

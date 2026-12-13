@@ -7,7 +7,7 @@ import {createNativeCanvas} from "./native-canvases.js";
 import {createNativePolicyTable} from "./native-policy.js";
 import {useNativeComponentPlan} from "./native-components.js";
 import {createNativeComponentViews} from "./native-component-views.js";
-const DISCRETE_CONTROL_IDS=new Set(["root/2/1/0/8/0/0/0/7/2","root/2/1/0/8/0/0/0/8/2","root/2/1/0/8/0/0/0/9/2","root/2/1/0/7/0/0/0/3/2","root/2/1/0/7/0/0/0/5/2","root/2/1/0/6/0/0/0/0/1/3/2/0/0/2/6","root/2/1/0/6/0/0/0/0/1/3/1/0/0/3/1","root/2/1/0/6/0/0/0/0/1/3/1/0/0/4/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/9/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/15/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/16/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/17/1","root/2/1/0/6/0/0/0/2/1/7/0/0/1/2","root/2/1/0/6/0/0/0/2/1/7/0/0/10/2","root/2/1/0/6/0/0/0/2/1/0/0/0/1/2","root/2/1/0/6/0/0/0/2/1/0/0/0/2/2","root/2/1/0/6/0/0/0/2/1/0/0/0/3/2","root/2/1/0/6/0/0/0/2/1/0/0/0/4/2","root/2/1/0/6/0/0/0/2/1/6/0/0/7/2","root/2/1/0/6/0/0/0/2/1/6/0/0/11/2","root/2/1/0/6/0/0/0/2/1/5/0/0/1/2","root/2/1/0/6/0/0/0/2/1/5/0/0/2/2","root/2/1/0/6/0/0/0/2/1/5/0/0/3/2","root/2/1/0/6/0/0/0/2/1/5/0/0/4/2","root/2/1/0/6/0/0/0/2/1/4/0/0/1/2","root/2/1/0/6/0/0/0/2/1/3/0/0/1/2","root/2/1/0/6/0/0/0/2/1/3/0/0/2/2","root/2/1/0/6/0/0/0/2/1/3/0/0/3/2","root/2/1/0/6/0/0/0/2/1/3/0/0/4/2","root/2/1/0/6/0/0/0/2/1/3/0/0/5/2","root/2/1/0/6/0/0/0/2/1/2/0/0/1/2","root/2/1/0/6/0/0/0/2/1/2/0/0/2/2","root/2/1/0/6/0/0/0/2/1/2/0/0/3/2","root/2/1/0/6/0/0/0/2/1/2/0/0/6/2","root/2/1/0/6/0/0/0/2/1/2/0/0/11/2","root/2/1/0/6/0/0/0/2/1/2/0/0/12/2","root/2/1/0/6/0/0/0/2/1/2/0/0/13/2","root/2/1/0/6/0/0/0/2/1/2/0/0/14/2","root/2/1/0/5/0/0/0/1/1/3/0/0/3/2","root/2/1/0/5/0/0/0/1/1/3/0/0/4/2","root/2/1/0/5/0/0/0/1/1/3/0/0/5/2","root/2/1/0/5/0/0/0/1/1/3/0/0/7/2","root/2/1/0/5/0/0/0/1/1/3/0/0/8/2","root/2/1/0/5/0/0/0/1/1/3/0/0/9/2","root/2/1/0/5/0/0/0/1/1/1/0/0/1/2","root/2/1/0/5/0/0/0/1/1/1/0/0/2/2","root/2/1/0/5/0/0/0/1/1/1/0/0/3/2","root/2/1/0/5/0/0/0/1/1/1/0/0/4/2","root/2/1/0/5/0/0/0/1/1/2/0/0/9/2","root/2/1/0/5/0/0/0/1/1/2/0/0/11/2","root/2/1/0/4/0/0/0/1/1/3/0/0/1/2","root/2/1/0/4/0/0/0/1/1/3/0/0/2/2/0","root/2/1/0/4/0/0/0/1/1/3/0/0/8/2","root/2/1/0/4/0/0/0/1/1/2/0/0/8/2","root/2/1/0/4/0/0/0/1/1/2/0/0/9/2","root/2/1/0/4/0/0/0/1/1/2/0/0/12/2","root/2/1/0/4/0/0/0/1/1/2/0/0/13/2","root/2/1/0/4/0/0/0/1/1/2/0/0/15/2","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/0","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/1","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/2","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/3","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/4","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/7/2","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/15/2","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/16/2","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/18/2","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/19/2/0","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/19/2/1","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/19/2/2","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/19/2/3","root/2/1/0/4/0/0/0/1/1/1/0/1/1/0/0/19/2/4","root/2/1/0/4/0/0/0/1/1/0/0/0/3/2/3","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/14/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/17/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/18/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/26/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/27/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/28/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/29/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/30/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/31/2"]);
+const DISCRETE_CONTROL_IDS=new Set(["root/2/1/0/8/0/0/0/7/2","root/2/1/0/8/0/0/0/8/2","root/2/1/0/8/0/0/0/9/2","root/2/1/0/7/0/0/0/3/2","root/2/1/0/7/0/0/0/5/2","root/2/1/0/6/0/0/0/0/1/3/2/0/0/2/6","root/2/1/0/6/0/0/0/0/1/3/1/0/0/3/1","root/2/1/0/6/0/0/0/0/1/3/1/0/0/4/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/9/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/15/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/16/1","root/2/1/0/6/0/0/0/0/1/3/0/0/0/17/1","root/2/1/0/6/0/0/0/2/1/7/0/0/1/2","root/2/1/0/6/0/0/0/2/1/7/0/0/10/2","root/2/1/0/6/0/0/0/2/1/0/0/0/1/2","root/2/1/0/6/0/0/0/2/1/0/0/0/2/2","root/2/1/0/6/0/0/0/2/1/0/0/0/3/2","root/2/1/0/6/0/0/0/2/1/0/0/0/4/2","root/2/1/0/6/0/0/0/2/1/6/0/0/7/2","root/2/1/0/6/0/0/0/2/1/6/0/0/11/2","root/2/1/0/6/0/0/0/2/1/5/0/0/1/2","root/2/1/0/6/0/0/0/2/1/5/0/0/2/2","root/2/1/0/6/0/0/0/2/1/5/0/0/3/2","root/2/1/0/6/0/0/0/2/1/5/0/0/4/2","root/2/1/0/6/0/0/0/2/1/4/0/0/1/2","root/2/1/0/6/0/0/0/2/1/3/0/0/1/2","root/2/1/0/6/0/0/0/2/1/3/0/0/2/2","root/2/1/0/6/0/0/0/2/1/3/0/0/3/2","root/2/1/0/6/0/0/0/2/1/3/0/0/4/2","root/2/1/0/6/0/0/0/2/1/3/0/0/5/2","root/2/1/0/6/0/0/0/2/1/2/0/0/1/2","root/2/1/0/6/0/0/0/2/1/2/0/0/2/2","root/2/1/0/6/0/0/0/2/1/2/0/0/3/2","root/2/1/0/6/0/0/0/2/1/2/0/0/6/2","root/2/1/0/6/0/0/0/2/1/2/0/0/11/2","root/2/1/0/6/0/0/0/2/1/2/0/0/12/2","root/2/1/0/6/0/0/0/2/1/2/0/0/13/2","root/2/1/0/6/0/0/0/2/1/2/0/0/14/2","root/2/1/0/5/0/0/0/1/1/3/0/0/3/2","root/2/1/0/5/0/0/0/1/1/3/0/0/4/2","root/2/1/0/5/0/0/0/1/1/3/0/0/5/2","root/2/1/0/5/0/0/0/1/1/3/0/0/7/2","root/2/1/0/5/0/0/0/1/1/3/0/0/8/2","root/2/1/0/5/0/0/0/1/1/3/0/0/9/2","root/2/1/0/5/0/0/0/1/1/1/0/0/1/2","root/2/1/0/5/0/0/0/1/1/1/0/0/2/2","root/2/1/0/5/0/0/0/1/1/1/0/0/3/2","root/2/1/0/5/0/0/0/1/1/1/0/0/4/2","root/2/1/0/5/0/0/0/1/1/2/0/0/9/2","root/2/1/0/5/0/0/0/1/1/2/0/0/11/2","root/2/1/0/4/0/0/0/1/1/3/0/0/1/2","root/2/1/0/4/0/0/0/1/1/3/0/0/2/2/0","root/2/1/0/4/0/0/0/1/1/3/0/0/8/2","root/2/1/0/4/0/0/0/1/1/2/0/0/8/2","root/2/1/0/4/0/0/0/1/1/2/0/0/9/2","root/2/1/0/4/0/0/0/1/1/2/0/0/12/2","root/2/1/0/4/0/0/0/1/1/2/0/0/13/2","root/2/1/0/4/0/0/0/1/1/2/0/0/15/2","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/0","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/1","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/2","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/3","root/2/1/0/4/0/0/0/1/1/2/0/0/16/2/4","root/2/1/0/4/0/0/0/1/1/0/0/0/3/2/3","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/14/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/18/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/26/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/28/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/29/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/30/2","root/2/1/0/4/0/0/0/1/1/1/0/1/0/0/0/31/2"]);
 const LANGUAGES=new Set(["en","zh-CN","de","ru","fr"]);
 const CAPTURE_PERCENT_CONTROL_ID='root/2/1/0/4/0/0/0/1/1/3/0/0/3/2';
 export function capturePercentToNative(raw) {
@@ -476,19 +476,6 @@ export function createNativeVaporLockRenderer(mount,{componentPlan,translations,
     });
     if(nativeDiscreteState.has(d.id))nativeDiscreteViews.get(d.id)(nativeDiscreteState.get(d.id));
   }
-  function annotationTabs(){return Object.values(descriptor).find(d=>d.attribute==='ultralytics_tabs'&&d.tabs?.titles.join('|')==='Annotation|Training');}
-  function annotationDetails(d){const tabs=annotationTabs();return d.text==='View run details'&&!!tabs&&ancestry(d.id).includes(tabs.parent);}
-  function revealAnnotationSection(index){
-    if(!Number.isInteger(index)||index<0||index>3||disposed)return;
-    const tabs=annotationTabs();if(!tabs)return;
-    const attributes=['ultralytics_connection_section','ultralytics_annotation_section','ultralytics_effects_section','ultralytics_results_section'];
-    const matches=Object.values(descriptor).filter(d=>ancestry(d.id).includes(tabs.tabs.pages[0])&&
-      d.attribute===attributes[index]);
-    if(matches.length!==1)return;
-    const navigation=document.querySelector('select[data-vl-annotation-navigation]');
-    if(navigation)navigation.value=String(index);
-    revealSetting(matches[0].id,'dataset',ancestry(matches[0].id));
-  }
   function renderNode(id,depth=0) {
     if (cache.has(id))return cache.get(id);
     const d=descriptor[id];if(!d||d.id!==id||depth>64)throw new Error("Invalid trusted presentation node");
@@ -502,10 +489,7 @@ export function createNativeVaporLockRenderer(mount,{componentPlan,translations,
     } else if (d.type==="QComboBox") {
       n=node("select");(d.items||[]).forEach((item,i)=>{const o=d.attribute==="language_choice"?node("option","",item):copy(node("option"),item);o.value=String(i);n.append(o);});
       n.value=String(d.attribute==="language_choice"?["en","zh-CN","de","ru","fr"].indexOf(currentLanguage):values.get(id)??d.index);
-      if(d.attribute==='ultralytics_section_navigation'){
-        n.setAttribute('data-vl-annotation-navigation','');copy(n,'Jump to section','aria-label');
-        n.addEventListener('change',()=>revealAnnotationSection(Number(n.value)));
-      }else inputState(n,d,"text");
+      inputState(n,d,"text");
       if (d.attribute==="language_choice")n.addEventListener("change",()=>setLanguage(["en","zh-CN","de","ru","fr"][Number(n.value)]||"en"));
       if(DISCRETE_CONTROL_IDS.has(id)){const select=n;n=node("div","vl-native-choice-field");n.append(select);registerDiscreteView(select,d,n);}
     } else if (d.type==="QCheckBox"||d.type==="QRadioButton") {
@@ -514,12 +498,10 @@ export function createNativeVaporLockRenderer(mount,{componentPlan,translations,
       if(DISCRETE_CONTROL_IDS.has(id))registerDiscreteView(check,d,n);
     } else if (d.type==="QPushButton"||d.type==="QToolButton") {
       n=copy(node("button"),d.objectName==="secondaryTabButton"&&d.text==="Policy"?"Targeting policy tab":d.text||d.accessibleName||d.tooltip);n.type="button";n.disabled=!d.enabled;
-      if(annotationDetails(d)){n.setAttribute('data-vl-annotation-navigation','');n.disabled=false;}
       if(d.text==="…")n.classList.add("vl-native-compact-button");
       if(d.checkable)n.setAttribute("aria-pressed",String(d.checked));
       n.addEventListener("click",()=>{
-        if(annotationDetails(d))revealAnnotationSection(3);
-        else if (d.text==="Model library")showPage("model",true);
+        if (d.text==="Model library")showPage("model",true);
         else if (d.text==="Capture settings") {showPage("selection",true);showInspector(0);}
         else if (d.text==="Movement settings")showPage("output",true);
         else if(d.objectName==="secondaryTabButton"&&descriptor[d.parent]?.objectName==="policyInspector")showInspector(["Capture","Policy","Tuning"].indexOf(d.text));

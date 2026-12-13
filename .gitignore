@@ -67,3 +67,11 @@ installation-identity.json
 /acceleration/cuda/active.json
 /engine/
 /testing-suite/
+
+# Pinned MIT ABCurves inference assets required by the optional helper.
+!/third_party/abcurves/models/continuous/motor.onnx
+!/third_party/abcurves/models/continuous/choice.onnx
+!/third_party/abcurves/models/continuous/choice_split.onnx
+!/third_party/abcurves/models/continuous/events.onnx
+!/third_party/abcurves/models/continuous/hazard.onnx
+!/third_party/abcurves/models/continuous/brake.onnx

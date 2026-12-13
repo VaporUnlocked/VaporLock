@@ -20,6 +20,8 @@ public:
         int fps;
         std::uint64_t revision;
         std::pair<int, int> gpuInputSize;
+        bool gpuResize = false;
+        bool shareModelTexture = false;
     };
     struct Packet {
         Frame frame;
@@ -49,7 +51,8 @@ public:
 
     Result take(Request request, Packet& output, std::chrono::milliseconds timeout) {
         std::unique_lock lock(mutex_);
-        if (!request_ || request_->revision != request.revision || request_->gpuInputSize != request.gpuInputSize) {
+        if (!request_ || request_->revision != request.revision || request_->gpuInputSize != request.gpuInputSize
+                || request_->gpuResize != request.gpuResize || request_->shareModelTexture != request.shareModelTexture) {
             ++serial_;
             if (ready_) ++progress_.retired;
             discardPending();
@@ -124,11 +127,13 @@ private:
                 pacingOvershoot = std::chrono::duration<double, std::milli>(woke - deadline).count();
             }
             const auto region = cropRect(size.first, size.second, request.crop);
-            const bool useTexture = request.gpuInputSize == std::pair{region.width, region.height};
+            const bool useTexture = validDimensions(region.width, region.height)
+                && (request.gpuResize || request.gpuInputSize == std::pair{region.width, region.height});
             const auto started = Clock::now();
             Result result = Result::Failed;
             try {
-                result = source_.poll(request.crop, request.fps, next.frame, useTexture ? &next.texture : nullptr);
+                result = source_.poll(request.crop, request.fps, next.frame, useTexture ? &next.texture : nullptr,
+                                      useTexture && request.shareModelTexture);
             } catch (const std::exception&) {
                 // A readback allocation or session error must reach the consumer.
             }

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, QProcess, QTimer
 from default_profile import DEFAULT_CAPTURE_REGION
 from engine_stream import EngineLineReader
+from model_discovery import valid_model_confidence
 from tuning_tools import InferenceMeasurement
 
 
@@ -17,6 +18,7 @@ class ProbeResult:
     reason: str
     measurement: dict | None = None
     inspection: str = ""
+    saved_confidence: float | None = None
 
 
 class ModelProbe(QObject):
@@ -43,6 +45,7 @@ class ModelProbe(QObject):
         self._reader = EngineLineReader(self.MAX_LINE)
         self._measurement = InferenceMeasurement()
         self._model = None
+        self._saved_confidence = None
         self._bytes = 0
         self._reason = None
         self._measured_stop = False
@@ -120,7 +123,12 @@ class ModelProbe(QObject):
                 if type(message) is not str or len(message) > 4096:
                     self.cancel("Probe returned invalid model details")
                     return
+                confidence = value.get('saved_confidence')
+                if 'saved_confidence' in value and not valid_model_confidence(confidence):
+                    self.cancel('Probe returned invalid model confidence')
+                    return
                 self._model = message
+                self._saved_confidence = confidence
             elif not self._inspect and value.get("type") == "stats":
                 from pipeline_tools import finite
                 if not all(finite(value.get(key)) for key in
@@ -152,7 +160,8 @@ class ModelProbe(QObject):
         ok = self._reason is None and ((normal and self._model is not None) if self._inspect
                                       else ((self._measured_stop or normal) and measured is not None))
         result = ProbeResult(ok, "Complete" if ok else self._reason or "Native model probe failed",
-                             measured if ok else None, self._model if ok and self._inspect else "")
+                             measured if ok else None, self._model if ok and self._inspect else "",
+                             self._saved_confidence if ok and self._inspect else None)
         callback, self._callback = self._callback, None
         try:
             callback(result)

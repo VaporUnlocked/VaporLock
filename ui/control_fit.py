@@ -53,11 +53,35 @@ def numeric_size(control):
 
 
 def fit_numeric(control):
-    desired = numeric_size(control)
+    compact = control.property('settings208CompactNumeric')
+    if compact or control.property('settings208FlexibleNumeric'):
+        # The reference uses compact numeric boxes. Size their current rendered
+        # value (including suffix and arrow buttons), while the line edit keeps
+        # every digit editable and the original expert range remains intact.
+        metrics = control.fontMetrics()
+        text = control.text() or '0'
+        option = QStyleOptionSpinBox()
+        control.initStyleOption(option)
+        desired = control.style().sizeFromContents(QStyle.ContentsType.CT_SpinBox,
+            option, QSize(metrics.horizontalAdvance(text) + 10, metrics.height() + 4), control)
+        if control.property('settings208BareValue'):
+            # The curve editor is borderless with no buttons or padding. The
+            # Windows style still reserves an arrow column in CT_SpinBox.
+            desired.setWidth(metrics.horizontalAdvance(text) + 6)
+        desired.setWidth(max(int(control.property('settings208CompactMinimum') or 66), desired.width()))
+        if compact:
+            # Respect the styled editor height. Qt otherwise adds its default
+            # frame twice and can enlarge a spin box beyond its table row.
+            desired.setHeight(min(control.maximumHeight(), desired.height()))
+            control.setMaximumWidth(desired.width())
+    else:
+        desired = numeric_size(control)
     # Remember caller-supplied minima independently so switching back from a
     # larger font/theme may shrink the editor to its newly measured size.
     previous = getattr(control, '_vapor_fit_minimum', None)
     base = getattr(control, '_vapor_fit_base', control.minimumSize())
+    if control.property('settings208CompactNumeric'):
+        base = QSize(int(control.property('settings208CompactMinimum') or 66), 0)
     current = control.minimumSize()
     if previous is not None:
         if current.width() != previous.width():

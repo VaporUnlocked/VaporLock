@@ -11,6 +11,7 @@
 
 #include "app/DesktopTextureFrame.h"
 #include "app/HardwareOutput.h"
+#include "app/AbCurvesClient.h"
 #include "app/CrosshairReference.h"
 #include "app/BoundedWindowsWrite.h"
 #include "app/AsyncTelemetry.h"
@@ -36,6 +37,10 @@
 #include "app/MouseOutputHost.h"
 #include "app/ControllerTrigger.h"
 #include "app/CudaDevice.h"
+#if VAPORLOCK_HAS_VL
+#include "detection/vl/CustomerModel.h"
+#include "detection/vl/ImageSession.h"
+#endif
 
 #if VAPORLOCK_HAS_ONNXRUNTIME
 #define ORT_API_MANUAL_INIT
@@ -80,6 +85,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <map>
 #include <memory>
@@ -252,6 +258,7 @@ struct AppConfig {
     InferenceProvider provider = InferenceProvider::Cpu;
     std::wstring classFilter;
     double confidence = 0.55;
+    bool modelConfidenceActive = false;
     double acquireConfidence = 0.0; // Zero follows the detector floor.
     double retainConfidence = 0.0;
     double iou = 0.45;
@@ -417,10 +424,10 @@ struct AppConfig {
     std::wstring kmboxALibraryPath;
     int kmboxAVendorId = 0x6688;
     int kmboxAProductId = 0x2021;
-    std::wstring virtualMouseLibraryPath;
     bool invertX = false;
     bool invertY = false;
     int responseCurve = 0;
+    std::wstring abcurvesWorker;
     bool overlayEnabled = true;
     bool overlayBoxes = true;
     bool overlayLabels = true;
@@ -1765,7 +1772,7 @@ void validateNativeFrameSize(const AppConfig& config, std::pair<int, int> frameS
     const auto [width, height] = frameSize;
     const auto [inputWidth, inputHeight] = modelSize;
     if (inputWidth <= 0 || inputHeight <= 0)
-        throw std::runtime_error("Require 1:1 model input is available for ONNX models.");
+        throw std::runtime_error("Require 1:1 model input needs a model with known input dimensions.");
     const bool usesConfiguredCrop = !config.hasVideoSource() || !config.videoFullFrame;
     if (usesConfiguredCrop && (width != config.captureRegion.width || height != config.captureRegion.height))
         throw std::runtime_error("Require 1:1 model input: the capture source could not provide the requested crop. "
@@ -1773,7 +1780,7 @@ void validateNativeFrameSize(const AppConfig& config, std::pair<int, int> frameS
     if (frameSize != modelSize)
         throw std::runtime_error("Require 1:1 model input: capture is " + std::to_string(width) + " x "
             + std::to_string(height) + ", but the model takes " + std::to_string(inputWidth) + " x "
-            + std::to_string(inputHeight) + ". Match the capture size to the model input.");
+            + std::to_string(inputHeight) + ". Match the capture size or turn off Require 1:1 model input.");
 }
 
 // A window or media source in full-frame mode has no selected inference crop.
@@ -1790,6 +1797,10 @@ public:
 
     void clearModel() {
         m_cloud.reset();
+#if VAPORLOCK_HAS_VL
+        m_vlSession.reset();
+        m_vlCaptureQualifies = false;
+#endif
 #if VAPORLOCK_FORCE_DML
         m_dmlTexture.reset();
 #endif
@@ -1838,6 +1849,7 @@ public:
             config.cloudPipe, config.cloudWorkerPid, config.gpuCapture, config.trtNativeGraph, requested))
             return true;
 #if VAPORLOCK_HAS_ONNXRUNTIME
+        if (_wcsicmp(std::filesystem::path(path).extension().c_str(), L".vl") == 0) return false;
         return tryResizeFallback(path, config, requested, error);
 #else
         return false;
@@ -1850,6 +1862,38 @@ public:
         if (!std::filesystem::exists(path)) { error = L"The selected model file no longer exists."; return false; }
         auto extension=std::filesystem::path(path).extension().wstring();
         std::transform(extension.begin(),extension.end(),extension.begin(),[](wchar_t c){return static_cast<wchar_t>(towlower(c));});
+        if (extension == L".vl") {
+#if VAPORLOCK_HAS_VL
+            try {
+                auto model = vaporlock::vl::loadCustomerModel(std::filesystem::path(path));
+                const auto adapter = vaporlock::inference::chooseDmlAdapter(deviceIndex);
+                auto session = std::make_unique<vaporlock::vl::ImageSession>(std::move(model),
+                    vaporlock::vl::GpuAdapterLuid{adapter.luid.LowPart, adapter.luid.HighPart});
+                if (gpuCapture) {
+                    try {
+                        session->prepareTexturePipelines();
+                    } catch (const vaporlock::vl::ModelError&) {
+                        // Inference will report a transport failure and fall back
+                        // to the captured pixels if texture preparation still fails.
+                    }
+                }
+                clearModel();
+                m_modelPath = path;
+                m_inferenceDevice = static_cast<int>(adapter.legacyIndex);
+                m_usingCudaDevice = false;
+                m_providerName = L".vl D3D12";
+                m_deviceName = session->adapterName();
+                m_vlSession = std::move(session);
+                return true;
+            } catch (const std::exception& e) {
+                error = narrowToWide(e.what());
+                return false;
+            }
+#else
+            error = L"Open the VaporLock DirectML engine to run .vl models.";
+            return false;
+#endif
+        }
         if(extension==L".cloud") {
             clearModel();
             if(requestedProvider==InferenceProvider::TensorRtRtx){error=L"This .cloud alpha supports DirectML, CUDA and CPU. TensorRT RTX remains available for ONNX models.";return false;}
@@ -1862,7 +1906,7 @@ public:
                 return true;
             } catch(const std::exception& e){clearModel();error=narrowToWide(e.what());return false;}
         }
-        if (std::filesystem::path(path).extension() != L".onnx") { error = L"Choose an ONNX model file (.onnx)."; return false; }
+        if (extension != L".onnx") { error = L"Choose a supported model file (.onnx, .vl or .cloud)."; return false; }
         clearModel();
         m_inferenceDevice = requestedProvider==InferenceProvider::Cpu ? -1 : std::max(0,deviceIndex);
         m_usingCudaDevice = requestedProvider==InferenceProvider::Cuda || requestedProvider==InferenceProvider::TensorRtRtx;
@@ -2218,12 +2262,36 @@ public:
 #endif
     }
 
+    bool canResizeCaptureTexture([[maybe_unused]] const AppConfig& config) const noexcept {
+#if VAPORLOCK_HAS_VL
+        return m_vlSession && !config.requireNativePixels;
+#else
+        return false;
+#endif
+    }
+
+    bool canShareWindowCaptureTexture() const noexcept {
+#if VAPORLOCK_HAS_VL
+        return m_vlSession != nullptr;
+#else
+        return false;
+#endif
+    }
+
     bool supportsCaptureTexture([[maybe_unused]] const AppConfig& config, [[maybe_unused]] int width,
                                 [[maybe_unused]] int height) const {
 #if VAPORLOCK_FORCE_DML || (VAPORLOCK_FORCE_TENSORRT_RTX && VAPORLOCK_HAS_CUDA_PREPROCESS)
-        return config.gpuCapture && (config.captureWindow || (!config.hasVideoSource() && config.captureMonitor > 0))
-            && (config.captureWindow || !config.crosshairEnabled)
-            && config.capturePrivacyMasks.empty() && !m_inputNhwc && m_inputType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+        if (!config.gpuCapture || (!config.captureWindow && (config.hasVideoSource() || config.captureMonitor <= 0))
+            || (!config.captureWindow && config.crosshairEnabled) || !config.capturePrivacyMasks.empty()) return false;
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) {
+            const auto& input = m_vlSession->model().input;
+            return vaporlock::video::validDimensions(width, height) &&
+                (canResizeCaptureTexture(config) || (width == static_cast<int>(input.width)
+                    && height == static_cast<int>(input.height)));
+        }
+#endif
+        return !m_inputNhwc && m_inputType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
             && width == m_inputWidth && height == m_inputHeight
 #if VAPORLOCK_FORCE_DML
             && m_dmlTexture;
@@ -2245,6 +2313,13 @@ public:
         DetectionBatch<Detection> batch;
         batch.capture.identity = identity;
         m_feedObserved = false;
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) {
+            batch.targeting = detectVl(frame.width(), frame.height(), frame.bgra(), config, &batch.capture,
+                                       observations, frame.texture);
+            return batch;
+        }
+#endif
         batch.targeting = detectOnnx(frame.width(), frame.height(), frame.bgra(), config, nullptr, frame.texture->texture.Get(), observations);
         if (config.requiresDatasetQualification())
             batch.capture.observeFeed(batch.targeting, config.datasetMinConfidence, m_feedObserved);
@@ -2263,6 +2338,13 @@ public:
         m_cloudIdentity = identity;
         batch.targeting = detect(width, height, bgra, config, nullptr, observations);
         if (config.requiresDatasetQualification()) {
+#if VAPORLOCK_HAS_VL
+            if (m_vlSession && m_feedObserved) {
+                batch.capture.observed = true;
+                batch.capture.qualifies = m_vlCaptureQualifies;
+                return batch;
+            }
+#endif
             if(m_cloud && m_feedObserved) {
                 batch.capture.observed=true;
                 const auto score=m_cloud->last.maximum;
@@ -2284,6 +2366,9 @@ public:
             if (!config.requiresDatasetQualification()) captureQualification = nullptr;
         }
         prepareFrameInput(width, height, config);
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) return detectVl(width, height, bgra, config, captureQualification, observations);
+#endif
         if(m_cloud) {
             auto result=m_cloud->detect(width,height,bgra,config,m_cloudIdentity,observations);
             m_preprocessMs=m_cloud->last.preprocess;m_modelMs=m_cloud->last.model;m_postprocessMs=m_cloud->last.postprocess;
@@ -2314,6 +2399,14 @@ public:
     }
 
     std::wstring status() const {
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) {
+            const auto input = m_vlSession->model().input;
+            return L"Model ready: " + std::filesystem::path(m_modelPath).filename().wstring()
+                + L" (" + m_providerName + L"; input " + std::to_wstring(input.width) + L" x "
+                + std::to_wstring(input.height) + L"; model NMS calibration)";
+        }
+#endif
         if(m_cloud)return L"Model ready: "+std::filesystem::path(m_modelPath).filename().wstring()+L" ("+m_providerName+L"; native pipeline; .cloud worker)";
 #if VAPORLOCK_HAS_ONNXRUNTIME
         if (m_runtime) {
@@ -2338,8 +2431,18 @@ public:
         return L"No model loaded - test signal active";
     }
 
+    std::optional<float> savedModelConfidence() const noexcept {
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) return m_vlSession->model().calibration.confidence;
+#endif
+        return std::nullopt;
+    }
+
     double preprocessMilliseconds() const { return m_preprocessMs; }
     std::vector<std::string> classNames() const {
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) return m_vlSession->model().classes;
+#endif
         if (m_cloud) return {"player"};
         std::vector<std::string> names;
 #if VAPORLOCK_HAS_ONNXRUNTIME
@@ -2350,12 +2453,25 @@ public:
     }
     double modelMilliseconds() const { return m_modelMs; }
     double postprocessMilliseconds() const { return m_postprocessMs; }
+    bool usedDirectCaptureTexture() const noexcept {
+#if VAPORLOCK_HAS_VL
+        return m_vlSession && m_vlDirectCapture;
+#else
+        return false;
+#endif
+    }
     const cloud_native::FrameTiming* cloudFrameTiming() const noexcept {
         return m_cloud ? &m_cloud->lastTiming : nullptr;
     }
     const std::wstring& deviceName() const noexcept { return m_deviceName; }
     int deviceIndex() const noexcept { return m_inferenceDevice; }
     std::pair<int, int> onnxInputSize() const noexcept {
+#if VAPORLOCK_HAS_VL
+        if (m_vlSession) {
+            const auto input = m_vlSession->model().input;
+            return {static_cast<int>(input.width), static_cast<int>(input.height)};
+        }
+#endif
 #if VAPORLOCK_HAS_ONNXRUNTIME
         if (m_runtime) return {m_inputWidth, m_inputHeight};
 #endif
@@ -2431,6 +2547,52 @@ public:
     }
 
 private:
+#if VAPORLOCK_HAS_VL
+    std::vector<Detection> detectVl(int width, int height, const std::vector<unsigned char>& bgra,
+                                   const AppConfig& config, CaptureQualification* qualification,
+                                   vaporlock::true_capture::Observations* observations,
+                                   const std::shared_ptr<vaporlock::capture::TextureFrame>& texture = {}) {
+        if (width <= 0 || height <= 0) throw std::runtime_error("The .vl frame dimensions are invalid.");
+        const bool qualify = config.requiresDatasetQualification();
+        double score = qualify ? std::min(config.confidence, config.datasetMinConfidence) : config.confidence;
+        if (observations) score = std::min(score, vaporlock::true_capture::minimumScore);
+        auto prediction = texture
+            ? m_vlSession->predictTexture({texture->texture.Get(), texture->sharedHandle, texture},
+                                          config.letterbox, static_cast<float>(score))
+            : m_vlSession->predict({bgra, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)},
+                                   config.letterbox, static_cast<float>(score));
+        m_preprocessMs = prediction.preprocessingMs;
+        m_modelMs = prediction.modelMs;
+        m_postprocessMs = prediction.postprocessingMs;
+        m_vlDirectCapture = prediction.directCaptureTexture;
+        CaptureQualification observed;
+        observed.observed = qualify;
+        std::vector<Detection> detections;
+        for (const auto& box : prediction.detections) {
+            const auto label = static_cast<int>(box.classId);
+            const bool allowed = classAllowed(config.classFilter, label);
+            observed.observe(box.score, config.datasetMinConfidence, allowed, box.left, box.top, box.right, box.bottom);
+            if (observations && observations->boxes.size() < static_cast<std::size_t>(config.maxDetections))
+                observations->observe(label, box.score, box.left, box.top, box.right - box.left, box.bottom - box.top);
+            if (!allowed || box.score < static_cast<float>(config.confidence) ||
+                detections.size() >= static_cast<std::size_t>(config.maxDetections)) continue;
+            Detection detection;
+            detection.box = {box.left, box.top, box.right - box.left, box.bottom - box.top};
+            detection.classId = label;
+            detection.confidence = box.score;
+            detection.label = narrowToWide(m_vlSession->model().classes[box.classId]);
+            detections.push_back(std::move(detection));
+        }
+        m_feedObserved = observed.observed;
+        m_vlCaptureQualifies = observed.qualifies;
+        if (qualification) {
+            qualification->observed = observed.observed;
+            qualification->qualifies = observed.qualifies;
+        }
+        return detections;
+    }
+#endif
+
     std::vector<Detection> simulate(int width, int height, const AppConfig& config) {
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_started).count();
         std::vector<Detection> detections;
@@ -2943,6 +3105,10 @@ private:
 #endif
 #endif
     std::wstring m_modelPath;
+#if VAPORLOCK_HAS_VL
+    std::unique_ptr<vaporlock::vl::ImageSession> m_vlSession;
+    bool m_vlCaptureQualifies = false;
+#endif
     std::unique_ptr<cloud_native::Detector> m_cloud;
     CaptureFrameIdentity m_cloudIdentity{};
     std::wstring m_providerName;
@@ -2953,6 +3119,9 @@ private:
     double m_modelMs = 0.0;
     bool m_feedObserved = false;
     double m_postprocessMs = 0.0;
+#if VAPORLOCK_HAS_VL
+    bool m_vlDirectCapture = false;
+#endif
     std::chrono::steady_clock::time_point m_started = std::chrono::steady_clock::now();
 };
 
@@ -4133,7 +4302,11 @@ bool applyLiveSetting(AppConfig& config, const std::wstring& field, const std::w
     if (field == L"acquire_confidence") return boundedDecimal(config.acquireConfidence, 1.0);
     if (field == L"retain_confidence") return boundedDecimal(config.retainConfidence, 1.0);
 
-    if (field == L"confidence") return decimal(config.confidence, 0.01, 1.0);
+    if (field == L"confidence") {
+        if (!decimal(config.confidence, 0.01, 1.0)) return false;
+        config.modelConfidenceActive = false;
+        return true;
+    }
     if (field == L"nms_iou") return decimal(config.iou, 0.01, 1.0);
     if (field == L"nms_enabled") return boolean(config.nmsEnabled);
     if (field == L"nms_class_agnostic") return boolean(config.nmsClassAgnostic);
@@ -4330,7 +4503,14 @@ bool applyLiveSetting(AppConfig& config, const std::wstring& field, const std::w
     if (field == L"virtual_controller_strength") return decimal(config.controllerOutputStrength, 0.0, 64.0);
     if (field == L"invert_x") return boolean(config.invertX);
     if (field == L"invert_y") return boolean(config.invertY);
-    if (field == L"response_curve") { config.responseCurve = value == L"quadratic" ? 1 : 0; return value == L"linear" || value == L"quadratic"; }
+    if (field == L"response_curve") {
+        const int requested = value == L"abcurves" ? 2 : value == L"quadratic" ? 1 : 0;
+        if (value != L"linear" && value != L"quadratic" && value != L"abcurves") return false;
+        // Loading a planner and replacing its coordinate state is a session operation.
+        if ((requested == 2) != (config.responseCurve == 2)) return false;
+        config.responseCurve = requested;
+        return true;
+    }
 
     if (field == L"preview_enabled") return boolean(config.previewEnabled);
     if (field == L"preview_fps") return integer(config.previewFps, 1, 120);
@@ -4611,6 +4791,28 @@ void updateFrameReference(AppConfig& config, const Capture& capture,
 #include "app/AutoTuneTrial.h"
 #include "app/AutoTuneDrills.h"
 
+std::string modelInspectionReport(const std::wstring& status, std::optional<float> savedConfidence) {
+    std::ostringstream report;
+    report.imbue(std::locale::classic());
+    report << "{\"type\":\"model\",\"message\":\"" << wideToUtf8(jsonEscape(status)) << "\"";
+    if (savedConfidence) {
+        report << ",\"saved_confidence\":" << std::setprecision(std::numeric_limits<float>::max_digits10)
+               << *savedConfidence;
+    }
+    report << '}';
+    return report.str();
+}
+
+void appendConfidenceTelemetry(std::ostream& report, const AppConfig& config) {
+    const auto flags = report.flags();
+    const auto precision = report.precision();
+    report << ",\"confidence_source\":\"" << (config.modelConfidenceActive ? "model" : "manual") << "\""
+           << ",\"confidence_threshold\":" << std::defaultfloat
+           << std::setprecision(std::numeric_limits<double>::max_digits10) << config.confidence;
+    report.flags(flags);
+    report.precision(precision);
+}
+
 int runHeadless(int argc, wchar_t* argv[]) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--headless" && std::wstring_view(argv[2]) == L"--auto-tune-drills")
         return auto_tune::runDrills(std::cin, std::cout);
@@ -4630,6 +4832,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
         }
         std::cout << "]}" << std::endl;
         return 0;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--headless" && std::wstring_view(argv[2]) == L"--probe-virtual-mouse") {
+        std::wstring message;
+        const bool available = vaporlock::hardware::probeVirtualMouse(message);
+        if (available) message = L"FakerInput 0.1.1 is ready for relative mouse movement.";
+        std::cout << R"({"type":"virtual-mouse","ready":)" << (available ? "true" : "false")
+                  << R"(,"message":")" << wideToUtf8(jsonEscape(message)) << "\"}" << std::endl;
+        return available ? 0 : 1;
     }
     // Exact read-only query, with no model/runtime initialization, capture,
     // input request. Extra arguments never reach this path.
@@ -4658,6 +4868,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
     std::string trialSample;
     bool inspectModel = false;
     bool graphReplaySpecified = false;
+    bool useModelConfidence = false;
+    bool manualConfidenceSpecified = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
         auto next = [&]() -> std::wstring { return ++index < argc ? argv[index] : L""; };
@@ -4904,7 +5116,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
             config.inferenceDevice=_wtoi(text.c_str());
             if(config.inferenceDevice < -1 || config.inferenceDevice >= 64) return 2;
         }
-        else if (argument == L"--confidence") config.confidence = std::clamp(wcstod(next().c_str(), nullptr), 0.01, 1.0);
+        else if (argument == L"--use-model-confidence") useModelConfidence = true;
+        else if (argument == L"--confidence") {
+            manualConfidenceSpecified = true;
+            if (!applyLiveSetting(config, L"confidence", next())) {
+                std::cout << "{\"type\":\"error\",\"message\":\"Invalid confidence threshold\"}" << std::endl;
+                return 2;
+            }
+        }
         else if (argument == L"--nms-iou") config.iou = std::clamp(wcstod(next().c_str(), nullptr), 0.01, 1.0);
         else if (argument == L"--nms") config.nmsEnabled = true;
         else if (argument == L"--no-nms") config.nmsEnabled = false;
@@ -5069,10 +5288,17 @@ int runHeadless(int argc, wchar_t* argv[]) {
         else if (argument == L"--kmbox-a-library") config.kmboxALibraryPath = next();
         else if (argument == L"--kmbox-a-vid") config.kmboxAVendorId = static_cast<int>(std::clamp<unsigned long>(wcstoul(next().c_str(), nullptr, 0), 0, 65535));
         else if (argument == L"--kmbox-a-pid") config.kmboxAProductId = static_cast<int>(std::clamp<unsigned long>(wcstoul(next().c_str(), nullptr, 0), 0, 65535));
-        else if (argument == L"--virtual-mouse-library") config.virtualMouseLibraryPath = next();
         else if (argument == L"--invert-x") config.invertX = true;
         else if (argument == L"--invert-y") config.invertY = true;
-        else if (argument == L"--response-curve") config.responseCurve = next() == L"quadratic" ? 1 : 0;
+        else if (argument == L"--response-curve") {
+            const auto curve = next();
+            if (curve != L"linear" && curve != L"quadratic" && curve != L"abcurves") {
+                std::cout << R"({"type":"error","message":"Unsupported movement response"})" << std::endl;
+                return 2;
+            }
+            config.responseCurve = curve == L"abcurves" ? 2 : curve == L"quadratic" ? 1 : 0;
+        }
+        else if (argument == L"--abcurves-worker") config.abcurvesWorker = next();
         else if (argument == L"--preview") config.previewEnabled = true;
         else if (argument == L"--no-preview") config.previewEnabled = false;
         else if (argument == L"--preview-fps") config.previewFps = std::clamp(_wtoi(next().c_str()), 1, 120);
@@ -5115,7 +5341,11 @@ int runHeadless(int argc, wchar_t* argv[]) {
     applySessionSafety(config);
 
     if (config.requireNativePixels && !config.cloudPipe.empty()) {
-        std::cout << "{\"type\":\"error\",\"message\":\"Require 1:1 model input is available for ONNX models.\"}" << std::endl;
+        std::cout << "{\"type\":\"error\",\"message\":\"Require 1:1 model input is available for local ONNX and .vl models.\"}" << std::endl;
+        return 2;
+    }
+    if (useModelConfidence && _wcsicmp(std::filesystem::path(config.modelPath).extension().c_str(), L".vl") != 0) {
+        std::cout << R"({"type":"error","message":"--use-model-confidence requires a .vl model. Use --confidence for ONNX or other models."})" << std::endl;
         return 2;
     }
 
@@ -5150,9 +5380,18 @@ int runHeadless(int argc, wchar_t* argv[]) {
             std::cout << "{\"type\":\"error\",\"message\":\"" << wideToUtf8(jsonEscape(error)) << "\"}" << std::endl;
             return 1;
         }
+        const auto savedConfidence = detector.savedModelConfidence();
         if (inspectModel) {
-            std::cout << "{\"type\":\"model\",\"message\":\"" << wideToUtf8(jsonEscape(detector.status())) << "\"}" << std::endl;
+            std::cout << modelInspectionReport(detector.status(), savedConfidence) << std::endl;
             return 0;
+        }
+        if (useModelConfidence && !manualConfidenceSpecified) {
+            if (!savedConfidence) {
+                std::cout << "{\"type\":\"error\",\"message\":\"The model has no saved confidence threshold\"}" << std::endl;
+                return 2;
+            }
+            config.confidence = *savedConfidence;
+            config.modelConfidenceActive = true;
         }
         try {
             // External video dimensions are verified against the actual decoded frame.
@@ -5168,6 +5407,29 @@ int runHeadless(int argc, wchar_t* argv[]) {
     } else if (inspectModel) {
         std::cout << "{\"type\":\"error\",\"message\":\"Choose an ONNX model before inspecting it\"}" << std::endl;
         return 2;
+    }
+
+    std::unique_ptr<vaporlock::motion::AbCurvesClient> motionPlanner;
+    if (config.responseCurve == 2 && !config.observeOnly) {
+        if (config.outputTransport == vaporlock::hardware::kVirtualXboxTransport) {
+            std::cout << R"({"type":"error","message":"ABCurves requires relative pointer output. Choose Linear or Quadratic for controller output."})" << std::endl;
+            return 2;
+        }
+        auto worker = std::filesystem::path(config.abcurvesWorker);
+        if (worker.empty()) {
+            wchar_t module[32768]{};
+            const DWORD count = GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
+            if (count && count < std::size(module))
+                worker = std::filesystem::path(module).parent_path() / L"VaporLockMotionTools.exe";
+        }
+        motionPlanner = std::make_unique<vaporlock::motion::AbCurvesClient>();
+        std::wstring error;
+        if (!motionPlanner->start(worker, error)) {
+            std::cout << "{\"type\":\"error\",\"message\":\""
+                << wideToUtf8(jsonEscape(error)) << "\"}" << std::endl;
+            return 1;
+        }
+        std::cout << R"({"type":"motion","mode":"abcurves","ready":true,"planning_interval_ms":32,"message":"ABCurves Continuous ready. Calibrated pointer units use a 1:1 common-count approximation."})" << std::endl;
     }
 
     const bool usingVirtualXbox = config.outputTransport == vaporlock::hardware::kVirtualXboxTransport;
@@ -5207,7 +5469,6 @@ int runHeadless(int argc, wchar_t* argv[]) {
         hardwareConfig.kmboxALibraryPath = config.kmboxALibraryPath;
         hardwareConfig.kmboxAVendorId = config.kmboxAVendorId;
         hardwareConfig.kmboxAProductId = config.kmboxAProductId;
-        hardwareConfig.virtualMouseLibraryPath = config.virtualMouseLibraryPath;
         hardwareOutput.emplace();
         std::wstring outputError;
         if (!hardwareOutput->prepare(config.outputTransport, hardwareConfig, outputError)) {
@@ -5215,9 +5476,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
                       << wideToUtf8(jsonEscape(outputError)) << "\"}" << std::endl;
             return 1;
         }
+        const bool serial = config.outputTransport == vaporlock::hardware::kSerialHidBridgeTransport
+            || config.outputTransport == vaporlock::hardware::kMakcuLegacyTransport
+            || config.outputTransport == vaporlock::hardware::kMakcuBinaryTransport;
         std::cout << "{\"type\":\"output\",\"transport\":\""
                   << wideToUtf8(vaporlock::hardware::transportWireName(config.outputTransport))
-                  << "\",\"message\":\"Hardware movement output is connected.\"}" << std::endl;
+                  << "\",\"message\":\""
+                  << (serial ? "Serial port opened. Firmware response is unverified." : "Hardware output prepared.")
+                  << "\"}" << std::endl;
     }
     if (usingControllerHost) {
         std::cout << "{\"type\":\"output\",\"transport\":\"virtual-xbox\",\"message\":\"Controller bridge is preparing.\"}" << std::endl;
@@ -5369,6 +5635,14 @@ int runHeadless(int argc, wchar_t* argv[]) {
         }, mouseHost ? AimOutputScheduler::KeySampler([&](int activation, int compensation, int quickRelease) {
             return mouseHost->sample(activation, compensation, quickRelease);
         }) : AimOutputScheduler::KeySampler{});
+    if (motionPlanner) {
+        output.useMotionPlanner(
+            [&](std::uint64_t periodUs, std::wstring& error) { return motionPlanner->reset(error, periodUs); },
+            [&](std::uint64_t timeUs, double errorX, double errorY, double acceptedX, double acceptedY,
+                double& x, double& y, std::wstring& error) {
+                return motionPlanner->step(timeUs, errorX, errorY, acceptedX, acceptedY, x, y, error);
+            });
+    }
     LiveConfigPump liveConfig(config, output, [&](std::uint64_t epoch) {
         telemetry.publish(Telemetry::Kind::Control,
             "{\"type\":\"setting-rejected\",\"control_epoch\":" + std::to_string(epoch)
@@ -5509,7 +5783,9 @@ int runHeadless(int argc, wchar_t* argv[]) {
             if (windowWorker) {
                 auto inputSize = detector.onnxInputSize();
                 if (retireGpuCapture || !detector.supportsCaptureTexture(config, inputSize.first, inputSize.second)) inputSize = {};
-                result = windowWorker->take({crop, config.captureFps, outputGeneration, inputSize},
+                const bool gpuResize = inputSize.first > 0 && detector.canResizeCaptureTexture(config);
+                const bool shareModelTexture = inputSize.first > 0 && detector.canShareWindowCaptureTexture();
+                result = windowWorker->take({crop, config.captureFps, outputGeneration, inputSize, gpuResize, shareModelTexture},
                                             windowPacket, std::chrono::milliseconds(8));
             } else {
                 result = video->poll(crop, config.captureFps, videoFrame);
@@ -5684,6 +5960,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
                         detectionBatch = detector.detectTexture(capture, config, captureIdentity, captureBoxes);
                         usedGpuCapture = true;
                         ++gpuCaptureFrames;
+#if VAPORLOCK_HAS_VL
+                    } catch (const vaporlock::vl::GpuExecutionError&) {
+                        throw;
+#endif
                     } catch (const std::exception& ex) {
                         if (captureBoxes) captureBoxes->boxes.clear();
                         retireGpuCapture = true;
@@ -5745,7 +6025,8 @@ int runHeadless(int argc, wchar_t* argv[]) {
             const auto afterTracking = std::chrono::steady_clock::now();
             if (accepted) benchTrace.record(captureIdentity.frameId, capture.observedAt(), afterInference, afterTracking,
                 usedGpuCapture, capture.backend(), currentDetections, detector.preprocessMilliseconds(),
-                detector.modelMilliseconds(), detector.postprocessMilliseconds());
+                detector.modelMilliseconds(), detector.postprocessMilliseconds(),
+                usedGpuCapture && detector.usedDirectCaptureTexture());
             detections = static_cast<int>(currentDetections.size());
             captureWallMs=capture.captureMs;
             captureAcquireMs=capture.acquireMs;
@@ -6022,6 +6303,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
                    << ",\"gpu_capture_requested\":" << (config.gpuCapture ? "true" : "false");
             report << ",\"timing\":";
             pipelineTiming.json(report);
+            appendConfidenceTelemetry(report, config);
             report << ",\"model\":\"" << (config.modelPath.empty() ? "test signal" : "loaded") << "\"}";
             telemetry.publish(Telemetry::Kind::Stats, report.str());
             lastReport = reportNow;
@@ -6399,7 +6681,11 @@ private:
     }
     void loadModelDialog() {
         m_output.clear();
+#if VAPORLOCK_HAS_VL
+        const auto path = chooseFile(L"Load model", L"Supported Models\0*.onnx;*.vl\0VL Models\0*.vl\0ONNX Models\0*.onnx\0All Files\0*.*\0", false);
+#else
         const auto path = chooseFile(L"Load ONNX model", L"ONNX Models\0*.onnx\0All Files\0*.*\0", false);
+#endif
         if (path.empty()) return;
         std::wstring error;
         if (!m_detector.loadConfiguredModel(path, m_config, {m_config.captureRegion.width, m_config.captureRegion.height}, error)) { MessageBoxW(m_hwnd, error.c_str(), L"Could not load model", MB_ICONWARNING); return; }

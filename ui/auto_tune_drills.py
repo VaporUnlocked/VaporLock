@@ -10,6 +10,7 @@ import json
 from dataclasses import asdict, is_dataclass
 
 from exclusion_zones import zones_wire
+from model_discovery import uses_saved_model_confidence, valid_model_confidence
 
 # Only the fields consumed by the detector-independent drill path are serialized.
 # Personal credentials, folder names and hotkeys never enter the child process.
@@ -169,6 +170,13 @@ def tune_profile(settings, measurement, cancel, progress):
     successful holdout is evidence for these stimuli, never live game verification.
     """
     current = asdict(settings) if is_dataclass(settings) else dict(settings)
+    if current.get("response_curve") == "abcurves":
+        raise ValueError("Auto-Tune does not score ABCurves trajectories. Choose Linear or Quadratic to run it; this profile is unchanged.")
+    if uses_saved_model_confidence(current.get('model_path', ''), current.get('use_model_confidence')):
+        cutoff = measurement.get('confidence_threshold')
+        if not valid_model_confidence(cutoff):
+            raise ValueError('The native engine did not confirm the saved .vl confidence.')
+        current['confidence'] = cutoff
     stick = measurement.get("type") == "physical-stick"
     if current["output_transport"] != ("virtual-xbox" if stick else "mouse"):
         raise ValueError("The camera calibration does not match the selected output.")

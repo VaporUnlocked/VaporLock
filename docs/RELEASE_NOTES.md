@@ -1,20 +1,94 @@
 # VaporLock Community release notes
 
-## 2.0.7 (unreleased)
+## 2.0.8 Community
 
-- **Virtual mouse setup** imports the official Interception package when its
-  installer or x64 DLL is missing. VaporLock verifies the package before
-  offering Windows administrator approval.
+[Download the Windows app, add-ons, standalone Proving Grounds or source](https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.8).
+Start with **Community-Windows-x64**. See [Downloads](#downloads) for
+installation and upgrade instructions. This release includes the changes
+from the 2.0.7 source revision.
+
+- **USB bridge setup.** The main ZIP includes the Arduino sketch, header and
+  setup guide under **hardware**. In **Output devices → Tools**, choose the
+  COM port and check the VaporLock firmware without moving the pointer.
+  The check requires the updated sketch. Existing protocol 1 movement frames
+  still work. Firmware builds were checked for Pico, Pico 2, Pico 2 W,
+  Micro, Leonardo and Teensy 4.0/4.1. Physical device tests remain outstanding.
+- **Hardware connections.** Serial controls support the engine's full
+  1,200–4,000,000 baud range and COM numbers above 256. Windows errors now
+  identify busy ports. KMBox Net accepts replies with extra data and checks
+  the sender. KMBox A uses the selected x64 DLL and its dependencies.
+- **Xbox One.** The portable build checks the version and file hashes of its
+  controller host before creating the ZIP. No Xbox 360 profile is included.
+- **Smaller Windows download.** The native app no longer ships Chromium,
+  its developer tools or browser locales. The main ZIP keeps the native
+  engines, CPU and DirectML annotation, local detector training tools and
+  Proving Grounds. CUDA annotation and .cloud tools have separate add-ons.
+  Existing .cloud models and projects still work with the matching tools.
+  The .cloud CUDA add-on omits the unused Nsight profiling host and multi-GPU
+  solver. Use the matching 2.0.8 tools and runtime together.
+  See [Downloads](#downloads) to choose the packages you need.
+- **CUDA annotation** now uses ONNX Runtime 1.29.0 for CUDA 13, matching the
+  runtime in Model Library. The previous worker looked for CUDA 12 libraries
+  and could fail even when CUDA appeared in the provider list. After an
+  upgrade, install the matching annotation add-on and refresh CUDA in Model
+  Library.
+
+- **Settings and live preview.** Search the new workspace, type exact values
+  into numeric fields and open choices beside the current controls. **Aim
+  preview** shows the live annotated feed during capture. Narrow and portrait
+  windows use paged controls. Switching tabs and resizing now avoid repeated
+  measurements of hidden pages. The background renders at native resolution
+  with a software fallback and a separate pause control.
+
+- **ABCurves** is an optional response curve for continuous pointer motion. Its
+  separate bundled CPU helper uses the pinned upstream Continuous Planner and
+  pretrained assets. The planner commits 32 ms blocks and may introduce learned
+  pauses; it does not guarantee immediate movement or exact landing. Coordinates
+  currently use a 1:1 native-unit scale. Activation release, target replacement
+  and rejected writes clear queued motion. Existing movement bounds apply;
+  accepted output is reconciled after rounding or clipping. The normal response curves
+  remain available. Magic Auto-Tune currently does not score ABCurves and asks
+  for a standard response curve before starting. Portable packages retain the upstream MIT notice, provenance
+  and the numerical runtimes' notices.
+
+- **Model Library** can open local `.vl` detector files. VaporLock uses its
+  DirectML engine for these files and can keep compatible window crops on the
+  GPU through model input resizing. Import a `.vl` file from Model Library or
+  place it in the `models` folder and refresh the library.
+- **Detection confidence source** in **Model interpretation** lets a `.vl`
+  profile use the cutoff stored in its model. Model inspection displays the
+  saved value. Source changes take effect when the next session starts.
+- The native loader supports `.vl` files up to 15 MiB. For a model delivered
+  with `model.json`, keep both files together so VaporLock can verify the exact
+  model bytes before starting inference.
+- **Training Data** can train a multi-class VaporLock detector locally from a
+  prepared box dataset. The trainer uses its own Python runtime, records
+  validation mAP and exports checked ONNX models for inference and annotation.
+- Removed the Ultralytics package installer, hosted annotation connection and
+  backend selection. **Annotation Suite** uses local ONNX models, and
+  **Build dataset ZIP** still exports YOLO-format labels for use in local tools.
+- **Virtual Mouse** uses the signed FakerInput 0.1.1 x64 driver for relative
+  Windows pointer output. Setup can use the exact official installer in the
+  portable package or an official copy you select. Installation requires
+  Windows administrator approval.
+- Portable packages omit Qt Virtual Keyboard while retaining the desktop UI.
+  The commercial packaging audit checks redistribution evidence against
+  the exact files and test receipts for the candidate.
+
+## 2.0.7 source changes included in 2.0.8
+
+- The 2.0.7 source revision used Interception. For 2.0.8 use the new
+  **Virtual Mouse** setup described above. Leave old driver files behind.
 - **Targeting** centers the sample skeleton and its box on the range rings in
   both Actual size and Fit whole capture.
 - **True Capture** saves a lossless image and matching YOLO labels for detections
   at or above 95% confidence, at most once every 120 ms. Find the dataset in
-  `captures/true detect` and its switch under **Training Data → Collection**.
-- **Magic Auto-Tune** in **Models & Profiles → Profiles** starts with a three-second
+  `captures/true detect`. Search for **Save detections at 95% or higher**.
+- **Magic Auto-Tune** in **Profiles & Auto-Tune** starts with a three-second
   countdown, measures camera and model response, and compares the current profile
   with alternatives. A successful practice check unlocks **Save tuned copy**.
 
-- Local Annotation Suite and Ultralytics annotation previews can use multiple
+- Annotation previews added support for multiple
   ONNX models on each image. Every run counts once per object. With two
   models, a box needs half of all runs. With three or more, it needs 60%,
   rounded up. For three models at three runs each, six of nine must agree.
@@ -192,8 +266,10 @@
 
 | Asset | Use |
 | --- | --- |
-| Community Windows x64 ZIP | Portable VaporLock, including .cloud Studio and Proving Grounds |
-| .cloud CUDA add-on ZIP | Optional .cloud runtime for compatible NVIDIA GPUs |
+| Community-Windows-x64 ZIP | Portable VaporLock, local training tools, CPU and DirectML annotation and Proving Grounds |
+| Annotation-CUDA-Addon ZIP | Optional CUDA annotation worker for ONNX models. Set up CUDA in Model Library as well |
+| Cloud-Tools-Addon ZIP | .cloud Studio and model runtimes for CPU and DirectML, including the SAM checkpoint |
+| Cloud-CUDA-Addon ZIP | Additional .cloud runtime for compatible NVIDIA GPUs. Requires Cloud-Tools-Addon |
 | Proving Grounds Windows x64 ZIP | Standalone yard and range with its own local settings |
 | Community Source ZIP | Source, build files, tests and notices |
 | SHA256SUMS.txt | SHA-256 hashes of the downloadable archives |
@@ -208,19 +284,30 @@
    [VaporLock Models](https://github.com/VaporUnlocked/VaporLock/releases/tag/Vaporlock-Models)
    or use your own compatible model. The default annotation configuration
    references `nanoparticle-003.onnx` from the same release.
-3. To migrate, keep your previous installation as a backup and copy your own
-   models and saved profiles into the new installation. Review the selected
-   model, capture region and backend before starting a session.
-4. For optional .cloud CUDA, extract the add-on into the same parent folder
-   so the two `VaporLock` folders merge. Select CUDA or Automatic in .cloud
-   Studio. Native ONNX CUDA setup is separate and available through Model
-   Library. TensorRT RTX has its own GPU, driver and model requirements.
+3. To upgrade from 2.0.6 or the 2.0.7 source revision, keep the old folder
+   as a backup. Copy your own `profiles`, `models`, `datasets` and `captures`
+   folders into the new copy. Move any .cloud projects as complete folders.
+   Profile paths relative to the old application folder follow the new copy.
+   Check any absolute paths to external folders. Leave the old executables,
+   runtime files and libraries behind. The single desktop overlay switch is
+   on only if both old switches were on. Old .pt training selections are
+   cleared without deleting those files. Choose a compatible .vldet checkpoint
+   or train from scratch. Check the selected model, capture area and backend
+   before starting a session.
+4. Close VaporLock and extract optional ZIPs from the same release into the
+   same parent folder so the `VaporLock` folders merge. Choose the annotation
+   add-on for ONNX annotation with CUDA. For .cloud CUDA install both .cloud
+   add-ons. TensorRT RTX uses the main ZIP and has its own GPU, driver and
+   model requirements.
+5. Use `SHA256SUMS.txt` to check each download. The main ZIP and each add-on
+   have separate file checksums in `information`. The release manifest lists
+   all packages, including optional files you may have left out.
 
 For standalone Proving Grounds, extract its ZIP and open
 `VaporLock Proving Grounds.exe`. It requires Windows x64 and a working OpenGL
 3.3-capable graphics driver. Custom character GLBs, reports and settings live
 beside the executable.
 
-The Windows virtual controller output host is excluded from the portable
-client. See [LICENSE](../LICENSE) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)
+The main Windows ZIP includes the Xbox One controller host. Setup is optional.
+See [LICENSE](../LICENSE) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)
 for the Community source terms and bundled components.

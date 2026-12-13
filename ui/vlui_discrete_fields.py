@@ -1,17 +1,12 @@
 # Fixed product constants; never parse a renderer catalog.
 CATALOG_SHA256 = '5e1d47a266177c4cea2a46600022b5631f3f763675e43fe235df104046b159e8'
 BINDING_ROWS = (
-    ('discrete.ultralytics_annotation_provider.1', 'ultralytics_annotation_provider', 'choice', 'str', ('auto', 'directml', 'cuda', 'cpu'), True),
     ('discrete.dataset_effects_strength.1', 'dataset_effects_strength', 'choice', 'str', ('mild', 'medium', 'strong'), True),
-    ('discrete.ultralytics_effects_strength.1', 'ultralytics_effects_strength', 'choice', 'str', ('mild', 'medium', 'strong'), True),
-    *((f'discrete.{prefix}_effects_{name}.1', f'{prefix}_effects_{name}', 'boolean', 'bool', (), True)
-      for prefix in ('dataset', 'ultralytics')
+    *((f'discrete.dataset_effects_{name}.1', f'dataset_effects_{name}', 'boolean', 'bool', (), True)
       for name in ('enabled', 'extra_copies', 'blur', 'colour', 'exposure', 'noise', 'compression')),
     ('discrete.training_device.1', 'training_device', 'choice', 'str', ('auto', '0', '-1', 'cpu'), True),
-    ('discrete.training_cache.1', 'training_cache', 'choice', 'str', ('disk', 'ram', 'false'), True),
     ('discrete.training_optimizer.1', 'training_optimizer', 'choice', 'str', ('auto', 'SGD', 'Adam', 'AdamW', 'RMSProp'), True),
     ('discrete.training_amp.1', 'training_amp', 'boolean', 'bool', (), True),
-    ('discrete.training_pretrained.1', 'training_pretrained', 'boolean', 'bool', (), True),
     ('discrete.training_cos_lr.1', 'training_cos_lr', 'boolean', 'bool', (), True),
     ('discrete.training_deterministic.1', 'training_deterministic', 'boolean', 'bool', (), True),
     ('discrete.training_export_onnx.1', 'training_export_onnx', 'boolean', 'bool', (), True),
@@ -34,7 +29,7 @@ BINDING_ROWS = (
     ('discrete.controller_slot.1', 'controller_slot', 'choice', 'int', (0, 1, 2, 3, 4), False),
     ('discrete.controller_binding.1', 'controller_binding', 'choice', 'str', ('a', 'b', 'x', 'y', 'left_shoulder', 'right_shoulder', 'left_trigger', 'right_trigger', 'left_thumb', 'right_thumb', 'back', 'start', 'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right'), False),
     ('discrete.aim_reference.1', 'aim_reference', 'choice', 'str', ('capture-center', 'crosshair-offset'), False),
-    ('discrete.response_curve.1', 'response_curve', 'choice', 'str', ('linear', 'quadratic'), True),
+    ('discrete.response_curve.1', 'response_curve', 'choice', 'str', ('linear', 'quadratic', 'abcurves'), True),
     ('discrete.invert_x.1', 'invert_x', 'boolean', 'bool', (), False),
     ('discrete.invert_y.1', 'invert_y', 'boolean', 'bool', (), False),
     ('discrete.occlusion_handling.1', 'occlusion_handling', 'boolean', 'bool', (), False),

@@ -102,7 +102,7 @@ internal sealed class ControllerSigningIdentity : IDisposable
 
     private static void VerifyKey(CngKey owned)
     {
-        if (!owned.IsMachineKey || owned.IsEphemeral || owned.Provider.Provider != ProviderName
+        if (!owned.IsMachineKey || owned.IsEphemeral || owned.Provider?.Provider != ProviderName
             || owned.Algorithm != CngAlgorithm.Rsa || owned.KeySize != 3072
             || owned.ExportPolicy != CngExportPolicies.None || owned.KeyUsage != CngKeyUsages.Signing)
             throw new CryptographicException("Controller signing key policy is unsupported or changed.");

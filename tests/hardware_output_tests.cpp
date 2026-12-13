@@ -1,5 +1,6 @@
 // Exercise the production serial writer on local recording pipes, never a device.
 #include "app/HardwareOutput.cpp"
+#include "hardware/VaporLockHidBridge/BridgeProtocol.h"
 
 #include <chrono>
 #include <iostream>
@@ -17,27 +18,142 @@ struct Handle {
     ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
 };
 
-void interceptionAbiMoves() {
-    // Independent DLL-side reader: official fixed offsets, no production type.
+void bridgeFrames() {
+    VaporLockBridge::Decoder decoder;
+    long x = 0, y = 0;
+    const auto consume = [&](const std::string& bytes) {
+        VaporLockBridge::Frame result = VaporLockBridge::None;
+        for (char c : bytes) {
+            require(result == VaporLockBridge::None, "bridge accepted an incomplete line");
+            result = decoder.feed(c, x, y);
+        }
+        return result;
+    };
+    for (int i = -32768; i <= 32767; ++i) {
+        const auto frame = vaporlock::hardware::makeVaporLockBridgeMoveCommand(i, -1 - i);
+        require(consume(frame) == VaporLockBridge::Move && x == i && y == -1 - i,
+                "Windows bridge frame did not round trip through firmware");
+    }
+    for (const char* line : {"VLMB 2 0 1\n", "VLMB 1 1 -32769\n", "VLMB 1 32768 1\n",
+                              "VLMB 1 0 1more\n", "VLMB 1 2 3 4\n", "VLMB 1 0\r1 0\n",
+                              "VLMB 1 1 -\n", "VLMB 1 9999999999999999999 0\n", "VLMB HELLO 2\n"})
+        require(consume(line) == VaporLockBridge::None, "malformed serial frame accepted");
+    require(consume(std::string(48, 'x') + "VLMB 1 0 1\n") == VaporLockBridge::None,
+            "overlong line restarted mid-frame");
+    require(consume(std::string("VLMB 1 0 1") + '\0' + "2\n") == VaporLockBridge::None,
+            "embedded zero accepted");
+    require(consume("VLMB HEL") == VaporLockBridge::None && consume("LO 1\r\n") == VaporLockBridge::Hello,
+            "bridge probe failed after a corrupt message");
+    require(consume("VLMB 1 -9 7\r\n") == VaporLockBridge::Move && x == -9 && y == 7,
+            "CRLF frame rejected");
+}
+
+void adapterSettings() {
+    using namespace vaporlock::hardware;
+    std::wstring path, error;
+    require(serialPortPath(L"  com003 ", path) && path == L"\\\\.\\COM3", "COM port normalization");
+    require(serialPortPath(L"\\\\.\\COM257", path) && path == L"\\\\.\\COM257", "high COM port");
+    for (const auto* bad : {L"COM", L"COM0", L"COM-1", L"COM65536", L"COM9999999999999", L"COM1\\x", L"\\\\.\\pipe\\COM2"})
+        require(!serialPortPath(bad, path) && path.empty(), "invalid device path");
+    DCB dcb{};
+    dcb.fAbortOnError = dcb.fDsrSensitivity = dcb.fNull = dcb.fErrorChar = TRUE;
+    dcb.fOutX = dcb.fInX = dcb.fOutxCtsFlow = dcb.fOutxDsrFlow = TRUE;
+    configureSerialFormat(dcb, 4000000);
+    require(!dcb.fAbortOnError && !dcb.fNull && !dcb.fDsrSensitivity && !dcb.fErrorChar &&
+            !dcb.fOutX && !dcb.fInX && !dcb.fOutxCtsFlow && !dcb.fOutxDsrFlow &&
+            dcb.BaudRate == 4000000 && dcb.fDtrControl == DTR_CONTROL_ENABLE &&
+            dcb.ByteSize == 8 && dcb.Parity == NOPARITY && dcb.StopBits == ONESTOPBIT, "inherited serial state");
+    HardwareMovementOutput adapter;
+    for (int id : {kMakcuLegacyTransport, kMakcuBinaryTransport, kSerialHidBridgeTransport, kKmboxNetTransport, kKmboxATransport}) {
+        int parsed = -1;
+        require(usesHardwareTransport(id) && parseTransport(transportWireName(id), parsed) && parsed == id,
+                "transport lost between settings and native adapter");
+        require(!adapter.prepare(id, {}, error) && !error.empty() && !adapter.ready(), "missing config accepted");
+    }
+}
+
+void dllAdapter(const wchar_t* fixture) {
+    using namespace vaporlock::hardware;
+    HardwareMovementOutput adapter;
+    HardwareOutputConfig settings;
+    std::wstring error;
+    settings.kmboxALibraryPath = fixture;
+    settings.kmboxAVendorId = 111;
+    settings.kmboxAProductId = 0;
+    require(!adapter.prepare(kKmboxATransport, settings, error) && !error.empty() && !adapter.ready(),
+            "failed vendor initialization left the device ready");
+    settings.kmboxAProductId = 222;
+    require(adapter.prepare(kKmboxATransport, settings, error) && adapter.ready() && error.empty(),
+            "DLL initialization failed on retry");
+    require(!adapter.sendRelativeMovement(12, 12, error) && !error.empty(), "DLL error was lost");
+    require(adapter.sendRelativeMovement(-40000, 40000, error) && error.empty(), "DLL parameter or recovery error");
+    adapter.close();
+    require(!adapter.ready(), "DLL was not released");
+}
+
+void loopbackNetworkAdapter() {
+    using namespace vaporlock::hardware;
+    WSADATA data{};
+    require(WSAStartup(MAKEWORD(2,2), &data) == 0, "Winsock initialization");
+    for (int scenario : {0, 1, 2, 3}) {
+        const SOCKET server = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        sockaddr_in bound{};
+        bound.sin_family = AF_INET;
+        bound.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int length = sizeof(bound);
+        DWORD timeout = 1200;
+        require(server != INVALID_SOCKET && bind(server, reinterpret_cast<sockaddr*>(&bound), length) == 0 &&
+            getsockname(server, reinterpret_cast<sockaddr*>(&bound), &length) == 0 &&
+            setsockopt(server, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout)) == 0,
+            "loopback server initialization");
+        bool valid = false;
+        std::jthread peer([&] {
+            sockaddr_in client{};
+            int size = sizeof(client);
+            KmboxMovePacket packet{};
+            if (recvfrom(server, reinterpret_cast<char*>(&packet), sizeof(packet), 0,
+                         reinterpret_cast<sockaddr*>(&client), &size) != sizeof(KmboxPacketHeader) ||
+                packet.header.deviceCode != 0x1234abcd || packet.header.command != kKmboxConnectCommand) return;
+            const int replyBytes = scenario == 0 ? sizeof(packet.header) : scenario == 3 ? 8 : sizeof(packet);
+            if (scenario == 2) ++packet.header.sequence;
+            if (sendto(server, reinterpret_cast<char*>(&packet), replyBytes, 0,
+                       reinterpret_cast<sockaddr*>(&client), size) != replyBytes) return;
+            if (scenario >= 2) { valid = true; return; }
+            valid = recvfrom(server, reinterpret_cast<char*>(&packet), sizeof(packet), 0, nullptr, nullptr) == sizeof(packet)
+                && packet.header.command == kKmboxMoveCommand && packet.header.sequence == 2
+                && packet.mouse.x == -12 && packet.mouse.y == 27 && !packet.mouse.buttons;
+        });
+        HardwareOutputConfig cfg;
+        cfg.kmboxNetAddress = L"127.0.0.1";
+        cfg.kmboxNetPort = ntohs(bound.sin_port);
+        cfg.kmboxNetDeviceCode = L"1234abcd";
+        HardwareMovementOutput adapter;
+        std::wstring error;
+        const bool prepared = adapter.prepare(kKmboxNetTransport, cfg, error);
+        const bool ok = scenario < 2 ? prepared && adapter.sendRelativeMovement(-12, 27, error) && error.empty()
+                                     : !prepared && !error.empty() && !adapter.ready();
+        peer.join();
+        closesocket(server);
+        adapter.close();
+        require(valid && ok && !adapter.ready(), "network acknowledgment or command format");
+    }
+    WSACleanup();
+}
+
+void virtualMouseReports() {
     for (const auto [x, y] : {std::pair{0, 0}, {0, 1}, {1, 0}, {-1, 0},
              {0, -1}, {15, -23}, {-32768, 32767}, {1000000, -1000000}}) {
-        const auto stroke = vaporlock::hardware::virtualMouseMove(x, y);
-        std::array<unsigned char, 20> bytes{};
-        std::memcpy(bytes.data(), &stroke, bytes.size());
-        std::int32_t decodedX = 0, decodedY = 0;
-        std::uint32_t information = 1;
-        std::uint16_t state = 1, flags = 1;
-        std::int16_t rolling = 1;
-        std::memcpy(&state, bytes.data(), 2);
-        std::memcpy(&flags, bytes.data() + 2, 2);
-        std::memcpy(&rolling, bytes.data() + 4, 2);
-        std::memcpy(&decodedX, bytes.data() + 8, 4);
-        std::memcpy(&decodedY, bytes.data() + 12, 4);
-        std::memcpy(&information, bytes.data() + 16, 4);
-        require(decodedX == std::clamp(x, -32768, 32767), "driver ABI corrupted X movement");
-        require(decodedY == std::clamp(y, -32768, 32767), "driver ABI corrupted Y movement");
-        require(state == 0 && flags == 0 && rolling == 0 && information == 0,
-                "movement emitted unintended mouse state or metadata");
+        const auto report = vaporlock::hardware::makeVirtualMouseMove(x, y);
+        const auto axis = [&](std::size_t offset) {
+            const int raw = report[offset] | (static_cast<int>(report[offset + 1]) << 8);
+            return raw < 32768 ? raw : raw - 65536;
+        };
+        require(report.size() == 65 && report[0] == 0x40 && report[1] == 8 && report[2] == 3,
+                "virtual mouse report does not match the installed provider's relative envelope");
+        require(axis(4) == std::clamp(x, -32767, 32767), "virtual mouse report corrupted X movement");
+        require(axis(6) == std::clamp(y, -32767, 32767), "virtual mouse report corrupted Y movement");
+        require(report[3] == 0 && std::all_of(report.begin() + 8, report.end(), [](auto value) { return value == 0; }),
+                "relative movement report included unintended button, wheel, or padding data");
     }
 }
 
@@ -171,9 +287,13 @@ void rejectedWriteInputs() {
 }
 }
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
     try {
-        interceptionAbiMoves();
+        if (argc == 2) dllAdapter(argv[1]);
+        bridgeFrames();
+        adapterSettings();
+        loopbackNetworkAdapter();
+        virtualMouseReports();
         serialTimeouts();
         rejectedWriteInputs();
         healthySerialWrites();

@@ -505,7 +505,7 @@
         </article>
         <article class="topic" id="no-labels" data-accent="purple">
           <h3>Les images sont enregistrées, mais le dossier d’étiquettes est vide</h3>
-          <p>Dans la suite d’annotation des données d’entraînement, choisissez un modèle ONNX principal et, si nécessaire, des modèles supplémentaires. Lancez ensuite l’annotation des images capturées. L’onglet Ultralytics dispose de sa propre sélection.</p>
+          <p>Dans la suite d’annotation des données d’entraînement, choisissez un modèle ONNX principal et, si nécessaire, des modèles supplémentaires. Lancez ensuite l’annotation des images capturées.</p>
           <p>Surveillez la tâche en arrière-plan. Sans détections admissibles, vérifiez le modèle, la confiance d’annotation ou le chevauchement d’accord. Ne baissez pas les seuils uniquement pour produire des étiquettes : examinez d’abord plusieurs images dans Révision.</p>
         </article>
         <article class="topic" id="annotation-missing-objects" data-accent="pink">
@@ -519,7 +519,7 @@
         </article>
         <article class="topic" id="dataset-archive" data-accent="yellow">
           <h3>Il manque des images ou des étiquettes dans le ZIP</h3>
-          <p>Vérifiez la présence des images et de leurs fichiers YOLO associés dans le dossier choisi. Les images exclues ne font pas partie de l’entraînement. Après annotation et révision, lancez <strong>Créer le ZIP Ultralytics</strong> ; l’archive contient <code>data.yaml</code>, <code>classes.txt</code> et la séparation de validation.</p>
+          <p>Vérifiez la présence des images et de leurs fichiers YOLO associés dans le dossier choisi. Les images exclues ne font pas partie de l’entraînement. Après annotation et révision, lancez <strong>Créer le ZIP du jeu de données</strong> ; l’archive contient <code>data.yaml</code>, <code>classes.txt</code> et la séparation de validation.</p>
         </article>
       </section>
 
@@ -545,7 +545,7 @@
         <div class="category-header"><h2>Entraînement : exécution locale</h2><span class="category-label">ENVIRONNEMENT ET VÉRIFICATION</span></div>
         <article class="topic" id="training-runtime">
           <h3>L’entraînement indique que l’environnement local manque</h3>
-          <p>Ouvrez <strong>Données d’entraînement → Entraînement</strong> et lancez <strong>Vérifier l’environnement</strong>. S’il manque, choisissez <strong>Installer l’environnement d’entraînement</strong>. Cet environnement Ultralytics facultatif est téléchargé dans la copie actuelle de VaporLock uniquement sur demande ; l’application normale n’en a pas besoin.</p>
+          <p>Ouvrez <strong>Données d’entraînement → Entraînement</strong> et lancez <strong>Vérifier l’environnement</strong>. S’il manque, choisissez <strong>Installer l’environnement d’entraînement</strong>. L’installation télécharge les dépendances de l’entraînement local dans la copie actuelle de VaporLock.</p>
           <p>Le statut indique si l’installation est en cours ou a échoué. Les systèmes NVIDIA peuvent installer l’environnement CUDA adapté ; les autres peuvent utiliser le CPU.</p>
         </article>
         <article class="topic" id="onnx-training" data-accent="yellow">

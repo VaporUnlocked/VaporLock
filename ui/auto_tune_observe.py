@@ -3,17 +3,27 @@ import math
 
 from PySide6.QtCore import QObject, QTimer
 
+from model_discovery import reported_model_confidence, uses_saved_model_confidence
 from model_probe import inert_settings
 from tuning_tools import InferenceMeasurement
 
 
 class PipelineSample:
-    def __init__(self):
+    def __init__(self, *, require_model_confidence=False):
         self.work = InferenceMeasurement()
         self.first = None
         self.geometry = None
+        self.require_model_confidence = require_model_confidence
+        self.model_confidence = None
 
     def observe(self, stats):
+        if self.require_model_confidence:
+            confidence = reported_model_confidence(stats)
+            if confidence is None:
+                raise ValueError('The native engine did not confirm the saved .vl confidence.')
+            if self.model_confidence is not None and confidence != self.model_confidence:
+                raise ValueError('The saved .vl confidence changed during pipeline timing.')
+            self.model_confidence = confidence
         geometry = (stats.get('capture_width'), stats.get('capture_height'))
         if all(type(v) is int and 0 < v <= 65536 for v in geometry):
             if self.geometry and geometry != self.geometry:
@@ -37,6 +47,8 @@ class PipelineSample:
                   'capture_frames': count, 'seconds': round(seconds, 2)}
         if self.geometry:
             result.update(capture_width=self.geometry[0], capture_height=self.geometry[1])
+        if self.model_confidence is not None:
+            result['confidence_threshold'] = self.model_confidence
         return result
 
 
@@ -51,7 +63,8 @@ class ObserveProbe(QObject):
             self.settings._capture_window = window
         self.completed = completed
         self.ready = ready
-        self.sample = PipelineSample()
+        self.sample = PipelineSample(require_model_confidence=uses_saved_model_confidence(
+            self.settings.model_path, self.settings.use_model_confidence))
         self.result = None
         self.reason = 'The selected model did not produce enough fresh frames.'
         self.stopping = False
