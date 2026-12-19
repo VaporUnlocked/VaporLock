@@ -1,0 +1,5 @@
+# Optional frozen ABCurves CPU helper, Python 3.12 x64.
+# No dependency on the capture/detection GPU runtime or a global Python install.
+numpy==2.5.4
+onnxruntime==1.24.4
+pyinstaller==6.22.3

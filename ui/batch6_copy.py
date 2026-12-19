@@ -1,0 +1,14 @@
+"""Batch6 copy: Chinese, German, Russian, French."""
+ROWS = {
+'Active inference device: unavailable': ('当前推理设备：不可用','Aktives Inferenzgerät: nicht verfügbar','Активное устройство вывода: недоступно','Périphérique d’inférence actif : indisponible'),
+'Active inference device: CPU': ('当前推理设备：CPU','Aktives Inferenzgerät: CPU','Активное устройство вывода: CPU','Périphérique d’inférence actif : CPU'),
+'Active inference device: {provider} · {device} · index {index}': ('当前推理设备：{provider} · {device} · 索引 {index}','Aktives Inferenzgerät: {provider} · {device} · Index {index}','Активное устройство вывода: {provider} · {device} · индекс {index}','Périphérique d’inférence actif : {provider} · {device} · indice {index}'),
+'Inference GPU': ('推理 GPU','Inferenz-GPU','GPU для вывода','GPU d’inférence'),
+'Refresh GPUs': ('刷新 GPU','GPUs aktualisieren','Обновить список GPU','Actualiser les GPU'),
+'Inference GPU is separate from Capture display. Changes apply on the next Start. Automatic provider fallback is disabled when a specific DirectML adapter is selected.': ('推理 GPU 与采集显示器独立。更改在下次启动时生效。选择特定 DirectML 适配器后，自动后端不再回退。','Die Inferenz-GPU ist unabhängig vom Aufnahmebildschirm. Änderungen gelten beim nächsten Start. Bei einem bestimmten DirectML-Adapter entfällt der automatische Backend-Rückfall.','GPU вывода не связан с дисплеем захвата. Изменения применяются при следующем запуске. При выборе конкретного адаптера DirectML автоматический переход на другой бэкенд отключён.','Le GPU d’inférence est distinct de l’écran capturé. Les changements s’appliquent au prochain démarrage. Un adaptateur DirectML explicite désactive le repli automatique.'),
+'Use provider-specific GPU indices. A missing explicit GPU stops initialization.': ('使用各后端的 GPU 索引。指定 GPU 不可用时，初始化将停止。','Backend-spezifische GPU-Indizes verwenden. Eine fehlende ausgewählte GPU stoppt die Initialisierung.','Используются индексы GPU выбранного бэкенда. Отсутствие указанного GPU останавливает инициализацию.','Utilisez les indices GPU propres au moteur. Un GPU explicite absent arrête l’initialisation.'),
+'The active device is reported in session diagnostics after Start.': ('启动后，会话诊断中显示实际设备。','Das aktive Gerät erscheint nach dem Start in der Sitzungsdiagnose.','После запуска фактическое устройство отображается в диагностике сеанса.','Le périphérique actif apparaît dans le diagnostic de session après le démarrage.'),
+'Unavailable — choose another GPU or refresh': ('不可用 — 选择其他 GPU 或刷新','Nicht verfügbar — andere GPU wählen oder aktualisieren','Недоступен — выберите другой GPU или обновите список','Indisponible — choisissez un autre GPU ou actualisez'),
+'Saved selection — refresh to verify': ('已保存的选择 — 刷新以验证','Gespeicherte Auswahl — zur Prüfung aktualisieren','Сохранённый выбор — обновите для проверки','Sélection enregistrée — actualisez pour vérifier'),
+'{state} · index {index}': ('{state} · 索引 {index}','{state} · Index {index}','{state} · индекс {index}','{state} · indice {index}'),
+}

@@ -1,0 +1,66 @@
+add_library(vaporlock_vl_core STATIC Model.cpp CpuGraph.cpp Detection.cpp ImagePreparation.cpp)
+target_include_directories(vaporlock_vl_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+target_compile_features(vaporlock_vl_core PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(vaporlock_vl_core PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+add_library(vaporlock_vl_image STATIC ImageSession.cpp)
+target_link_libraries(vaporlock_vl_image PUBLIC vaporlock_vl_core)
+if(WIN32)
+    target_sources(vaporlock_vl_image PRIVATE CustomerModel.cpp)
+    target_compile_definitions(vaporlock_vl_image PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(vaporlock_vl_image PRIVATE bcrypt runtimeobject)
+endif()
+if(MSVC)
+    target_compile_options(vaporlock_vl_image PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+if(WIN32 AND BUILD_TESTING)
+    add_executable(VlCustomerModelTests tests/CustomerModelTests.cpp)
+    target_link_libraries(VlCustomerModelTests PRIVATE vaporlock_vl_image bcrypt)
+    target_compile_definitions(VlCustomerModelTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_test(NAME Vl.CustomerModel COMMAND VlCustomerModelTests)
+endif()
+
+option(VAPORLOCK_VL_D3D12 "Build the first-party .vl D3D12 backend" ${WIN32})
+if(VAPORLOCK_VL_D3D12)
+    if(NOT WIN32)
+        message(FATAL_ERROR "The .vl D3D12 backend requires Windows.")
+    endif()
+    file(GLOB _vl_sdk_paths LIST_DIRECTORIES true "C:/Program Files (x86)/Windows Kits/10/bin/*/x64")
+    list(SORT _vl_sdk_paths COMPARE NATURAL ORDER DESCENDING)
+    find_program(VAPORLOCK_VL_FXC fxc REQUIRED HINTS "$ENV{WindowsSdkVerBinPath}/x64" ${_vl_sdk_paths})
+
+    set(_vl_shader_output "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(_vl_shader_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl")
+    set(_vl_shaders)
+    foreach(entry Convolution Relu Add Concatenate NearestResize)
+        set(header "${_vl_shader_output}/Vl${entry}.h")
+        add_custom_command(OUTPUT "${header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_vl_shader_output}"
+            COMMAND "${VAPORLOCK_VL_FXC}" /nologo /WX /Ges /O3 /T cs_5_1 /E "${entry}"
+                /Fh "${header}" /Vn "vl${entry}" "${_vl_shader_source}"
+            DEPENDS "${_vl_shader_source}" VERBATIM)
+        list(APPEND _vl_shaders "${header}")
+    endforeach()
+    set(texture_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/NormalizeTexture.hlsl")
+    foreach(entry NormalizeTexture ResizeTexture)
+        set(texture_header "${_vl_shader_output}/Vl${entry}.h")
+        add_custom_command(OUTPUT "${texture_header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_vl_shader_output}"
+            COMMAND "${VAPORLOCK_VL_FXC}" /nologo /WX /Ges /O3 /T cs_5_1 /E "${entry}"
+                /Fh "${texture_header}" /Vn "vl${entry}" "${texture_source}"
+            DEPENDS "${texture_source}" VERBATIM)
+        list(APPEND _vl_shaders "${texture_header}")
+    endforeach()
+    add_library(vaporlock_vl_d3d12 STATIC GpuGraph.cpp ${_vl_shaders})
+    target_include_directories(vaporlock_vl_d3d12 PRIVATE "${_vl_shader_output}")
+    target_compile_definitions(vaporlock_vl_d3d12 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(vaporlock_vl_d3d12 PUBLIC vaporlock_vl_core PRIVATE d3d11 d3d12 dxgi)
+    if(MSVC)
+        target_compile_options(vaporlock_vl_d3d12 PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    target_link_libraries(vaporlock_vl_image PRIVATE vaporlock_vl_d3d12)
+    target_compile_definitions(vaporlock_vl_image PRIVATE VAPORLOCK_VL_IMAGE_D3D12=1)
+endif()

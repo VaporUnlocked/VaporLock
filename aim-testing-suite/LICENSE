@@ -1,0 +1,97 @@
+VaporLock Personal Use License 2.0
+Copyright (c) 2026 Cloudy.Tired.Days and the respective contributors.
+
+1. Scope
+
+This license covers the original code, executables, documentation and assets
+of VaporLock and VaporLock Proving Grounds offered under these terms by their
+copyright holders or authorized licensors (the "Work"). The conditions below
+also apply to copies, portions and modified versions of the Work.
+
+These terms apply from the revision that introduces this license. Earlier
+versions remain under the terms supplied with them. This license does not
+withdraw rights already granted under an earlier license or separate agreement.
+
+2. Private personal use
+
+As an individual, you may download, run, study, copy, back up, build and modify
+the Work solely for your own private, personal, noncommercial use. Keep the
+license, copyright notices and attributions with your copies. You may make
+changes for yourself. This grant excludes use on behalf of a business,
+organization, client or other person.
+
+3. No redistribution or third-party services
+
+Unless section 5 permits it, you may not give anyone else a copy of or access
+to the Work, even privately or free of charge. This includes sharing original
+or modified source, patches containing the Work, binaries, installers, mirrors,
+repackages and bundles. You may link to the official repository.
+
+This license gives no permission to upload the Work to a third-party service,
+including for storage, builds or hosting, or to offer the Work as a service.
+Section 6 preserves rights granted independently of this license.
+
+4. No monetary gain
+
+Unless expressly authorized under section 5, you may not use the Work to
+obtain direct or indirect monetary gain for yourself or anyone else. This
+includes sales, rentals, paid modifications, paid support, subscriptions,
+paid access or hosting, bundled sales, advertising, referrals, sponsorships
+and donations tied to the Work. Offering a copy free of charge does not
+permit any of these activities.
+
+5. Project ownership and permissions
+
+Cloudy.tired.days | VaporLock is the sole owner of the VaporLock project
+(the "Owner"). The Owner may grant any exception to these terms.
+
+The Owner delegates one specific authority to Socrate, the co-developer.
+Socrate may approve only the free, noncommercial sharing of modified source
+code. This delegation grants no ownership rights. Socrate cannot delegate
+this authority to anyone else.
+
+Only the Owner may approve monetary gain, sharing unmodified code,
+distributing binaries or other assets, or any other exception. Approval
+to share and approval to earn money are separate.
+
+Every exception requires express written permission in advance. It applies
+only to the recipient, material and activities it identifies.
+
+Keep this license and applicable notices with every authorized copy, identify
+your changes and do not imply endorsement. Permission to share does not give
+recipients permission to redistribute further. No permission grants rights
+that the person granting it lacks authority to grant.
+
+6. Other rights
+
+Separately licensed third-party components, including libraries, vendor code,
+models, fonts and assets, retain their own terms. See THIRD_PARTY_NOTICES.md.
+Nothing here limits rights granted by those terms, including any applicable
+rights to modify, replace or relink a library or to reverse engineer the
+combined work to debug library modifications. An exception for a component
+gives no additional rights to the rest of VaporLock.
+
+Independent inputs, datasets, annotations and outputs do not become part of
+the Work merely through processing with it. Any included portions of the Work
+remain covered. No trademark rights are granted.
+
+Rights granted independently by applicable law or by GitHub's Terms of Service
+are preserved, including viewing and forking a public repository on GitHub
+within the scope of those terms. All other rights are reserved.
+
+7. No warranty or service promise
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE AUTHORS AND COPYRIGHT HOLDERS ARE
+NOT LIABLE FOR CLAIMS, DAMAGES OR OTHER LIABILITY ARISING FROM THE WORK OR ITS
+USE. NO CONTINUED MAINTENANCE, HOSTED SERVICE, SUPPORT, COMPATIBILITY, MODEL
+ACCURACY OR PERFORMANCE IS PROMISED. MANDATORY LEGAL RIGHTS ARE NOT EXCLUDED.
+Users are responsible for lawful, authorized use and rules of their environment.
+
+8. Termination and severability
+
+Permissions under this license terminate if you materially breach these terms.
+Termination does not remove obligations concerning copies already distributed.
+If a provision is held invalid or unenforceable, the remaining provisions remain
+effective to the extent permitted by law.

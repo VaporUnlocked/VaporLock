@@ -1,0 +1,37 @@
+<Project>
+  <ItemGroup>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0002.bin">
+      <LogicalName>HIDMaestro.Resources.HIDMaestro.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0003.bin">
+      <LogicalName>HIDMaestro.Resources.HMXInput.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0013.bin">
+      <LogicalName>HIDMaestro.Resources.hidmaestro.inf</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0014.bin">
+      <LogicalName>HIDMaestro.Resources.hidmaestro_xusb.inf</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0015.bin">
+      <LogicalName>HIDMaestro.Resources.hmswd.exe</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0122.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-one-original.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0123.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-one-rev1.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0125.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-one-s-bt.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0126.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-one-s.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0127.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-series-xs-bt.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0128.bin">
+      <LogicalName>HIDMaestro.Profiles.microsoft\xbox-series-xs.json</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

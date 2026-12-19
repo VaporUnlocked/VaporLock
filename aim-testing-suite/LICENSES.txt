@@ -1,0 +1,249 @@
+# Third-party notices — community suite
+
+## SWAT character
+Author: Quaternius / Tomas Laulhe.
+Source: https://poly.pizza/m/Btfn3G5Xv4
+Asset: https://static.poly.pizza/713f6535-f4f3-4367-a4c6-ced126ae0936.glb
+License: Creative Commons CC0 1.0 Universal.
+https://creativecommons.org/publicdomain/zero/1.0/
+SWAT.glb is unchanged. Pose and lighting adjustments happen in memory.
+No game-publisher affiliation or endorsement is claimed.
+
+## Original view-only range prop
+The community build uses original procedural C++ geometry. No third-party
+character or weapon asset supplies this prop. Camera/recoil placement, target
+hit testing and clean capture behavior retain their original responsibilities.
+
+## raylib 6.0
+Ramon Santamaria and contributors. https://github.com/raysan5/raylib/releases/tag/6.0
+zlib/libpng license. Full upstream LICENSE and embedded dependency notices
+remain in vendor/raylib-6.0. Includes GLFW, cgltf, raymath, rlgl and image/font
+loaders with their original notices. The pose baker is separate suite source.
+The active-bay shadow implementation follows raylib's
+shaders_shadowmap_rendering.c example, with original suite integration and
+shader adaptations under the retained raylib authorship and zlib/libpng terms.
+
+## IBM Plex Sans Medium
+Copyright IBM Corp. Reserved Font Name: Plex.
+SIL Open Font License 1.1. Full text: assets/fonts/OFL.txt.
+Source: https://github.com/IBM/plex
+Interface.ttf font data is unchanged.
+
+## Vapor Lock
+Original suite code and branding belong to Cloudy.Tired.Days and are governed
+by the VaporLock Personal Use License 2.0. Third-party components retain
+their own licenses; the project terms do not replace them.
+
+===== SIL OPEN FONT LICENSE =====
+Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+
+This license is copied below, and is also available with a FAQ at: http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+===== RAYLIB LICENSE =====
+Copyright (c) 2013-2026 Ramon Santamaria (@raysan5)
+
+This software is provided "as-is", without any express or implied warranty. In no event 
+will the authors be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial 
+applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not claim that you 
+  wrote the original software. If you use this software in a product, an acknowledgment 
+  in the product documentation would be appreciated but is not required.
+
+  2. Altered source versions must be plainly marked as such, and must not be misrepresented
+  as being the original software.
+
+  3. This notice may not be removed or altered from any source distribution.
+
+
+===== VAPORLOCK PERSONAL USE LICENSE =====
+VaporLock Personal Use License 2.0
+Copyright (c) 2026 Cloudy.Tired.Days and the respective contributors.
+
+1. Scope
+
+This license covers the original code, executables, documentation and assets
+of VaporLock and VaporLock Proving Grounds offered under these terms by their
+copyright holders or authorized licensors (the "Work"). The conditions below
+also apply to copies, portions and modified versions of the Work.
+
+These terms apply from the revision that introduces this license. Earlier
+versions remain under the terms supplied with them. This license does not
+withdraw rights already granted under an earlier license or separate agreement.
+
+2. Private personal use
+
+As an individual, you may download, run, study, copy, back up, build and modify
+the Work solely for your own private, personal, noncommercial use. Keep the
+license, copyright notices and attributions with your copies. You may make
+changes for yourself. This grant excludes use on behalf of a business,
+organization, client or other person.
+
+3. No redistribution or third-party services
+
+Unless section 5 permits it, you may not give anyone else a copy of or access
+to the Work, even privately or free of charge. This includes sharing original
+or modified source, patches containing the Work, binaries, installers, mirrors,
+repackages and bundles. You may link to the official repository.
+
+This license gives no permission to upload the Work to a third-party service,
+including for storage, builds or hosting, or to offer the Work as a service.
+Section 6 preserves rights granted independently of this license.
+
+4. No monetary gain
+
+Unless expressly authorized under section 5, you may not use the Work to
+obtain direct or indirect monetary gain for yourself or anyone else. This
+includes sales, rentals, paid modifications, paid support, subscriptions,
+paid access or hosting, bundled sales, advertising, referrals, sponsorships
+and donations tied to the Work. Offering a copy free of charge does not
+permit any of these activities.
+
+5. Project ownership and permissions
+
+Cloudy.tired.days | VaporLock is the sole owner of the VaporLock project
+(the "Owner"). The Owner may grant any exception to these terms.
+
+The Owner delegates one specific authority to Socrate, the co-developer.
+Socrate may approve only the free, noncommercial sharing of modified source
+code. This delegation grants no ownership rights. Socrate cannot delegate
+this authority to anyone else.
+
+Only the Owner may approve monetary gain, sharing unmodified code,
+distributing binaries or other assets, or any other exception. Approval
+to share and approval to earn money are separate.
+
+Every exception requires express written permission in advance. It applies
+only to the recipient, material and activities it identifies.
+
+Keep this license and applicable notices with every authorized copy, identify
+your changes and do not imply endorsement. Permission to share does not give
+recipients permission to redistribute further. No permission grants rights
+that the person granting it lacks authority to grant.
+
+6. Other rights
+
+Separately licensed third-party components, including libraries, vendor code,
+models, fonts and assets, retain their own terms. See THIRD_PARTY_NOTICES.md.
+Nothing here limits rights granted by those terms, including any applicable
+rights to modify, replace or relink a library or to reverse engineer the
+combined work to debug library modifications. An exception for a component
+gives no additional rights to the rest of VaporLock.
+
+Independent inputs, datasets, annotations and outputs do not become part of
+the Work merely through processing with it. Any included portions of the Work
+remain covered. No trademark rights are granted.
+
+Rights granted independently by applicable law or by GitHub's Terms of Service
+are preserved, including viewing and forking a public repository on GitHub
+within the scope of those terms. All other rights are reserved.
+
+7. No warranty or service promise
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE AUTHORS AND COPYRIGHT HOLDERS ARE
+NOT LIABLE FOR CLAIMS, DAMAGES OR OTHER LIABILITY ARISING FROM THE WORK OR ITS
+USE. NO CONTINUED MAINTENANCE, HOSTED SERVICE, SUPPORT, COMPATIBILITY, MODEL
+ACCURACY OR PERFORMANCE IS PROMISED. MANDATORY LEGAL RIGHTS ARE NOT EXCLUDED.
+Users are responsible for lawful, authorized use and rules of their environment.
+
+8. Termination and severability
+
+Permissions under this license terminate if you materially breach these terms.
+Termination does not remove obligations concerning copies already distributed.
+If a provision is held invalid or unenforceable, the remaining provisions remain
+effective to the extent permitted by law.
