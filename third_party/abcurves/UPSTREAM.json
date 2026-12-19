@@ -1,0 +1,110 @@
+{
+  "name": "ABCurves",
+  "version": "2.0.0",
+  "repository": "https://github.com/optima-manent/ABCurves",
+  "commit": "e197441f8d343d3b4a4069c7cae20764d0953d15",
+  "license": "MIT",
+  "selection": "Unmodified Continuous Planner Python runtime and its accepted CPU ONNX assets. Dataset recordings, sample gestures, Static Planner and Renderer omitted.",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1070,
+      "sha256": "72f517523eb57a5f35f10a65ae684dbd54377d1e2bec4bd13fcd7a4968602416"
+    },
+    {
+      "path": "DATASET_LICENSE.md",
+      "bytes": 842,
+      "sha256": "e92f806a6e972ec1f873eda40d50c12c03befbf8554c2dcdc2d76858d8374fec"
+    },
+    {
+      "path": "models/manifest.json",
+      "bytes": 5795,
+      "sha256": "3d0542acd04b54c3bddc017098e0c419adcb93f91774ccdead18915cdab02898"
+    },
+    {
+      "path": "abcurves/__init__.py",
+      "bytes": 1946,
+      "sha256": "932395ec55336645026f47049ac12f6bf2d0417b51ab64e16b470d397a7c78fa"
+    },
+    {
+      "path": "abcurves/continuous.py",
+      "bytes": 3769,
+      "sha256": "e816e450a1efa4b3e9064b03a81a751031d3dbcf0adca66dfe1299d15c4d5cb8"
+    },
+    {
+      "path": "abcurves/model_store.py",
+      "bytes": 6157,
+      "sha256": "3120450b8454afbc0db9156c372c58a0028cb16d9434b7b9dc7969b2077d1271"
+    },
+    {
+      "path": "abcurves/_continuous/__init__.py",
+      "bytes": 865,
+      "sha256": "046cd2fecea390486c0d8aac3abc4f0b69b1b36152f807fc73c5d73a1d84ad23"
+    },
+    {
+      "path": "abcurves/_continuous/backend.py",
+      "bytes": 6178,
+      "sha256": "b8c086a1dab59287f50515caa6544e88d3e6f137c85f0acd262977394aa0d4a8"
+    },
+    {
+      "path": "abcurves/_continuous/kernels.py",
+      "bytes": 10690,
+      "sha256": "7209c7ba60cbc90a834fe330a62a16bb17f55f3becf2028991f7cb1d6f6f64eb"
+    },
+    {
+      "path": "abcurves/_continuous/planner.py",
+      "bytes": 12072,
+      "sha256": "73ec83b47b125c3a3d977c26caadd8b81c9fd908a419c51429cb6e5aec0ec109"
+    },
+    {
+      "path": "abcurves/_continuous/rng.py",
+      "bytes": 5798,
+      "sha256": "f76e43abd6fe95801572f9ea0f1e9620c14c398db488d186e4c72a3f14bf8923"
+    },
+    {
+      "path": "abcurves/_continuous/runtime.py",
+      "bytes": 14504,
+      "sha256": "fdafd48556f4dba0488f9f8b7156fcc2f11622dd9fbc069e30d96d7db40ec2df"
+    },
+    {
+      "path": "models/continuous/manifest.json",
+      "bytes": 11951,
+      "sha256": "130ed3560c21223a42b8770d1de69a6178ae7e047ee6a32679fa3bad2f399ee5"
+    },
+    {
+      "path": "models/continuous/weights.npz",
+      "bytes": 838096,
+      "sha256": "018a096c66213c62b429caf4a8ae6f0470f6e283248a24f476f0fed3e36ea881"
+    },
+    {
+      "path": "models/continuous/motor.onnx",
+      "bytes": 552418,
+      "sha256": "116126ef8a6dc7aae027de596158d51e44a06fa30dcfd7058dfcde463106542c"
+    },
+    {
+      "path": "models/continuous/choice.onnx",
+      "bytes": 44933,
+      "sha256": "805f517a27219bc20fd0418be02cbf5316a601f040533056fe61304ef5e2ac74"
+    },
+    {
+      "path": "models/continuous/choice_split.onnx",
+      "bytes": 43193,
+      "sha256": "7a8d36ab01e719423854051a6b1a4f35536e5688e2eaf3e9e154f32e5e174bf1"
+    },
+    {
+      "path": "models/continuous/events.onnx",
+      "bytes": 145497,
+      "sha256": "cd839db370bf0804550cc42e63667736ddd2c2f8fa05cd46453c7254c28dabe3"
+    },
+    {
+      "path": "models/continuous/hazard.onnx",
+      "bytes": 17844,
+      "sha256": "ebd385e53ca15bb5ec5609018bdd93f2213875a41b3c78912986b00dfda12e53"
+    },
+    {
+      "path": "models/continuous/brake.onnx",
+      "bytes": 127338,
+      "sha256": "ec511415341b72284498ae0333cb12da6bf26e1f9c06562bc468766bfa636c24"
+    }
+  ]
+}

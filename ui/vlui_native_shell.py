@@ -1,0 +1,475 @@
+"""Share the original native command bar between the HTML and native workspaces."""
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMenu,
+                             QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                             QStyle, QToolButton, QVBoxLayout, QWidget)
+import weakref
+from vlui_live_ui_state import LiveUIHistory
+
+_NOTICE_CODES = frozenset(('NAVIGATION_REJECTED', 'LOAD_REJECTED', 'FACADE_METAOBJECT_REJECTED',
+    'BOOTSTRAP_TIMEOUT', 'BOOTSTRAP_REJECTED', 'CONTEXT_REJECTED', 'RENDERER_TERMINATED',
+    'NATIVE_COMMAND_FAILED', 'FACADE_RENAMED', 'FACADE_DESTROYED', 'FACADE_DELETE_REQUESTED',
+    'PAGE_DESTROYED', 'PROFILE_DESTROYED_EARLY', 'POPUP_REJECTED', 'AUTHENTICATION_REJECTED',
+    'DISPOSAL_PENDING', 'NATIVE_RETIRED'))
+
+class NativeStopButton(QPushButton):
+    """Keep emergency Stop available, including focused bare Enter.
+
+    The original engine handlers disable their ordinary Stop button when idle
+    or stopping. This shared emergency control must remain usable throughout
+    pending Start, renderer failure, worker cancellation and asynchronous close.
+    """
+    def setEnabled(self, _enabled):
+        super().setEnabled(True)
+
+    def setDisabled(self, _disabled):
+        super().setDisabled(False)
+
+    def keyPressEvent(self,event):
+        if (event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier,Qt.KeyboardModifier.KeypadModifier)):
+            if self.isEnabled() and self.hasFocus() and not event.isAutoRepeat():self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self,event):
+        if (event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier,Qt.KeyboardModifier.KeypadModifier)):
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+
+class NativeEmergencyStopFilter(QObject):
+    """Native Stop for this window and its owned dialogs, including modal ones."""
+    def __init__(self, center):
+        super().__init__(center)
+        self._center = center
+        self._application = QApplication.instance()
+        if self._application is None:
+            raise RuntimeError('NATIVE_APPLICATION_REQUIRED')
+        self._application.installEventFilter(self)
+        # Keep Stop available throughout pending shutdown. Qt emits destroyed
+        # before destroying QObject children, so removal uses this live filter.
+        center.destroyed.connect(self.dispose)
+
+    def dispose(self, *_args):
+        application, self._application = self._application, None
+        if application is not None:
+            application.removeEventFilter(self)
+
+    def _owns_widget(self, watched):
+        if not isinstance(watched, QWidget):
+            return False
+        for _ in range(64):
+            if watched is self._center:
+                return True
+            watched = watched.parentWidget()
+            if watched is None:
+                return False
+        return False
+
+    def eventFilter(self, watched, event):
+        if (event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                or not self._owns_widget(watched)
+                or event.key() != Qt.Key.Key_F12
+                or event.modifiers() != (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
+            return False
+        event.accept()
+        if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            self._center.stop_capture()
+        return True
+
+
+class HeaderGeometryObserver(QObject):
+    """Measure after Qt commits viewport/font changes, coalescing notifications."""
+    def __init__(self, callback, parent):
+        super().__init__(parent)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(callback)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.FontChange,
+                            QEvent.Type.StyleChange, QEvent.Type.LocaleChange, QEvent.Type.LayoutRequest):
+            if not self.timer.isActive(): self.timer.start(0)
+        return False
+
+
+class NativeLiveCoordinator:
+    def __init__(self, center, owner, resources, *, html_workspace_enabled=False):
+        self._center, self._owner, self._resources = center, owner, resources
+        # The A client uses the complete native workspace. The HTML prototype
+        # has only a subset of its commands and must not replace it on startup
+        # (including when an existing profile selects Smokey Glass). Explicit
+        # opt-in is reserved for development callers, never a saved preference.
+        self._html_workspace_enabled = html_workspace_enabled
+        self._session = None
+        self._disposing = None
+        self._closing = False
+        self._failed = False
+        self._observed_revision = None
+        self._last_focus = None
+        self._ui_history = LiveUIHistory()
+        self._recovery_focus = False
+        root = center.centralWidget()
+        self._layout = root.layout()
+        self.deck = center.command_bar
+        self.navigation = center.navigation_deck
+        if self._html_workspace_enabled:
+            self._layout.insertWidget(0, self.navigation)
+            center.update_navigation_density()
+        self.deck.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.start = center.start_button  # original callback and Start gates
+        old_stop = center.stop_button
+        self.stop = NativeStopButton(old_stop.text(), self.deck)
+        self.stop.setObjectName(old_stop.objectName())
+        self.stop.setIcon(old_stop.icon())
+        self.stop.setToolTip(center.t('Stop') + ' · Ctrl+Shift+F12')
+        old_stop.parentWidget().layout().replaceWidget(old_stop, self.stop)
+        center.stop_button = self.stop
+        old_stop.hide()
+        old_stop.deleteLater()
+        self.stop.clicked.connect(center.stop_capture)  # exactly one connection
+
+        self._legacy = center.native_workspace
+        self._stack = center.workspace_switch
+
+        self.menu_button = QToolButton(self.deck)
+        self.menu_button.setText("⋯")
+        self.menu_button.setObjectName("deskCommandMenu")
+        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.menu_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.menu = QMenu(self.menu_button)
+        self.search_settings = self.menu.addAction(center.t('Search settings'), center.settings_search_button.click)
+        self.undo_tuning = self.menu.addAction(center.t('Undo last tuning change'), center.undo_button.click)
+        self.save_profile = self.menu.addAction(center.t('Save profile'), center.save_button.click)
+        tuning_button = center._tuning_lock.button()
+        self.tuning_lock = self.menu.addAction(center.t('Tuning lock'), tuning_button.click)
+        self.workspace = self.menu.addAction(center.t('Open native workspace'), self.open_native)
+        self.return_live = self.menu.addAction(center.t('Return to live interface'), self.open_live)
+        self.retry = self.menu.addAction(center.t('Reload interface'), self._request_reload)
+        for action in (self.workspace, self.return_live, self.retry):
+            action.setVisible(self._html_workspace_enabled)
+        self.menu.addAction(center.t('Activity & tools'), lambda: center.show_page('misc'))
+        self.menu.addSeparator()
+        self.details_action = self.menu.addAction(center.t('Session details'), self.show_details)
+        self.menu_button.setMenu(self.menu)
+        self.menu.aboutToShow.connect(self._size_command_row)
+        center.desk_session_actions.layout().addWidget(self.menu_button)
+        self._header_fit = HeaderGeometryObserver(self._size_command_row, self.deck)
+        self.deck.installEventFilter(self._header_fit)
+
+        self.notice = QLabel(root)
+        self.notice.setWordWrap(True)
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setContentsMargins(16, 6, 16, 6)
+        self._layout.insertWidget(self._layout.indexOf(self._stack), self.notice)
+        self.notice.hide()
+        self._details = QDialog(center)
+        self._details.setObjectName('nativeSessionDetails')
+        self._details.setWindowTitle(center.t('Session details'))
+        details_layout = QVBoxLayout(self._details)
+        details_body = QWidget(self._details)
+        details_body_layout = QVBoxLayout(details_body)
+        self.capture_state = QLabel(details_body)
+        self.status = QLabel(details_body)
+        self.session_signals = QLabel(details_body)
+        self.profile = QLabel(details_body)
+        for label in (self.capture_state, self.status, self.profile, self.session_signals):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                         | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            details_body_layout.addWidget(label)
+        details_body_layout.addStretch(1)
+        self._details_scroll = QScrollArea(self._details)
+        self._details_scroll.setWidgetResizable(True)
+        self._details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._details_scroll.viewport().setAutoFillBackground(False)
+        self._details_scroll.setWidget(details_body)
+        details_layout.addWidget(self._details_scroll)
+        self._details.finished.connect(lambda _result: self.menu_button.setFocus()
+                                       if not self._closing else None)
+        self._stop_filter = NativeEmergencyStopFilter(center)
+        self._focus_shortcut = QShortcut(QKeySequence('F6'), center)
+        self._focus_shortcut.activated.connect(self.cycle_focus)
+        self._reverse_focus_shortcut = QShortcut(QKeySequence('Shift+F6'), center)
+        self._reverse_focus_shortcut.activated.connect(self.cycle_focus)
+        # Escape has no Stop registration; editors/dialogs retain normal cancel.
+        self._refresh_timer = QTimer(center)
+        self._refresh_timer.setInterval(250)
+        self._refresh_timer.timeout.connect(self._poll_native)
+        self._refresh_timer.start()
+        owner.bind_display_notifier(self.publish)
+        QApplication.instance().focusChanged.connect(self._native_focus_changed)
+        self.apply_scale(owner._scale, initial=True)
+        self.refresh_theme()
+        self._stack.setCurrentWidget(self._legacy)
+        self.refresh_native()
+        if self._html_workspace_enabled:
+            self.reload()
+
+    def refresh_theme(self):
+        # Resolve the same palette as the native controls, including saved custom
+        # colours. Popups stay opaque so text does not depend on the window below.
+        from vapor_lock_gui import appearance_palette
+        colors = appearance_palette(self._center.ui_appearance, True)
+        self.menu.setStyleSheet(
+            f'QMenu {{background:{colors["carbon"]}; color:{colors["ice"]}; border:1px solid {colors["border"]};}}'
+            'QMenu::item {padding:8px 16px;}'
+            f'QMenu::item:selected {{background:{colors["baby"]}; color:{colors["button_text"]};}}'
+            f'QMenu::item:disabled {{color:{colors["steel"]};}}')
+        self._details.setStyleSheet(
+            f'QDialog#nativeSessionDetails {{background:{colors["carbon"]};}}'
+            f'QLabel {{color:{colors["ice"]}; background:transparent;}}')
+
+    def refresh_native(self):
+        center = self._center
+        factor = float(self._owner._scale)
+        if self._html_workspace_enabled:
+            snapshot = self._owner.read_native_source()
+            self._observed_revision = (snapshot.source_revision, snapshot.display_revision)
+            state = snapshot.preferences['nativeStatus']['state']
+            profile_name = snapshot.preferences['profileName']
+        else:
+            # Customer native controls do not need an HTML contract projection,
+            # filesystem profile scan or model stat on every telemetry tick.
+            state = self._owner._status()['state']
+            profile_name = self._owner._label(center.settings.profile_name, 'Profile')
+        signature = (center.width(), factor, center.ui_appearance.layout, state, profile_name,
+                     center.session_mode,
+                     self._closing, center._profile_transition_pending, center.engine.active,
+                     center._policy_start_pending, bool(center._pending_controller_start),
+                     center.xbox_compatible_bridge.preparing, self._disposing is not None,
+                     self._failed, self._session, center.t('Start'), center.t('Profile name'),
+                     center.t('Observe only'), self.start.isEnabled(), self.stop.isEnabled())
+        if not self._html_workspace_enabled and signature == getattr(self, '_native_signature', None):
+            return
+        self._native_signature = signature
+        self.capture_state.setText(center.t('Capture') + ': ' + center.t(state))
+        self.status.setText(center.t('Observe only' if center.session_mode == 'observe' else 'Control'))
+        profile_text = center.t('Profile name') + ': ' + profile_name
+        self.profile.setText(profile_text)
+        self.profile.setAccessibleName(profile_text)
+        center.profile_quick_switch.setToolTip(profile_text)
+        center.profile_quick_switch.setAccessibleDescription(profile_text)
+        self.start.setText(center.t('Start session'))
+        self.stop.setText(center.t('Stop'))
+        self.stop.setToolTip(center.t('Stop') + ' · Ctrl+Shift+F12')
+        self.stop.setAccessibleDescription('Ctrl+Shift+F12')
+        self.workspace.setText(center.t('Open native workspace'))
+        self.return_live.setText(center.t('Return to live interface'))
+        self.retry.setText(center.t('Reload interface'))
+        details_text = center.t('Session details')
+        self.details_action.setText(details_text)
+        self.menu_button.setToolTip(details_text)
+        self.menu_button.setAccessibleName(details_text)
+        self._details.setWindowTitle(details_text)
+        # Never enable Start over a disabled original native guard.
+        if (self._closing or center._profile_transition_pending
+                or self._owner._native._NATIVE_INJECTION is not None
+                or center.engine.active
+                or center._policy_start_pending or center._pending_controller_start
+                or center.xbox_compatible_bridge.preparing):
+            self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        self.retry.setEnabled(not self._closing and self._disposing is None)
+        self.return_live.setEnabled(not self._closing and not self._failed
+            and self._session is not None and self._session.commands_current())
+        self.workspace.setEnabled(not self._closing)
+        center.session_mode_choice.setEnabled(not self._closing and not center.engine.active
+            and not center.xbox_compatible_bridge.preparing and not center._profile_transition_pending
+            and not center._policy_start_pending and not center._pending_controller_start)
+        self._size_command_row()
+
+    def _size_command_row(self):
+        if self._closing:
+            return
+        center = self._center
+        settings_layout = getattr(center, "_settings208_layout", None)
+        if settings_layout is not None:
+            settings_layout.arrange()
+        else:
+            center.update_header_density()
+        self.search_settings.setText(center.t("Search settings"))
+        self.search_settings.setEnabled(center.settings_search_button.isEnabled())
+        self.undo_tuning.setText(center.t("Undo last tuning change"))
+        self.undo_tuning.setEnabled(center.undo_button.isEnabled())
+        self.save_profile.setEnabled(center.save_button.isEnabled())
+
+    def show_details(self):
+        self.refresh_native()
+        self.session_signals.setText("\n".join(pill.text() for pill in self._center.desk_status_pills))
+        self._details.show()
+        self._details.raise_()
+        self._details.activateWindow()
+        self.profile.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _request_reload(self):
+        self._recovery_focus = True
+        return self.reload()
+
+    def publish(self):
+        self.refresh_native()
+        if self._session is not None and not self._closing:
+            self._session.publish()
+
+    def _poll_native(self):
+        if not self._html_workspace_enabled:
+            self.refresh_native()
+            return
+        source = self._owner.read_native_source()
+        if (source.source_revision, source.display_revision) != self._observed_revision:
+            self.publish()
+        else:
+            self.refresh_native()
+
+    def _notice(self, code):
+        if code not in _NOTICE_CODES:
+            code = 'NATIVE_COMMAND_FAILED'
+        if code == 'DISPOSAL_PENDING':
+            text = 'Interface cleanup is pending. Native Stop remains available.'
+        elif code == 'NATIVE_RETIRED' and not self._closing:
+            return
+        else:
+            self._failed = True
+            text = 'The live interface is unavailable. Use native controls or reload it.'
+        self.notice.setText(self._center.t(text))
+        self.notice.show()
+        if self._failed:
+            self._stack.setCurrentWidget(self._legacy)
+        self.refresh_native()
+        self.stop.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _disposed(self, session):
+        if session is self._disposing:
+            self._disposing = None
+        if session is self._session:
+            self._session = None
+        session.deleteLater()  # child cleanup observed before releasing session/timers
+        self.refresh_native()
+
+    def reload(self):
+        if not self._html_workspace_enabled or self._closing or self._disposing is not None:
+            return False
+        if self._session is not None:
+            old = self._session
+            self._disposing, self._session = old, None
+            self._stack.removeWidget(old.view)
+            old.retire()
+            # One disposing owner retained. Recovery needs an explicit retry once
+            # it actually closes; never reset Settings, undo or native jobs.
+            return False
+        from vlui_qt_host import FixedDocumentSession
+
+        self._failed = False
+        self.notice.hide()
+        session = FixedDocumentSession(resources=self._resources, producer=self._owner.producer,
+            native_stamp=self._owner.stamp, native_authorize=self._owner.authorize,
+            native_handlers=self._owner.handlers, native_notice=self._notice,
+            disposed=self._disposed, parent=self._center, ui_history=self._ui_history,
+            recovered=self._recovered)
+        observation = session.native_observation()
+        if observation['retired'] or session.view is None:
+            self._failed = True
+            if not observation['closed']:
+                self._disposing = session
+            self.refresh_native()
+            return False
+        self._session = session
+        self._stack.addWidget(session.view)
+        # Constructing/reloading a renderer cannot take over the user's current
+        # workspace. Development callers must explicitly open it after load.
+        self._stack.setCurrentWidget(self._legacy)
+        session.load()
+        self.refresh_native()
+        return True
+
+    def _recovered(self, session):
+        if self._closing or session is not self._session or not session.commands_current():return
+        # Only an explicit recovery/Return control may hand focus to the new view.
+        # A deliberate native Stop focus is preserved, including failure landing.
+        if (self._recovery_focus and self._center.focusWidget() is self.menu_button
+                and self._stack.currentWidget() is session.view):
+            session.view.setFocus()
+            session.restore_live_focus()
+        self._recovery_focus = False
+
+    def open_native(self):
+        self._stack.setCurrentWidget(self._legacy)
+        restored = self._last_focus() if self._last_focus is not None else None
+        try:
+            if restored is not None and restored.isVisible() and restored.isEnabled() and self._legacy.isAncestorOf(restored):
+                restored.setFocus()
+                return
+        except RuntimeError:
+            self._last_focus = None
+        self.start.setFocus()
+
+    def show_native_page(self):
+        if self._stack.currentWidget() is not self._legacy:
+            self._stack.setCurrentWidget(self._legacy)
+
+    def _native_focus_changed(self, _old, current):
+        if not self._closing and current is not None:
+            for viewport in (self._details_scroll,):
+                content = viewport.widget()
+                if content is not None and (content is current or content.isAncestorOf(current)):
+                    viewport.ensureWidgetVisible(current, 8, 8)
+            if self._legacy.isAncestorOf(current):
+                self._last_focus = weakref.ref(current)
+
+    def open_live(self):
+        if self._closing or self._session is None or self._failed or not self._session.commands_current():
+            return
+        if self._session is not None and self._session.commands_current():
+            focus = self._center.focusWidget()
+            if focus is not None and self._legacy.isAncestorOf(focus):
+                self._last_focus = weakref.ref(focus)
+            self._stack.setCurrentWidget(self._session.view)
+            self._session.view.setFocus()
+            self._session.restore_live_focus()
+
+    def cycle_focus(self):
+        if self.deck.isAncestorOf(self._center.focusWidget()) or self._center.focusWidget() is self.deck:
+            if self._session is not None and self._stack.currentWidget() is self._session.view:
+                self._session.view.setFocus()
+            else:
+                self._legacy.setFocus()
+        else:
+            self.stop.setFocus()
+
+    def apply_scale(self, scale, *, initial=False):
+        factor = float(scale)
+        if not initial:
+            self._center.apply_ui_appearance()
+        font = QFont(self._center.font())
+        font.setPointSizeF(11 * factor)
+        self._details.setFont(font)
+        self.menu.setFont(font)
+        self.menu_button.setMinimumWidth(round(36 * factor))
+        self._details.resize(round(520 * factor), round(300 * factor))
+
+    def user_stop(self):
+        if self._session is not None:
+            self._session.user_stop()
+
+    def begin_close(self):
+        self._closing = True
+        self._details.close()
+        QApplication.instance().focusChanged.disconnect(self._native_focus_changed)
+        self._center.stop_capture()
+        if self._session is not None:
+            self._disposing, self._session = self._session, None
+            self._disposing.retire()
+        self.refresh_native()
+
+    def disposal_complete(self):
+        return self._session is None and self._disposing is None
+
+

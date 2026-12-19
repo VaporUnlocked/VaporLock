@@ -1,0 +1,19 @@
+<Project>
+  <ItemGroup>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0002.bin">
+      <LogicalName>VaporLock.ControllerResources.HIDMaestro.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0003.bin">
+      <LogicalName>VaporLock.ControllerResources.HMXInput.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0013.bin">
+      <LogicalName>VaporLock.ControllerResources.hidmaestro.inf</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0014.bin">
+      <LogicalName>VaporLock.ControllerResources.hidmaestro_xusb.inf</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(HIDMaestroDependencyRoot)\resources\resource-0015.bin">
+      <LogicalName>VaporLock.ControllerResources.hmswd.exe</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>
