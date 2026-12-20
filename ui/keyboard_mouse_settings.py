@@ -39,15 +39,15 @@ DEFAULT_BINDINGS = (
 
 # field: slider minimum, slider maximum, default, title, help
 NUMBERS = {
-    'kbm_sensitivity_x': (.01, 100.0, 1.0, 'Horizontal mouse sensitivity',
+    'kbm_sensitivity_x': (.01, 100.0, 1.0, 'Mouse sensitivity X',
         'How far the stick moves for the same horizontal mouse speed.'),
-    'kbm_sensitivity_y': (.01, 100.0, 1.0, 'Vertical mouse sensitivity',
+    'kbm_sensitivity_y': (.01, 100.0, 1.0, 'Mouse sensitivity Y',
         'How far the stick moves for the same vertical mouse speed.'),
-    'kbm_curve': (.2, 4.0, 1.0, 'Mouse response curve',
+    'kbm_curve': (.2, 4.0, 1.0, 'Mouse curve',
         'One is proportional. Lower values strengthen small movements. Higher values soften them.'),
     'kbm_deadzone': (0.0, .5, 0.0, 'Game dead zone',
         "Stick radius the game ignores. Small mouse movements start just outside it. Raise it if slow movement does nothing, and lower it if slow movement jumps."),
-    'kbm_smoothing_ms': (4, 100, 16, 'Mouse averaging window',
+    'kbm_smoothing_ms': (4, 100, 16, 'Mouse smoothing',
         'Time used to measure mouse speed. Lower values respond sooner. Higher values look smoother.'),
     'kbm_carry_ms': (0, 500, 150, 'Fast flick carry-over',
         'A stick can only turn so fast. Movement beyond that is finished right after, up to this long. Zero drops it.'),
@@ -59,7 +59,7 @@ NUMBERS = {
 SWITCHES = {
     'kbm_invert_y': (False, 'Invert vertical mouse', 'Moving the mouse up looks down.'),
     'kbm_block_input': (True, 'Send only controller input',
-        'While conversion is on, the destination app does not receive the original keys and mouse movement. Alt and Windows key shortcuts always work.'),
+        'Block standard mouse input and mapped keys during conversion. Mouse actions on lock pause too. Alt and Windows shortcuts still work. In games that read devices directly, select controller-only input.'),
 }
 FIELDS = (*NUMBERS, *SWITCHES, 'kbm_bindings', 'kbm_toggle_key')
 

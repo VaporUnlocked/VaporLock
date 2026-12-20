@@ -25,7 +25,7 @@
     {
       "path": "CMakeLists.txt",
       "bytes": 31826,
-      "sha256": "84d85a9186b09dcbdccdaf538729758a287ba64512eea25deee6aec6a08caa2f"
+      "sha256": "e3815d3c6b3260ce237226d4b2e1843bab5886adfd5b2673a0bfb472c9429426"
     },
     {
       "path": "CMakePresets.json",
@@ -44,8 +44,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 10670,
-      "sha256": "0622a9335429d543e9c28f2f461be009dd3703c602ed4318b45e02c7ba6eaf4f"
+      "bytes": 11430,
+      "sha256": "b4adea9b9a0ec195e4b5680c51351e415974647bddc4571c8a01cf2fc1741057"
     },
     {
       "path": "RunGui.bat",
@@ -1089,8 +1089,8 @@
     },
     {
       "path": "app/AimOutput.h",
-      "bytes": 47681,
-      "sha256": "8db444820c299305bc9bb756526a6d1500175143f99977662c9f90397e500aa1"
+      "bytes": 48526,
+      "sha256": "6b71d9f91f58790f7f2ef92fd605a81790c19c9ed4c2279808652c5b4ce13adf"
     },
     {
       "path": "app/AsyncTelemetry.h",
@@ -1259,8 +1259,8 @@
     },
     {
       "path": "app/KeyboardMousePad.h",
-      "bytes": 30444,
-      "sha256": "1fa29e562a374a1d860d7c6982c131fdc4a377be87a0bb4772006fbb444b604e"
+      "bytes": 32864,
+      "sha256": "9051a7889bd56024d88fa18d6a71f0e30a892ff6d1137db11b5d88b10d463536"
     },
     {
       "path": "app/ModelClassNames.h",
@@ -1354,8 +1354,8 @@
     },
     {
       "path": "app/Win32VaporLock.cpp",
-      "bytes": 406456,
-      "sha256": "056083275110466cc5fe1c7e410d92bf1b679fa6877aa33871ffc84ee3aa2c2f"
+      "bytes": 408124,
+      "sha256": "e944a135cae9ea9c2d19f28a7580785c53f3d65579229600066b3f629a4844da"
     },
     {
       "path": "app/WindowCapture.cpp",
@@ -12159,8 +12159,8 @@
     },
     {
       "path": "docs/BUILDING.md",
-      "bytes": 17059,
-      "sha256": "3ea9c3d7d57359a97238e9c0e7fc0eb478197962fc0e129a418bc169045dfa73"
+      "bytes": 17053,
+      "sha256": "2ec0ddaa426964f639458a21bb9973643ec6e1893ce1cf23f5773867072f8678"
     },
     {
       "path": "docs/PUBLIC_SOURCE_EXPORT_SCOPE.txt",
@@ -12169,8 +12169,8 @@
     },
     {
       "path": "docs/RELEASE_NOTES.md",
-      "bytes": 20847,
-      "sha256": "b88030c56aea29ee4bcb80df73af343af0c6317a4454671be60f3baf63f4260e"
+      "bytes": 22314,
+      "sha256": "eb4122fc6c90f8f55cd72bb1860094b752b8c1fcb61750f116f4f0944b4e3bb5"
     },
     {
       "path": "docs/settings-guide/source.html",
@@ -12214,8 +12214,8 @@
     },
     {
       "path": "hardware/README.md",
-      "bytes": 3884,
-      "sha256": "b74c68cb7a0260ed00fd29970d30a4dd372af438fc7d1193f4ecb2bde887b8fe"
+      "bytes": 3854,
+      "sha256": "6033faeeded43c153a62d3447599b3563b30aae9b22f037742fdd68af1cd52dc"
     },
     {
       "path": "hardware/VaporLockHidBridge/BridgeProtocol.h",
@@ -12239,8 +12239,8 @@
     },
     {
       "path": "product_version.txt",
-      "bytes": 7,
-      "sha256": "0ff3513165d07746ce5a8b0d8e07edf2f3021164a67f68322a248d8b15eef5ae"
+      "bytes": 9,
+      "sha256": "f7d721ed16697e1511cb97cd5f9f2ef3db843baafaddea870f93e00277d81072"
     },
     {
       "path": "requirements-community.txt",
@@ -12379,13 +12379,13 @@
     },
     {
       "path": "tests/keyboard_mouse_output_tests.h",
-      "bytes": 4990,
-      "sha256": "7439400d25b8452be2b41b684bb9bcd6c4e5f7cfc22400577388c31e6a0b76d2"
+      "bytes": 8714,
+      "sha256": "3ca1427823af847434927e6fc12b317ea663cb2d3e197dc9a3d9fde6d07384a8"
     },
     {
       "path": "tests/keyboard_mouse_pad_tests.cpp",
-      "bytes": 16065,
-      "sha256": "40c09b5223aa8c6626c9bcdd24dbb909f64402a1e74df1545d63c4a159a655f0"
+      "bytes": 19079,
+      "sha256": "833e96019b061e7476fe342570e610af8c8e8df3cc0daee801555bcb06be2db9"
     },
     {
       "path": "tests/native_public_access_tests.cpp",
@@ -12479,8 +12479,8 @@
     },
     {
       "path": "tests/test_keyboard_mouse.py",
-      "bytes": 7664,
-      "sha256": "8a47890f8cd560c59840760767a44e12bb76e1b7a57ba235bdc5a9101107731f"
+      "bytes": 8420,
+      "sha256": "0cf7e970c60e43bf71868f07da201b8f88aea3458e21fcbdc1a0f406e3abecd1"
     },
     {
       "path": "tests/test_numeric_limits.py",
@@ -12504,8 +12504,8 @@
     },
     {
       "path": "tests/test_release_version.py",
-      "bytes": 2521,
-      "sha256": "60d2e1a53b9233fb2c0f623f568a28faa33e1d04097a698fd2edaac277670a58"
+      "bytes": 2544,
+      "sha256": "9fff876d575d37b621153228da8133a946b103753991061015658346cc5915d7"
     },
     {
       "path": "tests/test_serial_bridge.py",
@@ -12534,8 +12534,8 @@
     },
     {
       "path": "tests/test_settings208_pages.py",
-      "bytes": 34899,
-      "sha256": "1d3436ca37d0516ef4fb9b06f77d7ccecc60374d6633e3084a32ae2da8de92c6"
+      "bytes": 40989,
+      "sha256": "74f622390f7ad780428f2a8cd1598f2b3532a84bebe76e72306bcd3474fa9499"
     },
     {
       "path": "tests/test_settings208_panels.py",
@@ -13099,13 +13099,13 @@
     },
     {
       "path": "ui/keyboard_mouse_settings.py",
-      "bytes": 7426,
-      "sha256": "3caac7ee79e87884066610aeee125937db4baa1e089500582647937f46e2e6d6"
+      "bytes": 7452,
+      "sha256": "b8041195092b38f37203bd53fa54870c5f0ee832c19ba8f8f80d090808e8d577"
     },
     {
       "path": "ui/keyboard_mouse_ui.py",
-      "bytes": 12295,
-      "sha256": "b1de0e0af11bbf1e502e82251cc967c620905c993b7cdffdbc2ce90f186b0efb"
+      "bytes": 12363,
+      "sha256": "712702463c0393eb6f4db7e034cef37ed5c2b2eb8e332f1cacaf0ca644d03bfd"
     },
     {
       "path": "ui/local_control_api.py",
@@ -13269,18 +13269,18 @@
     },
     {
       "path": "ui/settings_208_catalog.py",
-      "bytes": 29417,
-      "sha256": "add2937bddbc2c29abb7a4fe634d45b3464c96b1d426db06de830cdb895a0e45"
+      "bytes": 29669,
+      "sha256": "e7c5ad29b73d8f182fa4406dc6cb9f6476381467276e29ae06d1c62385cd5dd1"
     },
     {
       "path": "ui/settings_208_choices.py",
-      "bytes": 7891,
-      "sha256": "3cb940be9f1d7e2a196fa9acb1715170f3153433d2dda591f3d8b13a34ee232e"
+      "bytes": 8886,
+      "sha256": "598cbad6e65e7dcd9ed9d5ad3265c5bac42628b4f87e47927fae0b902fea1e32"
     },
     {
       "path": "ui/settings_208_geometry.py",
-      "bytes": 5779,
-      "sha256": "0fbb537cbed26cdf58a5b00b2c5ec956e8443a3f746643480d07e220cb8291b9"
+      "bytes": 6318,
+      "sha256": "b1fbe42c865ce19635439db226bbebcd32f588ac76f35ad2d670ecc1f849ae53"
     },
     {
       "path": "ui/settings_208_guards.py",
@@ -13289,18 +13289,18 @@
     },
     {
       "path": "ui/settings_208_layout.py",
-      "bytes": 65487,
-      "sha256": "13ce987414dc073772db2c15309630722b165ab1a5735d5f8f81b41cde207b5c"
+      "bytes": 66052,
+      "sha256": "fec589da979a97c34768317df223d6c610097d12fae401a0a0e0910e22b02556"
     },
     {
       "path": "ui/settings_208_pages.py",
-      "bytes": 55864,
-      "sha256": "2b5f40053fcd41c2868ba2f72ded25b29f87da62a822f0c5d073b21905613d58"
+      "bytes": 60705,
+      "sha256": "306f462680fcd4add4dc47e29a26216ebbfdb73e6313e4985b8352e7cbdc81e6"
     },
     {
       "path": "ui/settings_208_paging.py",
-      "bytes": 13678,
-      "sha256": "53d735b040bb831a1a8ecdeaed3beae5b83faf2fff0aa90d97606315738f9b74"
+      "bytes": 13854,
+      "sha256": "b9e88f629ccce5d713ce28428285a58131295a0f7df23d9309874fce2d8a3b74"
     },
     {
       "path": "ui/settings_208_panels.py",
@@ -13309,8 +13309,8 @@
     },
     {
       "path": "ui/settings_208_style.py",
-      "bytes": 34575,
-      "sha256": "64ebe3b7e01e78ed412f754102b9bfa29c76ebc8abd23c54aeb25221a12c545d"
+      "bytes": 35249,
+      "sha256": "223ace76bd262021c3b1b65bab67febbf7ee61cd09e8fb217b2c1af5b1ef032d"
     },
     {
       "path": "ui/settings_208_vapor.py",
@@ -13354,8 +13354,8 @@
     },
     {
       "path": "ui/vapor_lock_gui.py",
-      "bytes": 536894,
-      "sha256": "324e08a70b92fbf76654acb161df55ec4bff29325144a13f6abf9b7a26bda671"
+      "bytes": 538254,
+      "sha256": "65e00ecc1e4f40a2d9439643bf9e9c9c37063b4af2842ee571ef684d805338a3"
     },
     {
       "path": "ui/video_input_ui.py",
@@ -13784,7 +13784,7 @@
     }
   ],
   "file_count": 2756,
-  "total_source_bytes": 51510467,
+  "total_source_bytes": 51540696,
   "limitations": [
     "Personal use only. Creating this archive grants no redistribution or monetization rights. See LICENSE for exceptions.",
     "Source only; Python/.NET/C++ build toolchains, downloaded SDKs and runtime binaries are not included.",

@@ -227,6 +227,59 @@ static void calibration() {
     require(test.tilt(now + 61s) == 0 && test.result().step == Calibration::Cancelled, "a forgotten step kept turning");
 }
 
+// Exercise the real event handlers in-process, without hooks or OS input.
+namespace vaporlock::kbm {
+struct CaptureProbe {
+    static void routes() {
+        Options options;
+        options.triggerRampMs = 0;
+        Capture capture;
+        capture.configure(options);
+        capture.m_running = true;
+        capture.allow(true, true, 31);
+        const auto press = [&](int vk) { return capture.key(vk, true); };
+        const auto release = [&](int vk) { return capture.key(vk, false); };
+        const auto toggle = [&] {
+            require(press(VK_F8) && press(VK_F8) && release(VK_F8), "F8 leaked or repeat lost");
+        };
+        const auto read = [&] { return capture.sample(Clock::now()); };
+        MSLLHOOKSTRUCT wheel{};
+        wheel.mouseData = static_cast<DWORD>(WHEEL_DELTA) << 16;
+        require(!press('W') && !capture.mouse(WM_MOUSEMOVE, wheel), "paused conversion swallowed input");
+        toggle();
+        require(capture.converting() && capture.mouse(WM_MOUSEMOVE, wheel), "active conversion passed mouse motion");
+        require(read() == Pad{} && !release('W'), "held desktop key duplicated on pad or lost release");
+        require(press('W') && press(VK_RBUTTON) && capture.mouse(WM_MOUSEWHEEL, wheel), "exclusive input leaked");
+        auto pad = read();
+        require(pad.leftY && pad.leftTrigger && pad.buttons, "converted inputs did not reach the pad");
+        capture.m_speed.add(50, 20, Clock::now() - 8ms);
+        toggle();
+        require(!capture.converting() && !capture.mouse(WM_MOUSEMOVE, wheel), "pause retained mouse");
+        toggle(); // no scheduler tick between toggles
+        require(read() == Pad{}, "stale motion, wheel, trigger or key survived F8");
+        require(release('W') && release(VK_RBUTTON), "blocked down lost ownership of up");
+        require(press('W') && read().leftY, "fresh input after F8 not accepted");
+        capture.allow(true, true, 99);
+        require(!capture.converting() && !capture.mouse(WM_MOUSEMOVE, wheel) && read() == Pad{},
+                "F8 conversion followed focus to a different application");
+        capture.allow(true, true, 31);
+        require(read() == Pad{} && release('W'), "focus restoration replayed a held key");
+        require(press('W'), "active movement key passed through");
+        capture.m_allowedAt = GetTickCount64() - 300;
+        require(!capture.converting(), "expired conversion still captured the desktop");
+        capture.allow(true, true, 31);
+        require(read() == Pad{} && release('W'), "stalled route retained a held key");
+        options.blockInput = false;
+        capture.configure(options);
+        require(!capture.mouse(WM_MOUSEMOVE, wheel) && !press('W') && read().leftY && !release('W'),
+                "explicit simultaneous input mode did not work");
+        capture.allow(false, false);
+        require(read() == Pad{} && !capture.converting(), "inactive desktop did not neutralize");
+        capture.m_running = false;
+    }
+};
+}
+
 // Optional: uses harmless injected input on this desktop for a moment.
 static void live() {
     Options options;
@@ -287,7 +340,7 @@ static void live() {
 
 int main(int argc, char** argv) {
     try {
-        bindings(); buttonsAndMovement(); mouseStick(); mouseSpeed(); flickCarry(); turnBuildUp(); oneToOne(); gameCurve(); calibration();
+        bindings(); buttonsAndMovement(); mouseStick(); mouseSpeed(); flickCarry(); turnBuildUp(); oneToOne(); gameCurve(); calibration(); CaptureProbe::routes();
         if (argc > 1 && std::string_view(argv[1]) == "--live") live();
         std::cout << "Keyboard and mouse pad tests passed\n";
         return 0;

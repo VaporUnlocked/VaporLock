@@ -1,4 +1,4 @@
-# Build VaporLock Community 2.0.9 on Windows
+# Build VaporLock Community 2.0.9-1 on Windows
 
 | Goal | Start here | What you run |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ git clone https://github.com/VaporUnlocked/VaporLock.git C:\src\VaporLock
 Set-Location C:\src\VaporLock
 ```
 
-For the **exact published revision**, use `git clone --branch v2.0.9 --depth 1 https://github.com/VaporUnlocked/VaporLock.git C:\src\VaporLock` instead. Alternatively, extract [Community-Source.zip][src] and open its root folder. Check that `BuildCommunity.ps1`, `CMakeLists.txt`, `detection\vl\CMakeLists.txt`, `ui`, `tools` and `aim-testing-suite` are present. The Windows app ZIP has a different layout.
+For the **exact published revision**, use `git clone --branch v2.0.9-1 --depth 1 https://github.com/VaporUnlocked/VaporLock.git C:\src\VaporLock` instead. Alternatively, extract [Community-Source.zip][src] and open its root folder. Check that `BuildCommunity.ps1`, `CMakeLists.txt`, `detection\vl\CMakeLists.txt`, `ui`, `tools` and `aim-testing-suite` are present. The Windows app ZIP has a different layout.
 
 ## Desktop build
 
@@ -99,13 +99,13 @@ The application is `aim-testing-suite\VaporLock Proving Grounds.exe`. It can run
 .\tools\build_controller_host.ps1
 ```
 
-For 2.0.9 the output is `build\controller-host-2.0.9`. Keep the generated receipt with the host. Building it does not install a device driver or verify physical controller delivery. The standard signed USB transport uses this default build. See the [hardware guide](https://github.com/VaporUnlocked/VaporLock/blob/main/hardware/README.md) for separate device setup.
+For 2.0.9-1 the output is `build\controller-host-2.0.9-1`. Keep the generated receipt with the host. Building it does not install a device driver or verify physical controller delivery. The standard signed USB transport uses this default build. See the [hardware guide](https://github.com/VaporUnlocked/VaporLock/blob/main/hardware/README.md) for separate device setup.
 
 ## Optional components
 
 ### CUDA
 
-**Object detection → Tools → Model library & runtime setup** manages the CUDA runtime for native ONNX sessions.
+**Object detection → Model library** manages the CUDA runtime for native ONNX sessions.
 
 ### TensorRT RTX
 
@@ -143,13 +143,13 @@ The source UI looks for `build\abcurves-motion\VaporLockMotionTools.exe`. The he
 
 ## Portable Windows build
 
-This is the complete **Community** packaging workflow for 2.0.9. It builds the native engines, launcher, Qt interface, workers, controller host and Proving Grounds from the checkout. The repository does not contain every vendor DLL. Packaging requires the NVIDIA SDK and CUDA Toolkit.
+This is the complete **Community** packaging workflow for 2.0.9-1. It builds the native engines, launcher, Qt interface, workers, controller host and Proving Grounds from the checkout. The repository does not contain every vendor DLL. Packaging requires the NVIDIA SDK and CUDA Toolkit.
 
 Use a fresh source checkout, the [prerequisites](#prerequisites) and enough free disk space for the expanded runtimes, build trees and archives. Keep the build folder separate from your everyday installation. Run the steps in order from the source root.
 
 ### 1. Prepare the Python environments
 
-Pin the Qt version used for the 2.0.9 package. The base environment also needs PyInstaller and xxHash. The separate motion environment is also required for packaging.
+Pin the Qt version used for the 2.0.9-1 package. The base environment also needs PyInstaller and xxHash. The separate motion environment is also required for packaging.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -226,14 +226,14 @@ foreach ($file in $files) {
 }
 ```
 
-Extract `VaporLock-2.0.9-Community-Windows-x64.zip` in a fresh folder and run `VaporLock\VaporLock.exe`. The other archive is standalone Proving Grounds. The generated checksum list covers your build. Local output hashes can differ from those of the official downloads.
+Extract `VaporLock-2.0.9-1-Community-Windows-x64.zip` in a fresh folder and run `VaporLock\VaporLock.exe`. The other archive is standalone Proving Grounds. The generated checksum list covers your build. Local output hashes can differ from those of the official downloads.
 
 ### Optional source archive
 
 The exporter requires an output outside the checkout. This command writes a new ZIP and verification receipt to its parent directory. Pass the suite path explicitly to include Proving Grounds. The exporter reads the local source, checks its file list and reads back every ZIP member. It excludes build trees, local profiles, personal models, SDK binaries and datasets.
 
 ```powershell
-$archive = Join-Path (Split-Path -Parent $PWD.Path) 'VaporLock-2.0.9-Community-Source.zip'
+$archive = Join-Path (Split-Path -Parent $PWD.Path) 'VaporLock-2.0.9-1-Community-Source.zip'
 .\.venv\Scripts\python.exe -B tools\export_public_source.py --aim-suite "$PWD\aim-testing-suite" --output $archive
 if ($LASTEXITCODE) { throw 'Source export failed' }
 Get-FileHash -LiteralPath $archive
@@ -256,4 +256,4 @@ If you have permission to distribute the source archive alongside the binaries, 
 | Missing TensorRT acknowledgements | Keep the complete extracted SDK, including `doc\Acknowledgements.txt`, or provide the matching original archive with `--tensorrt-archive`. |
 | A build reports an existing stage or a changed snapshot | Preserve the logs, choose new `$bundle` and `$out` paths and rerun step 4. If a worker fails, read the `freeze.log` or probe log named in the error. |
 
-[src]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9/VaporLock-2.0.9-Community-Source.zip
+[src]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-1/VaporLock-2.0.9-1-Community-Source.zip

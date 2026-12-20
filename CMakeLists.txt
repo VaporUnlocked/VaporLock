@@ -19,7 +19,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Bug-fix releases add a counter to the same version: 2.0.9+1, 2.0.9+2.
+# Bug-fix releases add a counter to the same version: 2.0.9-1, 2.0.9-2.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/product_version.txt" VAPORLOCK_RELEASE_VERSION)
 list(LENGTH VAPORLOCK_RELEASE_VERSION VAPORLOCK_VERSION_LINES)
 if(NOT VAPORLOCK_VERSION_LINES EQUAL 1 OR

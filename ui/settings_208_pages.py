@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
 from settings_208_catalog import (ALIASES, CHOICES, HELP, LABELS, RANGE_HINTS,
     SECTION_FIELDS, SECTION_TITLES)
 from settings_208_layout import Settings208Columns
-from settings_208_choices import PanelCombo
+from settings_208_choices import ModelButton, PanelCombo
 from mission_layout import ActionFlow, ElidedLabel
 from numeric_limits import SLIDER_LIMITS
 from settings_208_guards import edit_reason
@@ -276,6 +276,7 @@ class FieldRow(QFrame):
                 'abcurves': 'ABCurves continuous', 'quadratic': 'Quadratic precision',
                 'mouse': 'Relative mouse', 'virtual-xbox': 'Xbox One', 'slot0-proxy': 'Mirror my controller',
                 'separate': 'New virtual controller', 'keyboard-mouse': 'Mouse and keyboard', 'mouse5': 'Mouse Button 5', 'mouse4': 'Mouse Button 4'}
+            if self.field == 'controller_slot': readable = {0: 'Automatic', **{i: f'Controller {i}' for i in range(1, 5)}}
             if self.field == 'kbm_toggle_key': readable = dict(KBM_KEY_TITLES)
             readable.update({
                 'output_transport': {'serial-hid-bridge': 'USB bridge · RP2350 / Arduino / Teensy',
@@ -326,6 +327,10 @@ class FieldRow(QFrame):
             editor.setClearButtonEnabled(True)
             editor.keySequenceChanged.connect(lambda key: self.commit(key.toString(QKeySequence.SequenceFormat.PortableText)))
             return editor
+        if self.field == 'model_path':
+            button = ModelButton()
+            button.clicked.connect(lambda: self.owner.open_models(button))
+            return button
         if self.field == 'kbm_bindings':
             from keyboard_mouse_ui import edit_bindings
             button = QPushButton(self.center.t('Edit key assignments'))
@@ -407,6 +412,13 @@ class FieldRow(QFrame):
             self.editor.setFixedWidth(round(34 * effective_scale(self.center)))
         self.reset_button.setEnabled(reason is None)
         self.editor.setToolTip(reason or self.detail)
+        if self.field == 'model_path':
+            from pathlib import Path
+            name = Path(str(value).replace('\\', '/')).name if value else self.center.t('Choose model')
+            self.editor.setText(name.replace('&', '&&') + '  ›')
+            self.editor.setToolTip(reason or value or self.center.t('Select a local model or browse for a file.'))
+            self.editor.setAccessibleName(caption + ' · ' + name)
+            force = True
         focus = QApplication.focusWidget()
         if not force and (focus is self.editor or focus is not None and self.editor.isAncestorOf(focus)):
             return
@@ -424,7 +436,7 @@ class FieldRow(QFrame):
                 editor.setCurrentIndex(index)
             elif isinstance(editor, QKeySequenceEdit): editor.setKeySequence(QKeySequence(value))
             elif isinstance(editor, QLineEdit): editor.setText(str(value))
-            elif self.field == 'kbm_bindings': pass  # The button opens its own editor.
+            elif self.field in ('kbm_bindings', 'model_path'): pass  # The button opens its own editor.
             elif isinstance(editor, QPushButton):
                 if self.origin == 'Targeting' and not value:
                     editor.setText(self.center.t('None'))
@@ -643,36 +655,73 @@ class ReferencePage(QWidget):
     def add_workflow_actions(self):
         commands = {
             'Capture': [('Capture settings', lambda: self.center.show_page('capture')),
-                        ('Snapshot at 100%', self.open_snapshot)],
-            'Detection': [('Model library & runtime setup', lambda: self.center.show_page('model'))],
-            'Targeting': [('Target classes, regions & calibration', lambda: self.center.show_page('selection'))],
-            'Activation': [('Controller input tester', self.center.open_controller_test)],
-            'Output': [('Choose serial port', self.choose_serial_port),
-                       ('Check USB bridge · no movement', self.check_bridge),
-                       ('Output setup, install & controller tester', lambda: self.center.show_page('output'))],
-            'Drift': [('Recoil presets & measured calibration', lambda: self.center.show_page('output'))],
-            'Collection': [('Collection options & status', lambda: self.center.show_page('dataset'))],
+                        ('100% snapshot', self.open_snapshot)],
+            'Detection': [('Model library', lambda: self.center.show_page('model'))],
+            'Targeting': [('Class rules', lambda: self.center.show_page('selection'))],
+            'Activation': [('Controller tester', self.center.open_controller_test)],
+            'Output': [('Input routing', self.choose_routing),
+                       ('Serial port', self.choose_serial_port),
+                       ('Check USB', self.check_bridge),
+                       ('Setup', lambda: self.center.show_page('output'))],
+            'Drift': [('Presets & calibration', lambda: self.center.show_page('output'))],
+            'Collection': [('Collection status', lambda: self.center.show_page('dataset'))],
             'System': [('Profiles & Auto-Tune', lambda: self.center.show_page('profiles')),
-                ('API tokens & certificates', lambda: self.center.show_page('automation')),
-                ('Language, setup & accessibility', lambda: self.center.show_page('interface'))],
-            'Inference': [('Performance & support export', lambda: self.center.show_page('diagnostics'))],
+                       ('API access', lambda: self.center.show_page('automation')),
+                       ('Preferences', lambda: self.center.show_page('interface'))],
+            'Inference': [('Diagnostics', lambda: self.center.show_page('diagnostics'))],
         }.get(self.section, ())
-        if not commands: return
-        tools = self.tools_button = QPushButton('Tools ›', self.section_bar)
-        tools.setObjectName('settings208Action')
-        def show_tools():
-            def run(index):
+        self.workflow_tabs = {}
+        bar = self.section_bar
+        if len(commands) > 1:
+            # Keep the filter and pager anchored when several routes share a page.
+            bar = self.workflow_bar = SectionBar()
+            bar.setObjectName('settings208SectionBar')
+            bar.setContentsMargins(8, 3, 8, 3)
+            SectionFlow(bar).setSpacing(5)
+            self.outer.insertWidget(1, bar)
+        for title, command in commands:
+            label = self.center.t(title)
+            tab = QPushButton(label.replace('&', '&&'), bar)
+            tab.setObjectName('settings208Action')
+            tab.setProperty('workflowTab', True)
+            tab.setAccessibleName(label)
+            def run(_checked=False, action=command):
                 self.owner.close_choices()
-                commands[index][1]()
-            entries = [(self.center.t(title), index) for index, (title, _) in enumerate(commands)]
-            self.owner.open_choices(tools, 'Tools', entries, None, run)
-        tools.clicked.connect(show_tools)
-        self.section_bar.layout().addWidget(tools)
+                action()
+            tab.clicked.connect(run)
+            bar.layout().addWidget(tab)
+            self.workflow_tabs[title] = tab
+
+    def choose_routing(self):
+        source = self.workflow_tabs['Input routing']
+        entries = [
+            ('Game reads both pads · no mirror', 'separate'),
+            ('Game reads only pad 1 · mirror', 'slot0-proxy'),
+            ('Mouse and keyboard · ' + KBM_KEY_TITLES[self.center.settings.kbm_toggle_key], 'keyboard-mouse'),
+        ]
+        def select(mode):
+            self.owner.close_choices()
+            for field in ('virtual_controller_mode', 'output_transport'):
+                reason = edit_reason(self.center, field)
+                if reason:
+                    self.owner.notice(reason)
+                    return
+            if (self.center.engine.active or self.center._policy_start_pending
+                    or self.center._pending_controller_start is not None):
+                self.owner.notice('Stop the session before switching controller routes.')
+                return
+            self.center.change('virtual_controller_mode', mode)
+            if self.center.settings.output_transport != 'virtual-xbox':
+                self.center.change('output_transport', 'virtual-xbox')
+            self.owner.refresh()
+        self.owner.open_choices(source, self.center.t('Which input does the game read?'), entries,
+            self.center.settings.virtual_controller_mode if self.center.settings.output_transport == 'virtual-xbox' else None,
+            select)
 
     def bridge_notice(self, message):
         self.owner.notice(message)
         if self.center.stack.currentWidget() is self and self.owner.choice_state is None:
-            self.owner.open_choices(self.tools_button, message, [(self.center.t('Close'), 0)],
+            self.owner.open_choices(self.workflow_tabs['Check USB'], message, [(self.center.t('Close'), 0)],
                                     None, lambda _: self.owner.close_choices())
 
     def choose_serial_port(self):
@@ -689,7 +738,7 @@ class ReferencePage(QWidget):
                 return
             self.center.change('hardware_serial_port', name)
             self.owner.refresh()
-        self.owner.open_choices(self.tools_button, 'Serial port', choices,
+        self.owner.open_choices(self.workflow_tabs['Serial port'], 'Serial port', choices,
                                 port_name(self.center.settings.hardware_serial_port), select)
 
     def check_bridge(self):
@@ -770,8 +819,10 @@ class ReferencePage(QWidget):
             self.columns._split_at = 100000 if self.section == 'Aim assist' else int(750 * scale)
             self.columns._mode = None
             self.columns.arrange()
-        self.section_bar.setContentsMargins(*(round(n * scale) for n in (8, 3, 8, 3)))
-        self.section_bar.layout().setSpacing(round(5 * scale))
+        for bar in (self.section_bar, getattr(self, 'workflow_bar', None)):
+            if bar is not None:
+                bar.setContentsMargins(*(round(n * scale) for n in (8, 3, 8, 3)))
+                bar.layout().setSpacing(round(5 * scale))
         self.changed_only.setFixedSize(round(26 * scale), round(25 * scale))
         self.changed_only.setIconSize(QSize(round(15 * scale), round(15 * scale)))
         for row in self.rows: row.refresh()
@@ -918,6 +969,54 @@ class SettingsPages:
                 if row not in page.pager.origins: page.pager.origins[row] = (row.parentWidget(), row.parentWidget().layout().indexOf(row))
         if page.pager is not None: page.pager.set_filter([row for row in page.rows if row.field in fields])
         self.show_route('settings208.search')
+
+    def open_models(self, source):
+        # The footer is available on legacy workspaces as well. Only a
+        # reference page has the side-by-side layout for a choice panel.
+        if not isinstance(self.center.stack.currentWidget(), ReferencePage):
+            self.center.show_page('settings208.detection')
+        reason = edit_reason(self.center, 'model_path')
+        if reason:
+            self.notice(reason)
+            return
+        from pathlib import Path
+        from vapor_lock_gui import resolve_product_path
+        value = self.center.settings.model_path
+        try:
+            selected = str(resolve_product_path(value)) if value else ''
+        except (OSError, ValueError, RuntimeError):
+            # A broken saved path must never prevent selecting a replacement.
+            selected = ''
+        entries = [(self.center.t('Browse for a model…'), None)]
+        try:
+            self.center.populate_model_library()
+            library = self.center.model_library
+            for index in range(library.count()):
+                path = library.itemData(index)
+                if path:
+                    entries.append((library.itemText(index), path))
+                    if selected and Path(path) == Path(selected):
+                        selected = path
+        except OSError as error:
+            self.notice(str(error))
+        if selected and not any(path == selected for _, path in entries) and Path(selected).is_file():
+            entries.insert(1, (Path(selected).name + ' · ' + self.center.t('Current file'), selected))
+        entries.append((self.center.t('Test signal · no model'), ''))
+
+        def select(path):
+            self.close_choices()
+            reason = edit_reason(self.center, 'model_path')
+            if reason:
+                self.notice(reason)
+                return
+            if path is None:
+                self.center.browse_model()
+            elif path and not Path(path).is_file():
+                self.notice('This model is no longer available. Reopen the list or browse for the file.')
+            else:
+                self.center.change('model_path', path)
+            self.refresh()
+        self.open_choices(source, self.center.t('Choose model'), entries, selected, select)
 
     def show_choices(self, row):
         self.show_combo_choices(row.editor, field_label(row.field), row.commit, row.value())

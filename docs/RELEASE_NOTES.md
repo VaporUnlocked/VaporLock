@@ -1,5 +1,30 @@
 # VaporLock Community release notes
 
+## 2.0.9-1 Community
+
+- **Controller routing.** Open **Output devices → Input routing** with the
+  session stopped. Choose **Game reads both pads** if one press registers twice.
+  This sends separate output without copying physical buttons and sticks.
+  Choose **Game reads only pad 1** for mirroring. VaporLock now respects a
+  selected physical slot and sends a neutral report if that source disappears.
+- **Mouse and keyboard.** F8 starts or pauses conversion in the destination
+  app. Pausing clears held inputs, wheel pulses, trigger ramps and queued
+  motion. Switching apps releases the converted controls. Press held keys
+  again after returning. **Send only controller input** also pauses mouse
+  actions on lock. If the game reads raw mouse input directly, select
+  controller input in its own settings.
+- **Navigation.** Named tabs at the top of each relevant page replace the
+  Tools menu. Open **Processing → Diagnostics** for performance reports or
+  **Profile & API → Profiles & Auto-Tune** for profile management.
+- **Models.** Click **Object detection → Detection model** or the model
+  button in the bottom bar. Pick a file from the side panel or use **Browse
+  for a model**. A file removed after the panel opens no longer replaces
+  your current selection.
+
+Extract the Windows archive to a fresh folder. Back up your existing installation
+before copying over your profiles, models and data. Keep the new executables and
+libraries together.
+
 ## 2.0.9 Community
 
 - **Mouse and keyboard to controller.** VaporLock can turn your mouse and
@@ -38,15 +63,15 @@
   confidence above 1. Frame rates cannot be negative.
 - **Capture origin** accepts negative X and Y values, so the capture area can
   move left and up from the center.
-- **Bug-fix releases** are numbered 2.0.9+1, 2.0.9+2 and so on.
+- **Bug-fix releases** are numbered 2.0.9-1, 2.0.9-2 and so on.
 
 ## 2.0.8 Community
 
 This version is no longer available to download. It includes the changes from the 2.0.7 source revision.
 
 - **USB bridge setup.** The main ZIP includes the Arduino sketch, header and
-  setup guide under **hardware**. In **Output devices → Tools**, choose the
-  COM port and check the VaporLock firmware without moving the pointer.
+  setup guide under **hardware**. On **Output devices**, use **Serial port** and
+  **Check USB** to check the firmware without moving the pointer.
   The check requires the updated sketch. Existing protocol 1 movement frames
   still work. Firmware builds were checked for Pico, Pico 2, Pico 2 W,
   Micro, Leonardo and Teensy 4.0/4.1. Physical device tests remain outstanding.

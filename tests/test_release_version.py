@@ -1,4 +1,4 @@
-"""Release labels: X.Y.Z, then X.Y.Z+1, X.Y.Z+2 for bug-fix releases."""
+"""Release labels: X.Y.Z, then X.Y.Z-1, X.Y.Z-2 for bug-fix releases."""
 from pathlib import Path
 import re
 import shutil
@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'ui'))
-VALID = ('2.0.9', '2.0.9+1', '2.0.9+12', '2.1.0-beta.1', '2.1.0-beta.1+3')
+VALID = ('2.0.9', '2.0.9-1', '2.0.9-12', '2.0.9+1', '2.0.9+12', '2.1.0-beta.1', '2.1.0-beta.1+3')
 INVALID = ('', '2.0', '2.0.9+', '2.0.9+0', '2.0.9+01', '2.0.9+a', '2.0.9+1.2', '2.0.9 +1', 'v2.0.9')
 
 

@@ -45,7 +45,8 @@ public:
     using CollectionObserver = std::function<void(const AppConfig&, std::uint64_t, bool, bool)>;
     using KeySampler = std::function<std::optional<vaporlock::mouse_host::InputState>(int, int, int)>;
     // Receives whether the input desktop and the foreground window are usable.
-    using PadSampler = std::function<vaporlock::kbm::Pad(const AppConfig&, bool, bool)>;
+    struct PadSample { vaporlock::kbm::Pad pad; bool acceptingInput; };
+    using PadSampler = std::function<PadSample(const AppConfig&, bool, bool)>;
     using MotionReset = std::function<bool(std::uint64_t, std::wstring&)>;
     using MotionStep = std::function<bool(std::uint64_t, double, double, double, double,
                                           double&, double&, std::wstring&)>;
@@ -184,7 +185,8 @@ public:
         m_status.active = m_status.compensationActive = false;
         m_status.observationAgeMs = -1; m_status.reason = "capture-source-changed";
         if (m_events) m_events(m_config, false, false, AimClock::now(), m_status);
-        if (m_lastActive) submitLocked({}, m_lastInputs);
+        if (m_lastActive) submitLocked({}, AimInputs{.valid = false});
+        m_lastReport = {};
         m_lastActive = false;
         observeCollectionLocked();
     }
@@ -615,7 +617,17 @@ private:
                 && wcscmp(inputName, threadName) == 0;
         }
         if (desktop) CloseDesktop(desktop);
-        if (m_padSampler) input.pad = m_padSampler(m_config, desktop != nullptr, input.valid);
+        if (m_padSampler) {
+            const auto sample = m_padSampler(m_config, desktop != nullptr, input.valid);
+            input.pad = sample.pad;
+            // Calibration may supply its own pad. A paused route must never
+            // synthesize additional output, including while F8 is released.
+            input.valid = input.valid && sample.acceptingInput;
+            if (!input.valid) {
+                m_controller.resetTrigger();
+                return input;
+            }
+        }
         static constexpr std::array<int, 4> keys{VK_RBUTTON, VK_LSHIFT, VK_LCONTROL, VK_SPACE};
         const int activation = keys[std::clamp(m_config.activationKey, 0, 3)];
         const int compensation = headlessKeyFromName(m_config.motionCompensationActivationKey);
@@ -696,8 +708,13 @@ private:
         m_status.observationAgeMs = -1.0;
         m_status.reason = "cancelled";
         if (m_events) m_events(m_config, false, false, AimClock::now(), m_status);
-        if (m_lastActive) submitLocked({}, m_lastInputs);
+        if (m_config.outputTransport == vaporlock::hardware::kVirtualXboxTransport) {
+            // Passthrough can hold buttons even with no active movement report.
+            // Replaying m_lastInputs on cancellation would press them again.
+            submitLocked({}, AimInputs{.valid = false});
+        } else if (m_lastActive) submitLocked({}, m_lastInputs);
         m_lastActive = false;
+        m_lastReport = {};
         observeCollectionLocked();
     }
     void observeCollectionLocked() {

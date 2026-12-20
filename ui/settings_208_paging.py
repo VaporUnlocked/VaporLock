@@ -143,6 +143,8 @@ class FieldPager(QObject):
             header = page.section_bar.layout()
             bar_width = page.section_bar.maximumWidth()
             header_height = header.header_height(bar_width, scale)
+            if (tabs := getattr(page, 'workflow_bar', None)) is not None:
+                header_height += tabs.layout().header_height(bar_width, scale) + page.outer.spacing()
             available = max(28, slots.main.height() - header_height - page.outer.spacing())
             rows = self.rows if self.filtered is None else self.filtered
             # Ordinary rows follow the 28-unit table rhythm. The three

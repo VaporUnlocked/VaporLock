@@ -538,7 +538,7 @@ class Settings208PagesTests(unittest.TestCase):
             self.assertTrue(preview.isVisible())
             self.assertIsNone(page._settings208_choice_panel)
 
-    def test_source_tools_and_monitor_choices_use_the_same_side_menu_without_moving_preview(self):
+    def test_capture_tabs_and_monitor_choices_preserve_the_preview(self):
         with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)) as (app, center):
             center.resize(1100, 650)
             center.show()
@@ -548,13 +548,13 @@ class Settings208PagesTests(unittest.TestCase):
             self.settle(app)
             page = center.stack.currentWidget()
             before = pages.preview.geometry()
-            page.tools_button.click()
+            self.assertEqual(set(page.workflow_tabs), {'Capture settings', '100% snapshot'})
+            with patch.object(pages, 'notice') as notice:
+                page.workflow_tabs['100% snapshot'].click()
+                notice.assert_called_once()
             self.settle(app)
-            tools = page._settings208_choice_panel
-            self.assertGreater(tools.x(), page.section_bar.geometry().right())
+            self.assertIsNone(pages.choice_state)
             self.assertEqual(before, pages.preview.geometry())
-            self.assertFalse(tools.geometry().intersects(before))
-            pages.close_choices()
             page.panel_toggle.click()
             self.settle(app)
             monitor = center.capture_input.monitor
@@ -567,6 +567,113 @@ class Settings208PagesTests(unittest.TestCase):
             self.assertFalse(menu.geometry().intersects(before))
             pages.close_choices()
             self.assertIsNone(pages.choice_state)
+
+    def test_workflow_tabs_are_visible_and_open_their_routes_directly(self):
+        with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)) as (app, center):
+            center.show()
+            pages = center._settings208_pages
+            for width, height in ((1100, 650), (820, 1180), (1920, 1009)):
+                center.resize(width, height)
+                for route in ('capture', 'detection', 'targeting', 'activation', 'output', 'drift',
+                              'collection', 'system', 'inference'):
+                    center.show_page('settings208.' + route)
+                    self.settle(app)
+                    page = center.stack.currentWidget()
+                    self.assertTrue(page.workflow_tabs)
+                    boxes = []
+                    for title, tab in page.workflow_tabs.items():
+                        self.assertNotEqual(title, 'Tools')
+                        self.assertTrue(tab.isVisible(), (width, route, title))
+                        bar = getattr(page, 'workflow_bar', page.section_bar)
+                        self.assertIs(tab.parentWidget(), bar)
+                        self.assertTrue(bar.rect().contains(tab.geometry()), (width, route, title))
+                        self.assertTrue(page.rect().contains(bar.geometry()), (width, route, title))
+                        self.assertLess(bar.geometry().bottom(), page.columns.y(), (width, route, title))
+                        self.assertFalse(any(box.intersects(tab.geometry()) for box in boxes))
+                        boxes.append(tab.geometry())
+                    self.assertEqual(len({box.center().y() for box in boxes}), 1, (width, route))
+                    self.assertIsNone(pages.choice_state)
+            center.show_page('settings208.detection')
+            center.stack.currentWidget().workflow_tabs['Model library'].click()
+            self.assertEqual(center.current_route, 'model')
+            self.assertIsNone(pages.choice_state)
+
+    def test_choose_model_from_folder_footer_and_browse_uses_normal_selection(self):
+        with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)) as (app, center):
+            from PySide6.QtWidgets import QPushButton
+            root = Path(tmp)
+            model = root / 'models' / 'local' / 'test & sample.onnx'
+            model.parent.mkdir(parents=True)
+            model.touch()
+            other = root / 'outside.onnx'
+            other.touch()
+            pages = center._settings208_pages
+            center.resize(1100, 650)
+            center.show()
+            center.show_page('settings208.detection')
+            pages.toggle_preview(True)
+            self.settle(app)
+            page = center.stack.currentWidget()
+            button = pages.control('model_path')
+            self.assertIsInstance(button, QPushButton)
+            button.click()
+            self.settle(app)
+            drawer = page._settings208_choice_panel
+            self.assertGreater(drawer.x(), page.section_bar.geometry().right())
+            self.assertFalse(drawer.geometry().intersects(pages.preview.geometry()))
+            selector = drawer.selector
+            index = next(i for i, (_, path) in enumerate(selector.entries) if path == str(model))
+            selector.buttons[index].click()
+            self.settle(app)
+            self.assertIsNone(pages.choice_state)
+            self.assertEqual(center.settings.model_path, str(model))
+            self.assertEqual(center.model_library.currentData(), str(model))
+            self.assertIn(model.name, button.text().replace('&&', '&'))
+            from PySide6.QtCore import Qt
+            from PySide6.QtTest import QTest
+            footer = center._settings208_layout.model_status
+            footer.setFocus()
+            QTest.mouseMove(footer)
+            self.settle(app)
+            self.assertTrue(footer.isVisible())
+            QTest.mouseClick(footer, Qt.MouseButton.LeftButton)
+            self.settle(app)
+            selector = pages.choice_state[-1].selector
+            self.assertEqual(selector.selected, str(model))
+            with patch.object(gui.QFileDialog, 'getOpenFileName', return_value=(str(other), '')):
+                selector.buttons[0].click()
+                self.settle(app)
+            self.assertEqual(center.settings.model_path, str(other))
+            self.assertIn(other.name, button.text())
+            button.click()
+            pages.choice_state[-1].back.click()
+            self.assertEqual(center.settings.model_path, str(other))
+            button.click()
+            model.unlink()
+            selector = pages.choice_state[-1].selector
+            index = next(i for i, (_, path) in enumerate(selector.entries) if path == str(model))
+            selector.buttons[index].click()
+            self.assertEqual(center.settings.model_path, str(other))
+            self.assertIsNone(pages.choice_state)
+
+    def test_controller_routing_respects_consent_and_does_not_mirror_both_pads(self):
+        with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)) as (app, center):
+            center.show()
+            center.show_page('settings208.output')
+            self.settle(app)
+            page = center.stack.currentWidget()
+            for index, mode in ((1, 'slot0-proxy'), (0, 'separate'), (2, 'keyboard-mouse')):
+                page.workflow_tabs['Input routing'].click()
+                self.settle(app)
+                page._settings208_choice_panel.selector.buttons[index].click()
+                self.settle(app)
+                self.assertEqual(center.settings.output_transport, 'virtual-xbox')
+                self.assertEqual(center.settings.virtual_controller_mode, mode)
+                self.assertEqual(center.controller_mode_combo.currentData(), mode)
+                self.assertEqual(center.output_transport_combo.currentData(), 'virtual-xbox')
+                self.assertFalse(center.controller_consent_box.isChecked())
+                self.assertFalse(center.settings.controller_output_opt_in)
+            self.assertEqual(center.settings.kbm_toggle_key, 'f8')
 
     def test_movement_has_visible_abcurves_action_and_clean_window_title(self):
         with tempfile.TemporaryDirectory() as tmp, control_desk(Path(tmp)) as (app,center):

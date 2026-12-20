@@ -74,6 +74,16 @@ class KeyboardMouseTests(unittest.TestCase):
             self.assertIn('Calibration is applied', dialog.status.text())
             dialog.close()
 
+    def test_mirror_preserves_chosen_physical_slot_unless_reserved(self):
+        session = gui.ControllerHostSession('test', Path('status'), Path('stop'), 'xbox', 0)
+        for selected, expected in ((0, 0), (1, 0), (2, 2), (3, 3), (4, 4)):
+            settings = gui.Settings(output_transport='virtual-xbox', virtual_controller_mode='slot0-proxy',
+                                    controller_slot=selected)
+            args = gui.EngineBridge.arguments_for(settings, 'cpu', controller_host_session=session)
+            self.assertEqual(int(args[args.index('--controller-slot') + 1]), expected)
+            self.assertEqual(args[args.index('--controller-host-virtual-slot') + 1], '0')
+            self.assertEqual(settings.controller_slot, selected)
+
     def test_launch_arguments_only_accompany_conversion(self):
         values = asdict(gui.Settings(output_transport='virtual-xbox'))
         self.assertEqual(launch_arguments(SimpleNamespace(**values)), [])

@@ -161,7 +161,7 @@ public:
         m_last = when;
         m_moves.push_back({when, dx, dy, m_gapMs * 4.0});
     }
-    void clear() { m_moves.clear(); m_last = {}; }
+    void clear() { m_moves.clear(); m_last = {}; m_gapMs = 1.0; }
     std::pair<double, double> sample(Clock::time_point now, int windowMs) {
         // Each report keeps the window it arrived with. Resizing it midway
         // would count part of that movement twice.
@@ -362,6 +362,9 @@ public:
             else m_calibration.cancel();
             m_calibrating = m_calibration.active();
         }
+        if (options.bindings != m_options.bindings || options.blockInput != m_options.blockInput
+                || options.toggleKey != m_options.toggleKey || options.calibration != m_options.calibration)
+            resetConversion();
         m_options = options;
         std::array<bool, 256> mapped{};
         for (const int key : options.bindings) if (key > 0 && key < 256) mapped[static_cast<std::size_t>(key)] = true;
@@ -373,12 +376,32 @@ public:
     // Key releases are not delivered while Windows shows another desktop, such
     // as an administrator prompt, so held keys are forgotten there.
     // Permission expires, so a stalled output loop gives normal input back.
-    void allow(bool allowed, bool inputDesktop = true) {
-        m_allowedAt = GetTickCount64();
+    void allow(bool allowed, bool inputDesktop = true, DWORD foregroundPid = 0) {
+        // A desktop capture can outlive many foreground windows. Only convert
+        // input in the application where the user actually pressed the toggle.
+        std::lock_guard lock(m_mutex);
+        const auto now = GetTickCount64();
+        allowed = allowed && inputDesktop;
+        if (m_allowed && (!allowed || foregroundPid != m_foregroundPid
+                || now - m_allowedAt >= kAllowLifetimeMs)) {
+            m_allowed = false;
+            resetConversion();
+        }
+        if (!inputDesktop) {
+            for (auto& down : m_down) down = false;
+            for (auto& blocked : m_blocked) blocked = false;
+        }
+        m_foregroundPid = foregroundPid;
+        m_allowedAt = now;
         m_allowed = allowed;
-        if (!inputDesktop) for (auto& down : m_down) down = false;
     }
-    [[nodiscard]] bool converting() const { return m_enabled && allowedNow(); }
+    [[nodiscard]] bool converting() const {
+        return m_enabled && allowedNow() && m_foregroundPid == m_destinationPid;
+    }
+    [[nodiscard]] bool acceptingInput() const { return converting() && !m_calibrating; }
+    [[nodiscard]] bool convertedKeyDown(int key) const {
+        return keyDown(key) && m_pressedAt[static_cast<std::size_t>(key)] == m_generation;
+    }
     [[nodiscard]] bool enabled() const { return m_running && m_enabled; }
     // Blocked input never reaches GetAsyncKeyState. Callers combine both.
     [[nodiscard]] bool keyDown(int key) const {
@@ -403,7 +426,7 @@ public:
         Pad pad = buildPad(m_options, [&](int key) {
             if (key == kWheelUp) return now < m_wheelUpUntil;
             if (key == kWheelDown) return now < m_wheelDownUntil;
-            return keyDown(key);
+            return convertedKeyDown(key);
         }, x, y);
         pad.leftTrigger = m_left.apply(pad.leftTrigger != 0, m_options.triggerRampMs, now);
         pad.rightTrigger = m_right.apply(pad.rightTrigger != 0, m_options.triggerRampMs, now);
@@ -416,6 +439,17 @@ public:
     }
 
 private:
+    // Called with m_mutex held. Do not clear the hook's press/release
+    // bookkeeping. Windows still needs the up for a key pressed before F8.
+    void resetConversion() {
+        ++m_generation;
+        m_speed.clear();
+        m_carry.clear();
+        m_left = m_right = {};
+        m_absolute.reset();
+        m_wheelUpUntil = m_wheelDownUntil = {};
+    }
+    friend struct CaptureProbe;
     static constexpr auto kWheelPulse = std::chrono::milliseconds(60);
     static constexpr ULONGLONG kAllowLifetimeMs = 250;
     static constexpr UINT kReplayKey = WM_APP + 1;
@@ -452,8 +486,10 @@ private:
         if (code <= 0 || code >= 256) return false;
         const auto index = static_cast<std::size_t>(code);
         const bool repeat = down && m_down[index];
+        const auto generation = m_generation.load();
         m_down[index] = down;
         if (!down) {
+            m_pressedAt[index] = 0;
             // Keep the release behind the replayed press, or it would stay held.
             if (m_replayed[index].exchange(false)) {
                 PostThreadMessageW(GetCurrentThreadId(), kReplayKey, static_cast<WPARAM>(code), 0);
@@ -477,12 +513,25 @@ private:
         if (code == m_toggleKey) {
             // Other apps keep this key unless there is conversion to pause.
             const bool toggle = !shortcut && (m_enabled || allowedNow());
-            if (toggle) m_enabled = !m_enabled;
+            if (toggle) {
+                std::lock_guard lock(m_mutex);
+                const bool enable = !m_enabled && !m_calibrating && allowedNow();
+                m_enabled = false;
+                if (m_calibrating) {
+                    m_calibration.cancel();
+                    m_calibrating = false;
+                }
+                resetConversion();
+                m_destinationPid = m_foregroundPid.load();
+                m_enabled = enable;
+            }
             m_blocked[index] = toggle;
             return toggle;
         }
         // A game that also sees a mouse button switches back to mouse controls.
-        const bool block = m_block && converting() && !shortcut && (m_mapped[index] || mouseButton(code));
+        const bool convert = acceptingInput() && !shortcut;
+        m_pressedAt[index] = convert ? generation : 0;
+        const bool block = m_block && convert && (m_mapped[index] || mouseButton(code));
         m_blocked[index] = block;
         return block;
     }
@@ -497,10 +546,10 @@ private:
         case WM_XBUTTONDOWN: case WM_XBUTTONUP:
             return key(HIWORD(event.mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2, message == WM_XBUTTONDOWN);
         case WM_MOUSEWHEEL: {
-            if (!converting()) return false;
+            std::lock_guard lock(m_mutex);
+            if (!acceptingInput()) return false;
             const bool up = static_cast<SHORT>(HIWORD(event.mouseData)) > 0;
             if (!m_mapped[up ? kWheelUp : kWheelDown]) return m_block;
-            std::lock_guard lock(m_mutex);
             (up ? m_wheelUpUntil : m_wheelDownUntil) = Clock::now() + kWheelPulse;
             return m_block;
         }
@@ -531,6 +580,9 @@ private:
                 || input.header.dwType != RIM_TYPEMOUSE) return;
         // Injected movement carries no device handle.
         if (!input.header.hDevice && !m_acceptInjected) return;
+        if (!acceptingInput()) return;
+        std::lock_guard lock(m_mutex);
+        if (!acceptingInput()) return;
         const auto& mouse = input.data.mouse;
         double dx = mouse.lLastX, dy = mouse.lLastY;
         if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
@@ -544,8 +596,7 @@ private:
             dx = position.first - previous->first;
             dy = position.second - previous->second;
         } else m_absolute.reset();
-        if ((dx == 0 && dy == 0) || !converting()) return;
-        std::lock_guard lock(m_mutex);
+        if (dx == 0 && dy == 0) return;
         m_speed.add(dx, dy, Clock::now());
     }
 
@@ -595,6 +646,9 @@ private:
     std::optional<std::pair<double, double>> m_absolute;
     Clock::time_point m_wheelUpUntil{}, m_wheelDownUntil{};
     std::array<std::atomic<bool>, 256> m_down{}, m_blocked{}, m_mapped{}, m_replayed{};
+    std::array<std::atomic<ULONGLONG>, 256> m_pressedAt{};
+    std::atomic<ULONGLONG> m_generation{1};
+    std::atomic<DWORD> m_foregroundPid{0}, m_destinationPid{0};
     std::atomic<ULONGLONG> m_allowedAt{0};
     std::atomic<int> m_toggleKey{VK_F8};
     std::atomic<bool> m_block{true}, m_allowed{false}, m_enabled{false}, m_running{false}, m_stop{false};

@@ -189,6 +189,13 @@ QPushButton#settings208Action:checked, QPushButton#settings208PageButton:checked
 QPushButton#settings208Choice:checked {{ background:#184277; color:#b4eaff; border-color:#397ac1; }}
 QPushButton#settings208Action[settings208ActivationMode] {{ background:#0b1e34; color:#b2cbe4; border-color:transparent; }}
 QPushButton#settings208Action[settings208ActivationMode]:checked {{ background:#184277; color:#b4eaff; }}
+QPushButton#settings208Action[workflowTab="true"] {{ background:rgba(22,67,114,110); color:#a4eaff;
+    border-radius:3px; border-bottom:2px solid #3176ab; padding:1px 3px; }}
+QPushButton#settings208Action[workflowTab="true"]:hover, QPushButton#settings208Action[workflowTab="true"]:focus {{
+    background:#163e69; border-bottom-color:#72e8ff; color:#effbff; }}
+QFrame#settings208Footer QPushButton#settings208Action {{ text-align:left; background:#0f2c4a; color:#c9eaff;
+    border:0; min-height:{round(18*factor)}px; max-height:{round(22*factor)}px; padding:0 7px; font-size:13px; }}
+QFrame#settings208Footer QPushButton#settings208Action:hover {{ background:#184277; }}
 QPushButton#settings208Action[settings208Details="true"] {{ background:rgba(22,67,114,130); color:#72e8ff; }}
 QToolButton#settings208Save {{ background:#164d91; color:#def5ff; border:1px solid #397ac1;
     border-radius:5px; min-height:24px; padding:2px 8px; font-size:14px; font-weight:700; }}

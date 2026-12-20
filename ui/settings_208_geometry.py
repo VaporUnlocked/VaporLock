@@ -61,6 +61,11 @@ def page_slots(page):
         if compact:
             preview_height = max(1, min(unit(382), round(height * .40),
                                         max(88, height - gap - unit(128)), height - gap - 1))
+            if page.section == 'Aim assist':
+                # Preserve the 3 cards at fractional display scales when both
+                # panes fit by taking a few pixels off the bottom preview.
+                cards = sum(unit(n) for n in (39, 8, 129, 8, 193, 10, 161))
+                preview_height = min(preview_height, max(unit(180), height - gap - cards))
             width = min(preview_width, end - left)
             preview_rect = QRect((page.width() - width) // 2, bottom - preview_height, width, preview_height)
             bottom = max(top + 1, preview_rect.y() - gap)
@@ -121,6 +126,9 @@ def prepare_page(page):
     page.columns.setProperty('settings208AvailableWidth', main.width())
     page.columns.setProperty('settings208ForceOneColumn', page.section == 'Aim assist' or main.width() < round(760 * page.text_scale))
     page.section_bar.setVisible(slots.fields_visible)
+    if (tabs := getattr(page, 'workflow_bar', None)) is not None:
+        tabs.setMaximumWidth(page.section_bar.maximumWidth())
+        tabs.setVisible(slots.fields_visible)
     page.columns.setVisible(slots.fields_visible)
     page._settings208_slots = slots
     return slots

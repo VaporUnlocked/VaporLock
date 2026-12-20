@@ -7,6 +7,27 @@ from PySide6.QtWidgets import (QWidget, QPushButton, QLabel, QVBoxLayout, QHBoxL
 from settings_208_geometry import effective_scale
 
 
+class ModelButton(QPushButton):
+    """Keep the filename and extension visible even in a narrow status bar."""
+    def __init__(self):
+        super().__init__()
+        self.setMinimumWidth(0)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event):
+        from PySide6.QtWidgets import QStylePainter, QStyleOptionButton, QStyle
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, self)
+        label = self.text().replace('&&', '&')
+        option.text = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
+                                                   max(1, contents.width() - 4)).replace('&', '&&')
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        painter.end()
+
+
 class PanelCombo(QComboBox):
     """Use adjacent options in the settings workspace and a native list elsewhere."""
     def __init__(self, parent=None):

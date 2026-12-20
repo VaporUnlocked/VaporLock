@@ -945,7 +945,11 @@ class Settings208Layout(QObject):
         row = QHBoxLayout(info)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(18)
-        self.model_status = _plain_label()
+        from settings_208_choices import ModelButton
+        self.model_status = ModelButton()
+        self.model_status.setObjectName('settings208Action')
+        self.model_status.setAccessibleName('Choose model')
+        self.model_status.clicked.connect(lambda: center._settings208_pages.open_models(self.model_status))
         self.engine_status = _plain_label()
         self.capture_status = _plain_label()
         row.addWidget(self.model_status, 3)
@@ -1118,8 +1122,8 @@ class Settings208Layout(QObject):
         provider = getattr(center.engine, '_active_provider', '') or settings.provider
         provider = {'auto': 'Automatic', 'dml': 'DirectML', 'cpu': 'CPU', 'cuda': 'CUDA',
                     'trt': 'TensorRT', 'tensorrt-rtx': 'TensorRT RTX'}.get(provider, provider)
-        self.model_status.setText('Model   ' + model)
-        self.model_status.setToolTip(model)
+        self.model_status.setText('Model   ' + model.replace('&', '&&') + '  ›')
+        self.model_status.setToolTip(str(settings.model_path) or 'Choose model')
         self.engine_status.setText('Engine   ' + str(provider))
         self.engine_status.setToolTip(self.engine_status.text())
         width, height = settings.region_width, settings.region_height
@@ -1172,6 +1176,10 @@ class Settings208Layout(QObject):
                 if self.search.text():
                     self.search.clear()
                     return True
+        # The help page replaces the entire status row. Never hide the
+        # model button under the pointer or on keyboard focus.
+        if watched is getattr(self, 'model_status', None):
+            return False
         if isinstance(watched, QWidget) and center.isAncestorOf(watched):
             if kind in (QEvent.Type.Enter, QEvent.Type.FocusIn):
                 self._show_help(watched)

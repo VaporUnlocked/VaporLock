@@ -4719,6 +4719,24 @@ private:
 
 #include "app/AimOutput.h"
 
+// A game reading both devices already receives the physical controller.
+// Only the explicit single-controller route may copy its state to the host.
+bool sendControllerPad(ControllerHostOutput& host, const AimInputs& input,
+                       const AimReport& report, const AppConfig& settings) {
+    const auto& source = input.controller;
+    const bool mirror = settings.virtualControllerMode == 1;
+    const bool validSource = source.connected && settings.controllerHostVirtualSlot == 0
+        && source.slot > 0 && source.slot < 4
+        && (settings.controllerSlot <= 1 || source.slot + 1 == static_cast<DWORD>(settings.controllerSlot));
+    if (!input.valid || settings.observeOnly || (mirror && !validSource))
+        return host.send({}, 0, 0, false, false, false, false);
+    // The host still needs stick magnitude for manual priority on the
+    // separate route. It never forwards this state without the mirror flag.
+    return host.send(source, report.stickX, report.stickY,
+        mirror, settings.controllerOutputStick == 0,
+        report.active && (report.stickX || report.stickY), settings.virtualControllerManualPriority);
+}
+
 // The converted pad is always passed through. Assistance joins the mouse on
 // the same stick unless the person asked for their own input to win.
 bool sendKeyboardMousePad(ControllerHostOutput& host, const vaporlock::kbm::Pad& pad,
@@ -5465,10 +5483,13 @@ int runHeadless(int argc, wchar_t* argv[]) {
             std::cout << R"({"type":"output-error","message":"Windows did not allow mouse and keyboard conversion. Close other input remapping tools, then start again."})" << std::endl;
             return 1;
         }
+        if (config.keyboardMouse.blockInput && config.eventActionEnabled)
+            std::cout << R"({"type":"notice","message":"Send only controller input pauses mouse actions on lock. Disable that option to allow mouse actions."})" << std::endl;
         std::cout << R"({"type":"output","transport":"virtual-xbox","message":"Mouse and keyboard conversion is paused. Press its toggle key in the destination app to turn it on."})" << std::endl;
     }
     const auto keyHeld = [&](int key) {
-        return key && ((GetAsyncKeyState(key) & 0x8000) != 0 || (keyboardMouse && keyboardMouse->keyDown(key)));
+        if (keyboardMouse) return keyboardMouse->acceptingInput() && keyboardMouse->convertedKeyDown(key);
+        return key && (GetAsyncKeyState(key) & 0x8000) != 0;
     };
 
     std::optional<vaporlock::hardware::HardwareMovementOutput> hardwareOutput;
@@ -5585,9 +5606,7 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 }
                 const bool ok = keyboardMouse
                     ? sendKeyboardMousePad(*controllerHostOutput, input.pad, report, settings)
-                    : controllerHostOutput->send(input.controller, report.stickX, report.stickY,
-                        settings.virtualControllerMode == 1, settings.controllerOutputStick == 0,
-                        report.active && (report.stickX || report.stickY), settings.virtualControllerManualPriority);
+                    : sendControllerPad(*controllerHostOutput, input, report, settings);
                 status.controllerReady = controllerHostOutput->connected();
                 if (!ok && controllerHostOutput->unavailableTooLong()) status.fatalError = controllerHostOutput->lastError();
                 return ok;
@@ -5635,11 +5654,15 @@ int runHeadless(int argc, wchar_t* argv[]) {
                 authorized = insideSnap = false;
                 status.fatalError = L"Administrator mouse output disconnected. Prepare it again under Movement > Transport.";
             }
+            // In controller-only mode our own mouse action would switch the
+            // destination right back to mouse input. Release any previous hold.
+            const bool controllerOnly = keyboardMouse && settings.keyboardMouse.blockInput;
+            if (controllerOnly) authorized = false;
             const auto result = eventAction.update(settings, authorized, insideSnap, now);
             status.eventHolding = eventAction.held();
             status.eventMonitor = !settings.eventActionEnabled || !authorized || physicalMouse.available();
             status.eventSent = eventAction.sentTotal(); status.eventFailed = eventAction.failedTotal();
-            status.eventReason = !settings.eventActionEnabled ? "disabled" : !authorized ? "activation-not-authorized"
+            status.eventReason = !settings.eventActionEnabled ? "disabled" : controllerOnly ? "controller-only" : !authorized ? "activation-not-authorized"
                 : result.monitorUnavailable ? "physical-input-monitor-unavailable" : result.yieldedToPhysical ? "physical-button-priority"
                 : !insideSnap ? "outside-snap-radius" : result.failed ? "windows-rejected"
                 : settings.eventActionMode == 1 ? "holding" : result.sent ? "clicked" : "click-cooldown";
@@ -5657,10 +5680,10 @@ int runHeadless(int argc, wchar_t* argv[]) {
         if (foreground) GetWindowThreadProcessId(GetForegroundWindow(), &owner);
         // The control center stays usable with a normal pointer, and input is
         // never taken while there is no controller to receive it.
-        keyboardMouse->allow(foreground && owner && owner != settings.controlCenterPid
-            && controllerHostOutput->connected(), inputDesktop);
         keyboardMouse->configure(settings.keyboardMouse);
-        return keyboardMouse->sample(AimClock::now());
+        keyboardMouse->allow(foreground && owner && owner != settings.controlCenterPid
+            && !settings.observeOnly && controllerHostOutput->connected(), inputDesktop, owner);
+        return AimOutputScheduler::PadSample{keyboardMouse->sample(AimClock::now()), keyboardMouse->acceptingInput()};
     });
     if (motionPlanner) {
         output.useMotionPlanner(

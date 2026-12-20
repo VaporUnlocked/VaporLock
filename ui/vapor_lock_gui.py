@@ -2088,14 +2088,15 @@ class EngineBridge(QObject):
         validate_limits(asdict(settings))
         validate_sample_size(vars(settings))
         trigger_press, trigger_release = validate_thresholds(settings.controller_trigger_press, settings.controller_trigger_release)
-        # Once the Xbox One bridge has reserved Controller 1, the physical
-        # pad moves to another XInput slot. Primary proxy mode must therefore
-        # scan the remaining slots even when an older profile named slot 1.
+        # Only fall back to automatic selection when the virtual controller
+        # displaced the configured device. Preserve explicit physical slots.
         controller_slot = (
             0
             if controller_host_session is not None
             and settings.output_transport == "virtual-xbox"
             and settings.virtual_controller_mode == "slot0-proxy"
+            and controller_host_session.virtual_slot is not None
+            and settings.controller_slot == controller_host_session.virtual_slot + 1
             else settings.controller_slot
         )
         confidence_args = (["--use-model-confidence"]
@@ -4860,11 +4861,11 @@ class ControlCenter(QMainWindow):
         self.virtual_mouse_removal_status = QLabel("")
         self.virtual_mouse_removal_status.setWordWrap(True)
         mouse_options.body.addWidget(self.virtual_mouse_removal_status)
-        controller_opt_in = QCheckBox("Enable Xbox-compatible controller output")
+        controller_opt_in = self.controller_consent_box = QCheckBox("Enable Xbox-compatible controller output")
         controller_opt_in.setChecked(self.settings.controller_output_opt_in)
         controller_opt_in.toggled.connect(lambda state: self.change("controller_output_opt_in", state))
         self.setting(xbox_options.body, "Controller output opt-in", "Enable virtual controller output after approving controller setup for this Windows account.", controller_opt_in)
-        controller_mode = QComboBox()
+        controller_mode = self.controller_mode_combo = QComboBox()
         controller_mode.addItem("Mirror my controller", "slot0-proxy")
         controller_mode.addItem("New virtual controller", "separate")
         controller_mode.addItem("Mouse and keyboard", "keyboard-mouse")
@@ -6989,6 +6990,22 @@ class ControlCenter(QMainWindow):
             self.set_start_enabled(not self.engine.active)
 
     def refresh_controller_bridge_controls(self) -> None:
+        # Changing routes in the top bar must also update Setup. Block
+        # callbacks while projecting the saved values so a refresh cannot edit them.
+        for name, value in (("controller_mode_combo", self.settings.virtual_controller_mode),
+                            ("output_transport_combo", self.settings.output_transport),
+                            ("controller_consent_box", self.settings.controller_output_opt_in)):
+            editor = getattr(self, name, None)
+            if editor is None:
+                continue
+            previous = editor.blockSignals(True)
+            try:
+                if isinstance(editor, QCheckBox):
+                    editor.setChecked(value)
+                elif (index := editor.findData(value)) >= 0:
+                    editor.setCurrentIndex(index)
+            finally:
+                editor.blockSignals(previous)
         relative = self.settings.output_transport == "mouse"
         if hasattr(self, "mouse_elevation_button"):
             elevation = self.relative_mouse_elevation
@@ -7042,9 +7059,9 @@ class ControlCenter(QMainWindow):
         elif self.settings.virtual_controller_mode == "keyboard-mouse":
             self.output_transport_status.setText("Mouse and keyboard conversion is selected. Start a Control session, then press the conversion key in the destination app.")
         elif self.settings.virtual_controller_mode == "slot0-proxy":
-            self.output_transport_status.setText("Mirror my controller is enabled. Start capture before connecting your physical controller if the virtual controller needs Controller 1.")
+            self.output_transport_status.setText("Mirror my controller needs Controller 1. If your game reads both pads, choose Output devices > Input routing > Game reads both pads to avoid duplicate inputs.")
         else:
-            self.output_transport_status.setText("Separate Xbox-compatible controller output is enabled. Select the created controller in the destination application.")
+            self.output_transport_status.setText("Separate controller output is on. The physical controller is not copied. Use this route for games that read both devices.")
         if hasattr(self, "controller_install_button"):
             self.controller_install_button.setEnabled(not self.xbox_compatible_bridge.preparing)
         if hasattr(self, "controller_uninstall_button"):
@@ -7726,7 +7743,11 @@ class ControlCenter(QMainWindow):
             "Supported models (*.onnx *.vl);;ONNX (*.onnx);;VaporLock detector (*.vl)",
         )
         if path:
-            self.model_path.setText(path)
+            from settings_208_guards import edit_reason
+            reason = edit_reason(self, 'model_path')
+            if reason:
+                self.log('INFO', reason)
+                return
             self.change("model_path", path)
 
     def discovered_local_models(self) -> list[Path]:
@@ -7831,6 +7852,9 @@ class ControlCenter(QMainWindow):
             combo.setCurrentIndex(max(0, combo.findData(value)))
             combo.blockSignals(False)
         self.sync_model_selection_views()
+        pages = getattr(self, '_settings208_pages', None)
+        if pages is not None:
+            pages.sync_fields('model_path', 'provider')
         self.refresh_acceleration_controls()
         self.refresh_readiness()
         self.refresh_local_api_snapshot()

@@ -136,6 +136,7 @@ SECTION_FIELDS = {'Motion': ['gain',
             'virtual_controller_stick',
             'virtual_controller_manual_priority',
             'kbm_toggle_key',
+            'kbm_block_input',
             'kbm_bindings',
             'kbm_sensitivity_x',
             'kbm_sensitivity_y',
@@ -146,7 +147,6 @@ SECTION_FIELDS = {'Motion': ['gain',
             'kbm_turn_ramp_ms',
             'kbm_trigger_ramp_ms',
             'kbm_invert_y',
-            'kbm_block_input',
             'controller_output_deadzone',
             'virtual_controller_strength',
             'hardware_serial_port',
@@ -417,7 +417,7 @@ HELP = {'frame_skip': 'Skip this many captured frames before the next detection 
                                'authorized nonzero virtual-controller output; neutral stays '
                                'neutral. Distinct from capture-pixel dead zone and trigger '
                                'thresholds. Start low to avoid excessive movement.',
- 'hardware_serial_port': 'Use Tools to select a COM port. For RP2350, Pico 2, Arduino Micro, '
+ 'hardware_serial_port': 'Use the Serial port tab to select a COM port. For RP2350, Pico 2, Arduino Micro, '
                          'Leonardo or Teensy, install the sketch in hardware/VaporLockHidBridge '
                          'and choose USB bridge.',
  'hardware_serial_baud': 'The VaporLock bridge uses 115200. For MAKCU, use the baud rate '
@@ -623,8 +623,10 @@ HELP['preview_enabled'] = ('Send captured frames to Aim preview and the 100% sna
 from keyboard_mouse_settings import NUMBERS as _KBM_NUMBERS, SWITCHES as _KBM_SWITCHES, TOGGLE_KEYS as _KBM_TOGGLE_KEYS
 
 CHOICES['kbm_toggle_key'] = list(_KBM_TOGGLE_KEYS)
-LABELS.update({'kbm_toggle_key': 'Conversion on/off key', 'kbm_bindings': 'Controller key assignments'})
+LABELS.update({'kbm_toggle_key': 'Conversion on/off key', 'kbm_bindings': 'Key assignments'})
 HELP.update({
+    'virtual_controller_mode': 'Mirror only if the game uses Controller 1 alone. If it reads both devices, use Input routing and choose Game reads both pads.',
+    'model_path': 'Choose a model from the models folder or browse for a local file.',
     'kbm_toggle_key': 'Conversion starts paused. Press this key in the destination app to switch it on or off.',
     'kbm_bindings': 'Choose the key or mouse button for each controller input. The mouse itself moves the output stick.'})
 for _field, (_low, _high, _default, _label, _help) in _KBM_NUMBERS.items():

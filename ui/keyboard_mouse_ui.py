@@ -217,11 +217,13 @@ class KeyboardMousePanel(QWidget):
         settings = self.center.settings
         for field, editor in self.editors.items():
             value = getattr(settings, field)
-            editor.blockSignals(True)
-            if isinstance(editor, QComboBox): editor.setCurrentIndex(editor.findData(value))
-            elif isinstance(editor, QCheckBox): editor.setChecked(value)
-            else: editor.setValue(value * (100 if field == 'kbm_deadzone' else 1))
-            editor.blockSignals(False)
+            previous = editor.blockSignals(True)
+            try:
+                if isinstance(editor, QComboBox): editor.setCurrentIndex(editor.findData(value))
+                elif isinstance(editor, QCheckBox): editor.setChecked(value)
+                else: editor.setValue(value * (100 if field == 'kbm_deadzone' else 1))
+            finally:
+                editor.blockSignals(previous)
         if self.calibration is not None and status is not None:
             self.calibration.refresh(status.get('keyboard_mouse_calibration'))
         self.setVisible(settings.virtual_controller_mode == 'keyboard-mouse')

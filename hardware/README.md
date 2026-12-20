@@ -26,9 +26,9 @@ movement and a diagnostic query. It never sends key or button presses.
 2. Close Serial Monitor. After Windows reconnects the board, check the current
    COM number. It can differ from the bootloader port.
 3. Stop any session. In **Output devices**, select **USB bridge**, set **Serial
-   baud rate** to **115200** and use **Tools → Choose serial port**. You can
+   baud rate** to **115200** and use **Output devices → Serial port**. You can
    also type a COM port manually. Listing ports does not open them.
-4. Choose **Tools → Check USB bridge**. A reply confirms that the firmware
+4. Choose **Output devices → Check USB**. A reply confirms that the firmware
    responded over serial. This check does not test the USB mouse interface.
    Opening a port alone cannot confirm which firmware is installed.
 
@@ -46,14 +46,14 @@ still sends the same movement frames. Use the included sketch for diagnostics.
   hexadecimal digits for the device code. A successful initial reply confirms
   the network handshake. Later UDP sends do not prove physical delivery.
 - **KMBox A** requires the full path to the vendor's x64 DLL and its matching
-  dependencies. Choose it under **Output devices → Tools → Output setup**.
+  dependencies. Choose it under **Output devices → Setup**.
   No vendor DLL is bundled.
 - **Observe** sessions and video file playback leave output devices idle.
 
 ## Optional virtual mouse transport
 
 Virtual Mouse uses the signed FakerInput 0.1.1 x64 driver for relative Windows
-pointer output. Open **Output devices → Tools → Output setup** and choose
+pointer output. Open **Output devices → Setup** and choose
 **Set up virtual mouse**. Setup uses the bundled installer when present. If
 the package omits it, use the official `FakerInput_Setup_0.1.1_x64.msi`.
 VaporLock checks the installer's SHA-256 before handing it to Windows Installer

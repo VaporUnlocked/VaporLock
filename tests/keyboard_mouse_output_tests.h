@@ -57,6 +57,46 @@ static void runKeyboardMouseOutputTests() {
         require(frame.trackingX == 300 && frame.trackingY == -20000, "manual priority still mixed the sticks");
     }
     {
+        const auto name = L"VaporLock-test-route-" + std::to_wstring(GetCurrentProcessId());
+        ScopedWinHandle reader{CreateNamedPipeW((L"\\\\.\\pipe\\" + name).c_str(), PIPE_ACCESS_INBOUND,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 4096, 0, nullptr)};
+        require(reader.value != INVALID_HANDLE_VALUE, "route pipe fixture failed");
+        ControllerHostOutput host(name);
+        AppConfig config;
+        config.virtualControllerMode = 1;
+        config.controllerHostVirtualSlot = 0;
+        config.controllerSlot = 3;
+        AimInputs input;
+        input.controller.connected = true;
+        input.controller.slot = 2;
+        input.controller.gamepad.buttons = 0x1000;
+        input.controller.gamepad.thumbRX = 10001;
+        const auto send = [&] {
+            require(sendControllerPad(host, input, {}, config), "controller route rejected");
+            ControllerHostFrame frame{};
+            DWORD received = 0;
+            require(ReadFile(reader.value, &frame, sizeof(frame), &received, nullptr) && received == sizeof(frame),
+                "controller route report incomplete");
+            return frame;
+        };
+        const auto first = send();
+        require((first.flags & 3) == 3 && first.buttons == 0x1000 && first.rightX == 10001, "lost selected physical pad");
+        input.controller.slot = 1;
+        require(!send().flags, "wrong physical slot mirrored");
+        input.controller.slot = 0;
+        config.controllerSlot = 0;
+        require(!send().flags, "feedback from the virtual pad");
+        input.controller.slot = 2;
+        input.valid = false;
+        require(!send().buttons, "mirrored outside the destination");
+        input.valid = true;
+        config.controllerHostVirtualSlot = -1;
+        require(!send().flags, "mirrored an unverified output slot");
+        config.controllerHostVirtualSlot = 0;
+        config.virtualControllerMode = 0;
+        require(!(send().flags & 2), "both-device route duplicated physical input");
+    }
+    {
         // Converted input reaches the sink even when assistance is off.
         AppConfig config;
         config.outputTransport = vaporlock::hardware::kVirtualXboxTransport;
@@ -67,11 +107,44 @@ static void runKeyboardMouseOutputTests() {
             if (!report.active && input.pad.buttons == 0x2000) ++seen;
             return true;
         });
-        scheduler.usePad([](const AppConfig&, bool, bool) { vaporlock::kbm::Pad pad; pad.buttons = 0x2000; return pad; });
+        scheduler.usePad([](const AppConfig&, bool, bool) { vaporlock::kbm::Pad pad; pad.buttons = 0x2000; return AimOutputScheduler::PadSample{pad, true}; });
         scheduler.configure(config);
         scheduler.start();
         for (int wait = 0; wait < 100 && seen < 3; ++wait) Sleep(5);
         scheduler.stop();
         require(seen >= 3, "converted input waited for assistance");
+    }
+    {
+        AppConfig config;
+        config.outputTransport = vaporlock::hardware::kVirtualXboxTransport;
+        config.virtualControllerMode = 2;
+        config.motionCompensationEnabled = true;
+        config.motionCompensationActivationMode = 2;
+        bool enabled = false;
+        AimReport sent{};
+        AimInputs submitted{};
+        AimOutputScheduler scheduler([&](const AimReport& report, const AimInputs& input, const AppConfig&, AimOutputStatus&) {
+            sent = report; submitted = input; return true;
+        });
+        scheduler.usePad([&](const AppConfig&, bool, bool) {
+            vaporlock::kbm::Pad pad;
+            if (enabled) pad.buttons = 0x1000;
+            return AimOutputScheduler::PadSample{pad, enabled};
+        });
+        scheduler.configure(config);
+        auto now = AimClock::now();
+        scheduler.pollOnce(now);
+        require(!submitted.valid && !sent.active && !scheduler.status().compensationActive,
+                "paused conversion still authorized output");
+        enabled = true;
+        scheduler.pollOnce(now + std::chrono::milliseconds(20));
+        require(submitted.pad.buttons == 0x1000, "active conversion lost physical input");
+        enabled = false;
+        scheduler.pollOnce(now + std::chrono::milliseconds(21));
+        require(!sent.active && !submitted.pad.buttons && !submitted.valid, "F8 did not neutralize the pad");
+        enabled = true;
+        scheduler.pollOnce(now + std::chrono::milliseconds(40));
+        scheduler.stop();
+        require(!sent.active && !submitted.pad.buttons && !submitted.valid, "stop repeated a stale pad state");
     }
 }
