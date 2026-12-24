@@ -5513,10 +5513,15 @@ int runHeadless(int argc, wchar_t* argv[]) {
         const bool serial = config.outputTransport == vaporlock::hardware::kSerialHidBridgeTransport
             || config.outputTransport == vaporlock::hardware::kMakcuLegacyTransport
             || config.outputTransport == vaporlock::hardware::kMakcuBinaryTransport;
+        const char* transportMessage = serial
+            ? config.outputTransport == vaporlock::hardware::kSerialHidBridgeTransport
+                ? "USB bridge handshake verified."
+                : "Serial adapter opened."
+            : "Hardware output prepared.";
         std::cout << "{\"type\":\"output\",\"transport\":\""
                   << wideToUtf8(vaporlock::hardware::transportWireName(config.outputTransport))
                   << "\",\"message\":\""
-                  << (serial ? "Serial port opened. Firmware response is unverified." : "Hardware output prepared.")
+                  << transportMessage
                   << "\"}" << std::endl;
     }
     if (usingControllerHost) {
