@@ -122,7 +122,7 @@ def guide_html(language="en", *, text="#edf6ff", muted="#b4bfcd", surface="#080b
 
 def guide_path(root, language):
     """Select a fixed bundled document; callers cannot supply URLs or paths."""
-    code = language if language in LANGUAGES else 'en'
+    code = language if language in (*LANGUAGES, 'ar') else 'en'
     directory = Path(root).resolve() / 'guides'
     if directory.resolve() != directory:
         raise FileNotFoundError('The bundled settings guide directory is invalid.')

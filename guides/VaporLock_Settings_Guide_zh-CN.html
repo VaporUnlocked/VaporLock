@@ -260,10 +260,10 @@
   </div>
 
   <header class="intro">
-<nav class="language-nav" aria-label="语言"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a></nav>
+<nav class="language-nav" aria-label="语言"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a> <a href="VaporLock_Settings_Guide_ar.html" lang="ar" hreflang="ar">العربية</a></nav>
     <p class="kicker">VAPORLOCK / 设置</p>
     <h1>VaporLock 设置指南</h1>
-    <p class="intro-copy">找到您遇到的现象，每次修改一项设置，然后重新测试。在“常见问题”中查看日常调整方法，或打开“不常见问题”了解图像采集、集成与硬件。</p>
+    <p class="intro-copy">找到您遇到的现象，每次修改一项设置，然后重新测试。在“常见问题”中查看日常调整方法，或打开“不常见问题”了解训练、集成与硬件。</p>
     <div class="principle"><strong>每次只改一项。</strong>同时修改多项设置，就难以判断哪一项起了作用。</div>
   </header>
 
@@ -285,7 +285,9 @@
         <a href="#last-checks">最后检查</a>
       </div>
       <div class="section-links" id="links-uncommon" hidden>
-        <a href="#data-collection">图像采集</a>
+        <a href="#data-collection">训练：采集</a>
+        <a href="#data-review">训练：审核</a>
+        <a href="#local-training">训练：本地运行</a>
         <a href="#local-api">API 套件</a>
         <a href="#hardware-output">外部硬件</a>
         <a href="#advanced-models">高级模型</a>
@@ -423,6 +425,10 @@
           <p>启动捕获会话，然后检查<strong>目标锁定 → 预览</strong>，确认已启用<strong>实时预览</strong>。在<strong>目标锁定 → 捕获</strong>中核实所选显示器和区域。</p>
           <p>预览仅在会话运行时显示带标注的帧。关闭预览可减少编码工作，但不会单独关闭捕获或检测。</p>
         </article>
+        <article class="topic" id="missing-overlay" data-accent="pink">
+          <h3>预览中有轨迹，屏幕上却没有</h3>
+          <p>在叠加层页面打开<strong>桌面叠加层</strong>，然后开始捕获。叠加层的全局快捷键控制同一个开关。在<strong>捕获与预览</strong>中可以查看应用内的预览。叠加层会跟随所选窗口。使用视频文件或视频设备时，叠加层会居中显示在所选屏幕上。</p>
+        </article>
         <article class="topic" id="settings-not-sticking" data-accent="purple">
           <h3>重新打开 VaporLock 后设置恢复原样</h3>
           <p>保存当前配置，并在下次启动时检查顶部栏所选配置。不同配置可以保存不同的模型、目标锁定、移动和预览设置。</p>
@@ -488,14 +494,73 @@
       </div>
 
       <div id="panel-uncommon" role="tabpanel" aria-labelledby="tab-uncommon" tabindex="0" hidden>
-      <p class="guide-lead">较少使用的流程：图像采集、API 集成、设备输出和特殊模型导出。</p>
+      <p class="guide-lead">较少使用的流程：数据采集、标注、审核和本地训练需要 Premium。本节还介绍 API 集成、设备输出和特殊模型导出。</p>
 
       <section class="category" id="data-collection">
-        <div class="category-header"><h2>图像采集</h2><span class="category-label">图像</span></div>
+        <div class="category-header"><h2>训练：采集</h2><span class="category-label">图像与标签</span></div>
         <article class="topic" id="no-samples">
-          <h3>没有保存图像</h3>
-          <p>在<strong>图像采集</strong>中启用<strong>源捕获</strong>并启动观察会话。检查图像文件夹、捕获间隔和<strong>捕获门控</strong>。启用门控时，只有移动激活输入被按住或锁定期间才会保存图像。</p>
-          <p>采集只写入干净的图像，不会创建标签。</p>
+          <h3>没有保存训练图像</h3>
+          <p>在<strong>训练数据 → 采集</strong>中启用<strong>源捕获</strong>并启动观察会话。检查数据集文件夹、捕获间隔和<strong>捕获门控</strong>。启用门控时，只有移动激活输入被按住或锁定期间才会保存图像。</p>
+          <p>采集只写入干净的图像。运行后台标注之前不会创建标签。</p>
+        </article>
+        <article class="topic" id="no-labels" data-accent="purple">
+          <h3>图像已保存，但标签文件夹为空</h3>
+          <p>在<strong>训练数据 → 标注套件</strong>中选择主 ONNX 模型，可按需添加其他模型，然后开始标注已采集的图像。</p>
+          <p>观察后台任务状态。如果图像中没有符合条件的检测，可能需要检查模型、标注置信度或一致性重叠阈值。不要只为生成标签而降低阈值；先在审核页面检查多张图像。</p>
+        </article>
+        <article class="topic" id="annotation-missing-objects" data-accent="pink">
+          <h3>标注器遗漏了模型能检测到的对象</h3>
+          <ol>
+            <li>检查是否选择了预期模型，以及模型类别是否与图像匹配。</li>
+            <li>每次运行对同一对象最多计一票。使用两个模型且每个运行两次时，四次中至少两次检测结果须一致。使用三个模型且每个运行三次时，九次中至少六次须一致。增加每个模型的运行次数也会增加总次数和所需票数。</li>
+            <li>谨慎调整<strong>标注置信度</strong>和<strong>一致性重叠</strong>，然后在审核页面检查结果。</li>
+          </ol>
+          <p>仅在确实要覆盖该数据集已有标签时，启用<strong>替换现有标签</strong>。</p>
+        </article>
+        <article class="topic" id="dataset-archive" data-accent="yellow">
+          <h3>数据集 ZIP 缺少图像或标签</h3>
+          <p>检查所选数据集文件夹中是否存在图像及配对的 YOLO 标签文件。排除的图像不会进入训练集。标注和审核后运行<strong>构建数据集 ZIP</strong>，生成包含<code>data.yaml</code>、<code>classes.txt</code>和验证集划分的压缩包。</p>
+        </article>
+      </section>
+
+      <section class="category" id="data-review">
+        <div class="category-header"><h2>训练：审核</h2><span class="category-label">手动标注</span></div>
+        <article class="topic" id="review-boxes">
+          <h3>自动生成的检测框不正确</h3>
+          <p>打开<strong>训练数据 → 审核</strong>，刷新队列并选择图像。选中检测框后删除，再选择目标类别，通过拖动或点击两个对角点绘制替代框。处理小对象时使用图像缩放控件。</p>
+          <p><strong>标记为接受</strong>会前进到下一张图像。<strong>从训练中排除</strong>会将不合格样本排除在下一个压缩包之外，但不会删除源图像。</p>
+        </article>
+        <article class="topic" id="review-classes" data-accent="purple">
+          <h3>需要标注模型没有提供的类别</h3>
+          <p>使用审核中的<strong>类别库</strong>添加缺少的类别名称，绘制新框前先选择类别。审核类别库独立于标注模型。最多可将九个类别映射到<strong>数字小键盘 1–9</strong>；下拉列表仍提供全部类别。</p>
+          <p>构建 ZIP 前检查类别名称和 ID。外观正确但类别错误的框会训练出错误行为。</p>
+        </article>
+        <article class="topic" id="review-shortcuts" data-accent="pink">
+          <h3>审核快捷键与预期不符</h3>
+          <p>保持焦点位于审核面板内。<strong>上箭头</strong>和<strong>下箭头</strong>用于切换图像。<strong>批准并下一张</strong>控件可选择用<strong>Enter</strong>或<strong>空格</strong>接受；数字小键盘 1–9 切换已分配的类别。按批准键前检查所选类别和图像。</p>
+        </article>
+      </section>
+
+      <section class="category" id="local-training">
+        <div class="category-header"><h2>训练：本地运行</h2><span class="category-label">运行环境与预检</span></div>
+        <article class="topic" id="training-runtime">
+          <h3>训练提示缺少本地运行环境</h3>
+          <p>打开<strong>训练数据 → 训练</strong>并运行<strong>检查运行环境</strong>。若不可用，选择<strong>安装训练运行环境</strong>。安装时，VaporLock 会将本地训练所需的依赖下载到当前副本。</p>
+          <p>通过训练状态区分安装仍在进行还是已失败。NVIDIA 系统可能安装匹配的 CUDA 训练环境；其他系统可在 CPU 上训练。</p>
+        </article>
+        <article class="topic" id="onnx-training" data-accent="yellow">
+          <h3>ONNX 文件不能作为训练基础</h3>
+          <p>在此流程中，<code>.onnx</code>文件是推理导出，而非可训练检查点。在<strong>训练 → 基础模型</strong>中，从本地模型库选择兼容的<code>.pt</code>检查点或<code>.yaml</code>模型定义。保留<code>.onnx</code>文件用于检测或标注。</p>
+        </article>
+        <article class="topic" id="training-dataset-missing" data-accent="purple">
+          <h3>训练找不到数据集图像</h3>
+          <p>从<strong>采集</strong>构建准备好的数据集，然后在<strong>训练 → 已准备的数据集</strong>中刷新并选择它。运行<strong>训练预检</strong>，检查<code>data.yaml</code>、图像/标签配对、可用磁盘空间和 NVIDIA 显存。</p>
+          <p>如果构建后移动了准备好的数据集，请重新构建或选择有效的本地数据集。仅选择其他位置的 ZIP 不会修复旧<code>data.yaml</code>中的路径。</p>
+        </article>
+        <article class="topic" id="training-stalled" data-accent="pink">
+          <h3>训练似乎卡住了</h3>
+          <p>检查训练任务状态和<strong>状态与诊断</strong>中的当前错误。第一个训练轮次、更大的图像尺寸和 CPU 训练可能比预检耗时多得多。如果任务报告失败，先解决该错误，再启动下一次运行。</p>
+          <p>用更小的图像尺寸或适合可用内存的批量设置做受控测试。检查生成的检查点之前，请保留输出和数据集文件夹。</p>
         </article>
       </section>
 
@@ -544,9 +609,11 @@
           <p>在<strong>移动 → 输出设备 → 硬件移动适配器</strong>中选择<strong>官方 KMBox A DLL</strong>，并检查设备厂商与产品 ID。应用使用文档规定的初始化和移动调用；其他设备或不兼容版本的 DLL 无法提供所需适配器。</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
-          <h3>控制器输出正常，但目标应用读取另一个控制器</h3>
-          <p>在<strong>移动 → 输出设备</strong>中检查<strong>控制器路径</strong>。<strong>镜像我的手柄</strong>将物理输入映射到兼容 Xbox 的输出，供读取控制器 1 的软件使用；<strong>新建虚拟手柄</strong>则创建另一个设备。使用<strong>打开 Windows 控制器测试</strong>检查摇杆移动和槽位顺序。</p>
-          <p>选择<strong>安装手柄支持</strong>并确认 Windows 安装提示。手柄会话需要时会启动已获批准的服务。如果旧设置阻止安装，请选择<strong>修复旧安装残留</strong>，然后重试安装。</p>
+          <h3>输入重复或响应的手柄不正确</h3>
+          <p>停止会话，打开 <strong>Output devices → Input routing</strong>。如果游戏同时读取两个手柄，或你不确定该选哪项，请选择 <strong>Both pads · no mirror</strong>。这样实体手柄的按键、扳机和摇杆输入只会传递一次。</p>
+          <p>只有在游戏中可以单独选择虚拟 Xbox One 手柄时，才选择 <strong>Virtual pad only · mirror</strong>。如果面板显示 1 → 2，请在游戏中选择手柄 2。Windows 中仍可看到两个设备。</p>
+          <p>使用键鼠时，请先切换到目标窗口，然后按 <strong>F8</strong> 或自定义的转换键。面板会显示转换已开启、已暂停或正在等待窗口获得焦点。保持 <strong>Send only controller input</strong> 开启。如果游戏读取原始鼠标输入，请在游戏中也选择仅使用手柄。将 <strong>Fast flick carry-over</strong> 设为 0 毫秒可避免快速甩动后的残余移动。</p>
+          <p>手柄支持为可选组件，需要单独安装并通过 Windows 管理员确认。</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>虚拟鼠标输出不可用</h3>

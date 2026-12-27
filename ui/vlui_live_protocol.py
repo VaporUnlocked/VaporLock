@@ -12,7 +12,7 @@ from frame_rate import valid_frame_rate
 
 MAX_REQUEST_BYTES = 4096
 MAX_SEQUENCE = 2**53 - 1
-LOCALES = frozenset(('en', 'zh-CN', 'de', 'ru', 'fr'))
+LOCALES = frozenset(('en', 'zh-CN', 'de', 'ru', 'fr', 'ar'))
 SCALES = frozenset(('1', '1.5', '2'))
 ROLES = frozenset(('steel', 'cobalt', 'ice', 'baby', 'ultraviolet', 'carbon',
                    'pink', 'highlight', 'border', 'button_text'))

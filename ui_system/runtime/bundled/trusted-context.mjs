@@ -280,7 +280,7 @@ function p(e) {
 //#region lib/builder/context/validator-r3.ts
 var m = d(e.wire.types), h = d(t.operationFailures), g = /* @__PURE__ */ new WeakSet(), _ = /* @__PURE__ */ new WeakMap(), v = Object.freeze({
 	indexSHA256: "6f33c470c2070d936b86a1d117bf190a412e9cce8195c13c1a783a24b869b04c",
-	contractSHA256: "2f140c2a3cd3bfa71154f579a767fe9fa12c37baa8a6f88c95f2fceb97666f78",
+	contractSHA256: "0928228b5d47124b584dbfb09dbd02469d5dc0cc73f35eaea9593b52e44c8364",
 	relationsSHA256: "b2c2d95a383637d2fd52387b5efa0b5b402ea6727d73d8aa5c75ab78fc2e895e"
 });
 async function y(e) {

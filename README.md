@@ -2,7 +2,7 @@
 
 VaporLock is a Windows x64 desktop app for capturing video, detecting and tracking objects, and collecting images. It combines a C++20 engine with a Python and Qt interface. You can review detections without sending input, use aim assistance in authorized environments, or run the standalone Proving Grounds.
 
-**[Download 2.0.9-1 for Windows x64][windows]** · [All downloads][release] · [Build from source](#build-from-source) · [What's new](docs/RELEASE_NOTES.md) · [Community](https://discord.gg/eWVvtuRz4T)
+**[Download 2.0.9-3 for Windows x64][windows]** · [All downloads][release] · [Build from source](#build-from-source) · [What's new](docs/RELEASE_NOTES.md) · [Community](https://discord.gg/eWVvtuRz4T)
 
 **Personal use only on `main`.** You may build and modify this revision for yourself. Sharing copies or making money from it requires [prior written permission](#use-and-licensing). Earlier releases keep the license supplied with them.
 
@@ -15,11 +15,11 @@ The **Windows app** includes the CPU, DirectML and TensorRT RTX engines and Prov
 | Run VaporLock | [Windows app][windows] |
 | Use native CUDA inference | [Windows app][windows], then install CUDA in Model Library |
 | Run the Industrial Yard and firing range on their own | [Standalone Proving Grounds][pg] |
-| Compile the exact 2.0.9-1 release | [Community source ZIP][source] or Git tag `v2.0.9-1` |
+| Compile the exact 2.0.9-3 release | [Community source ZIP][source] or Git tag `v2.0.9-3` |
 
 ## Install and run
 
-1. Download the [Windows app][windows] and [SHA256SUMS.txt][checksums]. In PowerShell, run `Get-FileHash .\VaporLock-2.0.9-1-Community-Windows-x64.zip` in the download folder. Compare the hash with the line for that filename.
+1. Download the [Windows app][windows] and [SHA256SUMS.txt][checksums]. In PowerShell, run `Get-FileHash .\VaporLock-2.0.9-3-Community-Windows-x64.zip` in the download folder. Compare the hash with the line for that filename.
 2. Extract the main ZIP to a fresh, writable folder. You should have a single `VaporLock` folder with `VaporLock.exe`, `app` and `engine` together.
 3. Open `VaporLock.exe`. Click **Object detection → Detection model** or the model button on the bottom bar. Choose a file from `models` or use **Browse for a model** to select one elsewhere. Open **Object detection → Model library** to manage runtimes. The [model downloads][models] include `nanoparticle-003-c.onnx`. Keep a `.vl` file with its `model.json` when supplied and use DirectML for that format.
 4. Choose the screen, window, video device or file under **Capture source**. Start with **Observe** to review the feed without movement output. **Aim preview** shows live annotations when capture and **Live preview → Preview stream** are on.
@@ -64,7 +64,7 @@ The [complete Windows build guide](docs/BUILDING.md) covers the extra components
 
 The portable packager recompiles the application from the checkout. The source ZIP excludes downloaded SDKs, application data and personal models.
 
-## Working with 2.0.9-1
+## Working with 2.0.9-3
 
 ### Capture and review
 
@@ -107,9 +107,9 @@ Only the owner may approve **any monetary gain**, distribution of unmodified cod
 
 [Third-party components](THIRD_PARTY_NOTICES.md) keep their own licenses. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#5-license-grant-to-other-users) still apply to viewing and forking public repositories. Earlier revisions keep the terms supplied with them.
 
-[windows]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-1/VaporLock-2.0.9-1-Community-Windows-x64.zip
-[release]: https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.9-1
-[pg]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-1/VaporLock-Proving-Grounds-2.0.9-1-Windows-x64.zip
-[source]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-1/VaporLock-2.0.9-1-Community-Source.zip
-[checksums]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-1/SHA256SUMS.txt
+[windows]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-3/VaporLock-2.0.9-3-Community-Windows-x64.zip
+[release]: https://github.com/VaporUnlocked/VaporLock/releases/tag/v2.0.9-3
+[pg]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-3/VaporLock-Proving-Grounds-2.0.9-3-Windows-x64.zip
+[source]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-3/VaporLock-2.0.9-3-Community-Source.zip
+[checksums]: https://github.com/VaporUnlocked/VaporLock/releases/download/v2.0.9-3/SHA256SUMS.txt
 [models]: https://github.com/VaporUnlocked/VaporLock/releases/tag/Vaporlock-Models

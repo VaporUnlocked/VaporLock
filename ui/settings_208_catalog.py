@@ -522,7 +522,7 @@ CHOICES = {'provider': ['auto', 'dml', 'cuda', 'trt', 'cpu'],
  'activation_key': ['right', 'shift', 'control', 'space'],
  'manual_lock_key': ['middle', 'left', 'right', 'shift', 'control', 'space', 'f', 'g'],
  'motion_compensation_activation_key': ['left', 'right', 'middle', 'shift', 'control', 'space'],
- 'ui_language': ['en', 'zh-CN', 'de', 'ru', 'fr']}
+ 'ui_language': ['en', 'zh-CN', 'de', 'ru', 'fr', 'ar']}
 
 RANGE_HINTS = {'acquisition_radius': [1, 10000, 0],
  'aim_reference_x': [-1000, 1000, 2],

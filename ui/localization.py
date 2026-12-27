@@ -8,7 +8,9 @@ import os
 import sys
 from shiboken6 import isValid
 from PySide6.QtGui import QAction
-from PySide6.QtCore import QEvent, QObject, QLibraryInfo, QTranslator
+from PySide6.QtCore import QEvent, QObject, QLibraryInfo, QTranslator, Qt
+
+from localization_ar import AR_ROWS
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -32,9 +34,11 @@ LANGUAGE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("Deutsch", "de"),
     ("Русский", "ru"),
     ("Français", "fr"),
+    ("العربية", "ar"),
 )
 SUPPORTED_LANGUAGE_CODES = frozenset(code for _name, code in LANGUAGE_OPTIONS)
 _LANGUAGE_INDEX = {"zh-CN": 0, "de": 1, "ru": 2, "fr": 3}
+_AR_CASEFOLDED_ROWS = {source.casefold(): translated for source, translated in AR_ROWS.items()}
 
 
 # Each row is Chinese, German, Russian, then French. Technical provider and
@@ -1408,7 +1412,9 @@ _CASEFOLDED_ROWS = {source.casefold(): row for source, row in _ROWS.items()}
 
 
 def normalize_language(value: object) -> str:
-    candidate = str(value or "en").strip()
+    candidate = str(value or "en").strip().replace("_", "-")
+    if candidate.lower().split("-", 1)[0] == "ar":
+        return "ar"
     return candidate if candidate in SUPPORTED_LANGUAGE_CODES else "en"
 
 
@@ -1424,6 +1430,14 @@ def translate_text(source: str, language: str) -> str:
         return source
     plain = source.replace("&", "")
     row = _ROWS.get(source) or _CASEFOLDED_ROWS.get(source.casefold()) or _ROWS.get(plain)
+    if language == "ar":
+        translated = (AR_ROWS.get(source) or _AR_CASEFOLDED_ROWS.get(source.casefold())
+                      or AR_ROWS.get(plain))
+        if translated is not None:
+            return translated
+        if " / " in source:
+            return " / ".join(translate_text(part, language) for part in source.split(" / "))
+        return source
     if row is not None:
         translated = row[_LANGUAGE_INDEX[language]]
         return translated.upper() if source.isupper() else translated
@@ -1435,7 +1449,9 @@ def translate_text(source: str, language: str) -> str:
 def apply_qt_language(application, language):
     previous = getattr(application, "_vaporlock_qt_translator", None)
     if previous is not None: application.removeTranslator(previous)
-    application._vaporlock_language = normalize_language(language)
+    language = normalize_language(language)
+    application._vaporlock_language = language
+    application.setLayoutDirection(Qt.LayoutDirection.RightToLeft if language == "ar" else Qt.LayoutDirection.LeftToRight)
     if language == "en":
         application._vaporlock_qt_translator = None
         return

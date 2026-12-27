@@ -15,7 +15,7 @@ from types import MappingProxyType
 from vlui_resource_root import bundled_data_root
 DEV = bundled_data_root()
 CONTRACT_PATH = DEV / "ui_system/runtime/bundled/context-contract.json"
-CONTRACT_SHA256 = "2f140c2a3cd3bfa71154f579a767fe9fa12c37baa8a6f88c95f2fceb97666f78"
+CONTRACT_SHA256 = "0928228b5d47124b584dbfb09dbd02469d5dc0cc73f35eaea9593b52e44c8364"
 MAX_BYTES = 32768
 MAX_PRIMITIVES = 512
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")

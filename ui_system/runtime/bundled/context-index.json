@@ -6,8 +6,8 @@
   "files": [
     {
       "path": "context-contract.json",
-      "bytes": 21454,
-      "sha256": "2f140c2a3cd3bfa71154f579a767fe9fa12c37baa8a6f88c95f2fceb97666f78"
+      "bytes": 21470,
+      "sha256": "0928228b5d47124b584dbfb09dbd02469d5dc0cc73f35eaea9593b52e44c8364"
     },
     {
       "path": "native-producer-cases.json",

@@ -22,16 +22,16 @@
       "file": "ui_system/runtime/bundled/context-contract.json",
       "mime": "application/json",
       "requestType": "Xhr",
-      "bytes": 21454,
-      "sha256": "2f140c2a3cd3bfa71154f579a767fe9fa12c37baa8a6f88c95f2fceb97666f78"
+      "bytes": 21470,
+      "sha256": "0928228b5d47124b584dbfb09dbd02469d5dc0cc73f35eaea9593b52e44c8364"
     },
     {
       "url": "vlapp://client/data/context-index.json",
       "file": "ui_system/runtime/bundled/context-index.json",
       "mime": "application/json",
       "requestType": "Xhr",
-      "bytes": 10197,
-      "sha256": "6f33c470c2070d936b86a1d117bf190a412e9cce8195c13c1a783a24b869b04c"
+      "bytes": 10492,
+      "sha256": "330210134605218bfdb2d915a18982680671e418b7356204b65afa84695aa948"
     },
     {
       "url": "vlapp://client/data/context-relations.json",
@@ -53,8 +53,8 @@
       "url": "vlapp://client/data/translations.json",
       "mime": "application/json",
       "requestType": "Xhr",
-      "bytes": 556406,
-      "sha256": "cca50ff4614bab8d2cf6416a283dd09cfa407fe5acaea71bcad6683075a5cd07",
+      "bytes": 694473,
+      "sha256": "0d23363dcfd4a4caae75a82a3eb67285ad7950e3b7c44543a33d0f761a3356d1",
       "file": "ui_system/runtime/annotation-translations.json"
     },
     {
@@ -94,8 +94,8 @@
       "file": "ui_system/runtime/live-adapter.js",
       "mime": "text/javascript",
       "requestType": "Script",
-      "bytes": 131589,
-      "sha256": "4b5539b622b47292443a67bffa0f933e9d102e3f7f8306e2d24a5acef60fb374"
+      "bytes": 145464,
+      "sha256": "75691ffe2357c23d232899e53f495340f03d0601cfa91aaf9e5c4e0e812b15e9"
     },
     {
       "url": "vlapp://client/ui/live.html",
@@ -117,8 +117,8 @@
       "url": "vlapp://client/ui/native-component-copy.json",
       "mime": "application/json",
       "requestType": "Xhr",
-      "bytes": 13700,
-      "sha256": "1d5b28c1a473088cae5faef294fa6e966fb1680ca707c3c227fbf28453a24e15",
+      "bytes": 16687,
+      "sha256": "229bcb3201650553e50cf9d511f227ea8d2fd52608cdebcd19eb044321a95c3f",
       "file": "ui_system/runtime/bundled/native-component-copy.json"
     },
     {
@@ -133,16 +133,16 @@
       "url": "vlapp://client/ui/native-component-renderer.js",
       "mime": "text/javascript",
       "requestType": "Script",
-      "bytes": 62672,
-      "sha256": "a7fa138686efe879a9e755b973fd762110462f8c866c38e1fdb1bd35ec3b06b6",
+      "bytes": 62735,
+      "sha256": "9a36cdce987d5539edb3122e0c08c5b7532dde6bc9280f5095a5afea31bb3ed6",
       "file": "ui_system/runtime/native-component-renderer-014.js"
     },
     {
       "url": "vlapp://client/ui/native-component-views.js",
       "mime": "text/javascript",
       "requestType": "Script",
-      "bytes": 14263,
-      "sha256": "cf5fe0d3507a47550c0ffb2a0177c3c43f224f50195283c2d9b3c9840aad513f",
+      "bytes": 14287,
+      "sha256": "d037692f927ca87791e0aa4ac17eb60940f1a350e6271d197f2cfcf1f14082db",
       "file": "ui_system/runtime/bundled/native-component-views.js"
     },
     {
@@ -157,8 +157,8 @@
       "url": "vlapp://client/ui/native-copy.json",
       "mime": "application/json",
       "requestType": "Xhr",
-      "bytes": 165392,
-      "sha256": "3a59f92a980f70790357443936afced6dd7c4604be7e7baae51316e3ce276fc9",
+      "bytes": 204902,
+      "sha256": "2b11afcd7993cfdee99f46ccac047870376ab7cdd2eb1792427118939b411669",
       "file": "ui_system/runtime/annotation-native-copy.json"
     },
     {
@@ -197,8 +197,8 @@
       "url": "vlapp://client/ui/trusted-context.mjs",
       "mime": "text/javascript",
       "requestType": "Script",
-      "bytes": 38348,
-      "sha256": "7d13387ce5f0d7e22fee340ab1b1ad3de8b7f78b65a7289eca4d21b1d89645e9",
+      "bytes": 38349,
+      "sha256": "8471fe692f996a63e0d8be0317173a082de4b6bbe5e838066eaa4ca9c5929099",
       "file": "ui_system/runtime/bundled/trusted-context.mjs"
     }
   ]

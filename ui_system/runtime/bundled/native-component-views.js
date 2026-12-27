@@ -1,7 +1,7 @@
 /* Trusted generated views. Edits are local presentation preferences only.
  * No theme decoder, filesystem, licence, engine or operational adapter here.
  */
-const LANGUAGES=[["en","English"],["zh-CN","简体中文"],["de","Deutsch"],["ru","Русский"],["fr","Français"]];
+const LANGUAGES=[["en","English"],["zh-CN","简体中文"],["de","Deutsch"],["ru","Русский"],["fr","Français"],["ar","العربية"]];
 const COLOURS=[
   ["--vl-accent","Accent color","#7dbcf5"],["--vl-accent-secondary","Secondary accent","#7dbcf5"],
   ["--vl-background","Background color","#080b12"],["--vl-panel","Panel color","rgba(8,11,18,.678431)"],

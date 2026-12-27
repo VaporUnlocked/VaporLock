@@ -1,5 +1,17 @@
 # VaporLock Community release notes
 
+## 2.0.9-3 Community
+
+- Merged the 2.0.9-2 external hardware bridge reliability fixes into `main`.
+- Added Arabic as a saved display language, with right-to-left layout, translated
+  settings and embedded controls, and a bundled Arabic settings guide.
+- The capture and GPU inference work from `codex/vl-pipeline` was audited against
+  current code. Its active capture paths were already included; no older
+  training or `.cloud` files were restored to the Community edition.
+
+Extract the Windows ZIP to a fresh folder and keep your existing profiles and
+models when moving to the new copy.
+
 ## 2.0.9-1 Community
 
 - **Controller routing.** Open **Output devices → Input routing** with the

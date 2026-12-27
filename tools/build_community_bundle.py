@@ -298,7 +298,7 @@ def stage_motion_assets(output):
 
 def freeze_motion(output, *, source=None, standalone=False):
     """Build only the optional numerical helper; never start pointer output."""
-    environment=ROOT/'.venv-motion'
+    environment=Path(os.environ.get('VL_BUILD_ENVS', ROOT)).resolve()/'.venv-motion'
     site=environment/'Lib/site-packages'
     import importlib.metadata
     installed={dist.metadata['Name'].lower():dist.version

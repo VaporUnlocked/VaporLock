@@ -260,10 +260,10 @@
   </div>
 
   <header class="intro">
-<nav class="language-nav" aria-label="Sprachen"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de" aria-current="page">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a></nav>
+<nav class="language-nav" aria-label="Sprachen"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de" aria-current="page">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a> <a href="VaporLock_Settings_Guide_ar.html" lang="ar" hreflang="ar">العربية</a></nav>
     <p class="kicker">VAPORLOCK / EINSTELLUNGEN</p>
     <h1>VaporLock-Einstellungsleitfaden</h1>
-    <p class="intro-copy">Suchen Sie das beobachtete Problem, ändern Sie eine Einstellung und testen Sie erneut. Häufige Probleme behandelt die alltägliche Abstimmung; unter Seltene Probleme finden Sie Bildsammlung, Integrationen und Hardware.</p>
+    <p class="intro-copy">Suchen Sie das beobachtete Problem, ändern Sie eine Einstellung und testen Sie erneut. Häufige Probleme behandelt die alltägliche Abstimmung; unter Seltene Probleme finden Sie Training, Integrationen und Hardware.</p>
     <div class="principle"><strong>Nur eine Änderung auf einmal.</strong> Bei mehreren gleichzeitigen Änderungen lässt sich schwer erkennen, welche geholfen hat.</div>
   </header>
 
@@ -285,7 +285,9 @@
         <a href="#last-checks">Abschließende Prüfungen</a>
       </div>
       <div class="section-links" id="links-uncommon" hidden>
-        <a href="#data-collection">Bildsammlung</a>
+        <a href="#data-collection">Training: Sammlung</a>
+        <a href="#data-review">Training: Prüfung</a>
+        <a href="#local-training">Training: lokale Läufe</a>
         <a href="#local-api">API Suite</a>
         <a href="#hardware-output">Externe Hardware</a>
         <a href="#advanced-models">Erweiterte Modelle</a>
@@ -423,6 +425,10 @@
           <p>Starten Sie eine Aufnahmesitzung und prüfen Sie unter <strong>Zielerfassung → Vorschau</strong>, ob <strong>Live-Vorschau</strong> aktiv ist. Kontrollieren Sie Monitor und Bereich unter <strong>Zielerfassung → Aufnahme</strong>.</p>
           <p>Die Vorschau zeigt annotierte Bilder nur während einer aktiven Sitzung. Abschalten spart Vorschaukodierung, deaktiviert aber nicht automatisch Aufnahme oder Erkennung.</p>
         </article>
+        <article class="topic" id="missing-overlay" data-accent="pink">
+          <h3>Spuren erscheinen in der Vorschau, aber nicht auf dem Bildschirm</h3>
+          <p>Aktivieren Sie auf der Overlay-Seite das <strong>Desktop-Overlay</strong> und starten Sie die Aufnahme. Der globale Overlay-Kurzbefehl steuert denselben Schalter. Die Vorschau in der App finden Sie unter <strong>Aufnahme und Vorschau</strong>. Das Overlay folgt dem ausgewählten Fenster. Bei Videodateien und Videogeräten erscheint es mittig auf der gewählten Anzeige.</p>
+        </article>
         <article class="topic" id="settings-not-sticking" data-accent="purple">
           <h3>Nach dem Neustart von VaporLock sind Einstellungen zurückgesetzt</h3>
           <p>Speichern Sie das aktuelle Profil und prüfen Sie beim nächsten Start die Profilauswahl oben. Profile können unterschiedliche Modell-, Zielerfassungs-, Bewegungs- und Vorschauwerte enthalten.</p>
@@ -488,14 +494,73 @@
       </div>
 
       <div id="panel-uncommon" role="tabpanel" aria-labelledby="tab-uncommon" tabindex="0" hidden>
-      <p class="guide-lead">Seltener genutzte Abläufe: Bildsammlung, API-Integrationen, Geräteausgabe und ungewöhnliche Modellexporte.</p>
+      <p class="guide-lead">Seltener genutzte Abläufe: Datensammlung, Annotation, Prüfung und lokales Training erfordern Premium. Hier finden Sie außerdem API-Integrationen, Geräteausgabe und ungewöhnliche Modellexporte.</p>
 
       <section class="category" id="data-collection">
-        <div class="category-header"><h2>Bildsammlung</h2><span class="category-label">BILDER</span></div>
+        <div class="category-header"><h2>Training: Sammlung</h2><span class="category-label">BILDER &amp; LABELS</span></div>
         <article class="topic" id="no-samples">
-          <h3>Es werden keine Bilder gespeichert</h3>
-          <p>Aktivieren Sie unter <strong>Bildsammlung</strong> die <strong>Quellaufnahme</strong> und starten Sie eine Beobachtungssitzung. Prüfen Sie Bildordner, Aufnahmeintervall und <strong>Aufnahmefreigabe</strong>. Bei aktiver Freigabe werden Bilder nur gespeichert, solange die Bewegungsaktivierung gehalten oder eingerastet ist.</p>
-          <p>Die Sammlung schreibt saubere Bilder. Labels werden nicht erstellt.</p>
+          <h3>Es werden keine Trainingsbilder gespeichert</h3>
+          <p>Aktivieren Sie unter <strong>Trainingsdaten → Sammlung</strong> die <strong>Quellaufnahme</strong> und starten Sie eine Beobachtungssitzung. Prüfen Sie Datensatzordner, Aufnahmeintervall und <strong>Aufnahmefreigabe</strong>. Bei aktiver Freigabe werden Bilder nur gespeichert, solange die Bewegungsaktivierung gehalten oder eingerastet ist.</p>
+          <p>Die Sammlung schreibt saubere Bilder. Labels entstehen erst bei der Hintergrundannotation.</p>
+        </article>
+        <article class="topic" id="no-labels" data-accent="purple">
+          <h3>Bilder wurden gespeichert, aber der Labelordner ist leer</h3>
+          <p>Wählen Sie unter <strong>Trainingsdaten → Annotationssuite</strong> ein primäres ONNX-Modell und bei Bedarf weitere Modelle aus. Starten Sie dann die Annotation der erfassten Bilder.</p>
+          <p>Beobachten Sie den Hintergrundauftrag. Fehlen geeignete Erkennungen, prüfen Sie Modell, Annotationskonfidenz oder Übereinstimmungsüberlappung. Senken Sie Schwellen nicht nur, um Labels zu erzeugen: Prüfen Sie zuerst mehrere Bilder.</p>
+        </article>
+        <article class="topic" id="annotation-missing-objects" data-accent="pink">
+          <h3>Der Annotator übersieht Objekte, die das Modell erkennen kann</h3>
+          <ol>
+            <li>Prüfen Sie Modellwahl und Übereinstimmung der Klassen mit den Bildern.</li>
+            <li>Jeder Durchlauf kann pro Objekt eine Stimme liefern. Bei zwei Modellen mit je zwei Durchläufen sind mindestens 2 von 4 Treffern nötig. Bei drei Modellen mit je drei Durchläufen sind es 6 von 9. Mehr Durchläufe pro Modell erhöhen die Gesamtzahl und die erforderliche Trefferzahl.</li>
+            <li>Ändern Sie <strong>Annotationskonfidenz</strong> und <strong>Übereinstimmungsüberlappung</strong> vorsichtig und prüfen Sie danach die Ergebnisse.</li>
+          </ol>
+          <p>Aktivieren Sie <strong>Vorhandene Labels ersetzen</strong> nur, wenn Sie gespeicherte Labels dieses Datensatzes überschreiben möchten.</p>
+        </article>
+        <article class="topic" id="dataset-archive" data-accent="yellow">
+          <h3>Im Datensatz-ZIP fehlen Bilder oder Labels</h3>
+          <p>Prüfen Sie, ob Bilder und passende YOLO-Labeldateien im Datensatzordner liegen. Ausgeschlossene Bilder gehören nicht zum Trainingssatz. Führen Sie nach Annotation und Prüfung <strong>Datensatz-ZIP erstellen</strong> aus; das Archiv enthält <code>data.yaml</code>, <code>classes.txt</code> und die Validierungsaufteilung.</p>
+        </article>
+      </section>
+
+      <section class="category" id="data-review">
+        <div class="category-header"><h2>Training: Prüfung</h2><span class="category-label">MANUELLE ANNOTATION</span></div>
+        <article class="topic" id="review-boxes">
+          <h3>Eine automatisch gesetzte Box ist falsch</h3>
+          <p>Öffnen Sie <strong>Trainingsdaten → Prüfung</strong>, aktualisieren Sie die Warteschlange und wählen Sie das Bild. Wählen und löschen Sie die falsche Box, wählen Sie die Klasse und zeichnen Sie durch Ziehen oder zwei gegenüberliegende Eckpunkte eine neue. Vergrößern Sie kleine Objekte mit den Zoomfunktionen.</p>
+          <p><strong>Als akzeptiert markieren</strong> wechselt zum nächsten Bild. <strong>Vom Training ausschließen</strong> hält eine schlechte Probe aus dem nächsten Archiv fern, ohne das Quellbild zu löschen.</p>
+        </article>
+        <article class="topic" id="review-classes" data-accent="purple">
+          <h3>Ich brauche Klassen, die das Annotationsmodell nicht enthält</h3>
+          <p>Ergänzen Sie fehlende Klassennamen in der <strong>Klassenbibliothek</strong> der Prüfung und wählen Sie die Klasse vor dem Zeichnen. Diese Bibliothek ist unabhängig vom Annotationsmodell. Bis zu neun Klassen lassen sich auf <strong>Nummernblock 1–9</strong> legen; die Auswahlliste enthält weiterhin alle Klassen.</p>
+          <p>Prüfen Sie Klassennamen und IDs vor dem ZIP-Bau. Eine optisch korrekte Box mit falscher Klasse trainiert falsches Verhalten.</p>
+        </article>
+        <article class="topic" id="review-shortcuts" data-accent="pink">
+          <h3>Die Prüftastenkürzel funktionieren anders als erwartet</h3>
+          <p>Lassen Sie den Fokus im Prüfbereich. <strong>Pfeil hoch</strong> und <strong>Pfeil runter</strong> wechseln das Bild. Unter <strong>Akzeptieren + weiter</strong> wählen Sie <strong>Enter</strong> oder <strong>Leertaste</strong>; Nummernblock 1–9 wechselt zugewiesene Klassen. Prüfen Sie Klasse und Bild vor dem Bestätigen.</p>
+        </article>
+      </section>
+
+      <section class="category" id="local-training">
+        <div class="category-header"><h2>Training: lokale Läufe</h2><span class="category-label">LAUFZEIT &amp; VORPRÜFUNG</span></div>
+        <article class="topic" id="training-runtime">
+          <h3>Beim Training fehlt die lokale Laufzeit</h3>
+          <p>Öffnen Sie <strong>Trainingsdaten → Training</strong> und wählen Sie <strong>Laufzeit prüfen</strong>. Fehlt sie, wählen Sie <strong>Trainingslaufzeit installieren</strong>. Die Installation lädt die Abhängigkeiten für das lokale VaporLock-Training in die aktuelle VaporLock-Kopie.</p>
+          <p>Der Trainingsstatus zeigt, ob die Installation noch läuft oder fehlgeschlagen ist. NVIDIA-Systeme können die passende CUDA-Trainingslaufzeit installieren; andere Systeme können die CPU nutzen.</p>
+        </article>
+        <article class="topic" id="onnx-training" data-accent="yellow">
+          <h3>Meine ONNX-Datei ist nicht als Trainingsbasis verfügbar</h3>
+          <p>Eine <code>.onnx</code>-Datei ist hier ein Inferenzexport, kein trainierbarer Checkpoint. Wählen Sie unter <strong>Training → Basismodell</strong> einen kompatiblen <code>.pt</code>-Checkpoint oder eine <code>.yaml</code>-Modelldefinition aus der lokalen Bibliothek. Behalten Sie die <code>.onnx</code>-Datei für Erkennung oder Annotation.</p>
+        </article>
+        <article class="topic" id="training-dataset-missing" data-accent="purple">
+          <h3>Das Training findet meine Datensatzbilder nicht</h3>
+          <p>Erstellen Sie den vorbereiteten Datensatz unter <strong>Sammlung</strong>, aktualisieren Sie dann <strong>Training → Vorbereiteter Datensatz</strong> und wählen Sie ihn. <strong>Trainingsvorprüfung</strong> prüft <code>data.yaml</code>, Bild/Label-Paare, freien Speicherplatz und verfügbaren NVIDIA-Speicher.</p>
+          <p>Nach dem Verschieben eines vorbereiteten Datensatzes erstellen Sie ihn neu oder wählen einen gültigen lokalen Datensatz. Ein anderes ZIP repariert keine Pfade in einer alten <code>data.yaml</code>.</p>
+        </article>
+        <article class="topic" id="training-stalled" data-accent="pink">
+          <h3>Das Training scheint festzustecken</h3>
+          <p>Prüfen Sie Auftragsstatus und <strong>Status &amp; Diagnose</strong> auf Fehler. Erste Epoche, größere Bilder und CPU-Training können deutlich länger als die Vorprüfung dauern. Beheben Sie gemeldete Fehler, bevor Sie einen weiteren Lauf starten.</p>
+          <p>Testen Sie kontrolliert mit kleineren Bildern oder einer speichergerechten Batchgröße. Behalten Sie Ausgabe- und Datensatzordner, bis Sie die erzeugten Checkpoints geprüft haben.</p>
         </article>
       </section>
 
@@ -544,9 +609,11 @@
           <p>Wählen Sie die <strong>offizielle KMBox-A-DLL</strong> unter <strong>Bewegung → Ausgabegerät → Hardware-Bewegungsadapter</strong> und prüfen Sie Hersteller- und Produkt-IDs. Die App nutzt dokumentierte Initialisierungs- und Bewegungsaufrufe; fremde oder inkompatible DLLs stellen den benötigten Adapter nicht bereit.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
-          <h3>Die Controllerausgabe funktioniert, aber das Ziel liest einen anderen Controller</h3>
-          <p>Prüfen Sie unter <strong>Bewegung → Ausgabegerät</strong> die <strong>Controllerroute</strong>. <strong>Meinen Controller spiegeln</strong> spiegelt physische Eingaben in die Xbox-kompatible Ausgabe für Programme, die Controller 1 lesen; <strong>Neuer virtueller Controller</strong> erzeugt ein weiteres Gerät. Prüfen Sie Stickbewegung und Slotreihenfolge mit <strong>Windows-Controllertest öffnen</strong>.</p>
-          <p>Wählen Sie <strong>Controller-Unterstützung installieren</strong> und bestätigen Sie die Windows-Abfrage. Der freigegebene Dienst startet bei Bedarf für Controller-Sitzungen. Blockiert eine alte Einrichtung die Installation, wählen Sie <strong>Alte Einrichtung reparieren</strong> und versuchen Sie es erneut.</p>
+          <h3>Doppelte Eingaben oder der falsche Controller reagiert</h3>
+          <p>Beenden Sie die Sitzung und öffnen Sie <strong>Output devices → Input routing</strong>. Wenn das Spiel beide Controller liest oder Sie unsicher sind, wählen Sie <strong>Both pads · no mirror</strong>. Die Eingaben des physischen Controllers werden dann nur einmal übertragen.</p>
+          <p>Wählen Sie <strong>Virtual pad only · mirror</strong> nur, wenn Sie im Spiel ausschließlich den virtuellen Xbox One-Controller auswählen können. Die Anzeige 1 → 2 bedeutet, dass Sie dort Controller 2 wählen. Beide Geräte bleiben in Windows sichtbar.</p>
+          <p>Für Maus und Tastatur aktivieren Sie das Zielfenster und drücken <strong>F8</strong> oder die zugewiesene Taste. Die Anzeige zeigt, ob die Umwandlung aktiv ist, pausiert oder auf den Fokus wartet. Lassen Sie <strong>Send only controller input</strong> aktiviert. Bei rohen Mauseingaben wählen Sie im Spiel ausschließlich den Controller. Setzen Sie <strong>Fast flick carry-over</strong> auf 0 ms, um Restbewegungen nach schnellen Richtungswechseln zu verwerfen.</p>
+          <p>Die optionale Controllerunterstützung erfordert eine gesonderte Installation mit Administratorbestätigung unter Windows.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>Virtuelle Mausausgabe ist nicht verfügbar</h3>

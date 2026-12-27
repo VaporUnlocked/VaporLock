@@ -260,10 +260,10 @@
   </div>
 
   <header class="intro">
-<nav class="language-nav" aria-label="Languages"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en" aria-current="page">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a></nav>
+<nav class="language-nav" aria-label="Languages"><a href="VaporLock_Settings_Guide_en.html" lang="en" hreflang="en" aria-current="page">English</a> <a href="VaporLock_Settings_Guide_zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a> <a href="VaporLock_Settings_Guide_de.html" lang="de" hreflang="de">Deutsch</a> <a href="VaporLock_Settings_Guide_ru.html" lang="ru" hreflang="ru">Русский</a> <a href="VaporLock_Settings_Guide_fr.html" lang="fr" hreflang="fr">Français</a> <a href="VaporLock_Settings_Guide_ar.html" lang="ar" hreflang="ar">العربية</a></nav>
     <p class="kicker">VAPORLOCK / SETTINGS</p>
     <h1>VaporLock settings guide</h1>
-    <p class="intro-copy">Find the symptom you see, change one setting, then test again. Browse everyday tuning in Common Symptoms or open Uncommon Symptoms for image collection, integrations, and hardware.</p>
+    <p class="intro-copy">Find the symptom you see, change one setting, then test again. Browse everyday tuning in Common Symptoms or open Uncommon Symptoms for training, integrations, and hardware.</p>
     <div class="principle"><strong>One change at a time.</strong> Changing several settings together makes it hard to tell which one helped.</div>
   </header>
 
@@ -285,7 +285,9 @@
         <a href="#last-checks">Last checks</a>
       </div>
       <div class="section-links" id="links-uncommon" hidden>
-        <a href="#data-collection">Image collection</a>
+        <a href="#data-collection">Training: collection</a>
+        <a href="#data-review">Training: review</a>
+        <a href="#local-training">Training: local runs</a>
         <a href="#local-api">API Suite</a>
         <a href="#hardware-output">External hardware</a>
         <a href="#advanced-models">Advanced models</a>
@@ -423,6 +425,10 @@
           <p>Start a capture session, then check <strong>Targeting → Preview</strong> and confirm <strong>Live preview</strong> is enabled. Verify the selected monitor and region under <strong>Targeting → Capture</strong>.</p>
           <p>The preview displays annotated frames only during an active session. Turning it off removes preview encoding work, but does not by itself disable capture or detection.</p>
         </article>
+        <article class="topic" id="missing-overlay" data-accent="pink">
+          <h3>Tracks appear in the preview but not on screen</h3>
+          <p>Turn on <strong>Desktop overlay</strong> on the Overlay page, and start capture. The global overlay shortcut controls the same switch. Use <strong>Capture &amp; Preview</strong> for the preview inside the app. Window overlays follow the selected window. Video files and devices use a centred overlay on the selected display.</p>
+        </article>
         <article class="topic" id="settings-not-sticking" data-accent="purple">
           <h3>My settings revert when I reopen VaporLock</h3>
           <p>Save the current profile and check the profile chosen in the top bar on the next launch. Different profiles can hold different model, targeting, movement, and preview settings.</p>
@@ -488,14 +494,73 @@
       </div>
 
       <div id="panel-uncommon" role="tabpanel" aria-labelledby="tab-uncommon" tabindex="0" hidden>
-      <p class="guide-lead">For less frequent workflows: image collection, API integrations, device output, and unusual model exports.</p>
+      <p class="guide-lead">Less frequent workflows: collection, annotation, review, and local training require Premium. This section also covers API integrations, device output, and unusual model exports.</p>
 
       <section class="category" id="data-collection">
-        <div class="category-header"><h2>Image collection</h2><span class="category-label">IMAGES</span></div>
+        <div class="category-header"><h2>Training: collection</h2><span class="category-label">IMAGES &amp; LABELS</span></div>
         <article class="topic" id="no-samples">
-          <h3>No images are being saved</h3>
-          <p>In <strong>Image collection</strong>, enable <strong>Source capture</strong> and start an observation session. Check the image folder, capture interval, and <strong>Capture gate</strong>. With the gate enabled, images are saved only while the movement activation input is held or locked.</p>
-          <p>Collection writes clean images. It does not create labels.</p>
+          <h3>No training images are being saved</h3>
+          <p>In <strong>Training Data → Collection</strong>, enable <strong>Source capture</strong> and start an observation session. Check the dataset folder, capture interval, and <strong>Capture gate</strong>. With the gate enabled, images are saved only while the movement activation input is held or locked.</p>
+          <p>Collection writes clean images. It does not create labels until you run background annotation.</p>
+        </article>
+        <article class="topic" id="no-labels" data-accent="purple">
+          <h3>Images were saved but the labels folder is empty</h3>
+          <p>In <strong>Training Data → Annotation Suite</strong>, choose a primary ONNX model and any additional models, then select <strong>Annotate captured images</strong>.</p>
+          <p>Watch the background task status. If the images contain no qualifying detections, the model, annotation confidence, or agreement overlap may need review. Do not lower thresholds merely to produce labels: check several images in Review first.</p>
+        </article>
+        <article class="topic" id="annotation-missing-objects" data-accent="pink">
+          <h3>The annotator misses objects the model can see</h3>
+          <ol>
+            <li>Check that the intended model is selected and its classes match the images.</li>
+            <li>With multiple models, every run can contribute one matching detection per object. Two models run at least twice each and need 2 of 4 detections at that minimum. Three models run at least three times each and need 6 of 9. Increasing <strong>Runs per model per image</strong> increases both the total and the required count.</li>
+            <li>Adjust <strong>Annotation confidence</strong> and <strong>Agreement overlap</strong> conservatively, then inspect the results in Review.</li>
+          </ol>
+          <p>Enable <strong>Replace existing labels</strong> only when you intend to overwrite labels already saved in that dataset.</p>
+        </article>
+        <article class="topic" id="dataset-archive" data-accent="yellow">
+          <h3>The dataset ZIP is missing images or labels</h3>
+          <p>Check that images and their paired YOLO label files exist in the chosen dataset folder. Excluded images are not part of the training set. Run <strong>Build dataset ZIP</strong> after annotation and review; the build creates the archive with <code>data.yaml</code>, <code>classes.txt</code>, and the validation split.</p>
+        </article>
+      </section>
+
+      <section class="category" id="data-review">
+        <div class="category-header"><h2>Training: review</h2><span class="category-label">MANUAL ANNOTATION</span></div>
+        <article class="topic" id="review-boxes">
+          <h3>An automatically placed box is wrong</h3>
+          <p>Open <strong>Training Data → Review</strong>, refresh the queue, and select the image. Select a box to delete it, then choose the intended class and draw a replacement by dragging or clicking two opposite corners. Use the image zoom controls to work on small objects.</p>
+          <p><strong>Mark accepted</strong> advances to the next image. <strong>Exclude from training</strong> keeps a bad sample out of the next archive without deleting the source image.</p>
+        </article>
+        <article class="topic" id="review-classes" data-accent="purple">
+          <h3>I need classes the annotation model did not provide</h3>
+          <p>Use the <strong>Class library</strong> in Review to add the missing class names, then select the class before drawing new boxes. The review class library is independent of the annotation model. You can map up to nine classes to <strong>Numpad 1–9</strong>; the dropdown still exposes every class.</p>
+          <p>Check class names and IDs before building the ZIP. A visually correct box with the wrong class trains the wrong behavior.</p>
+        </article>
+        <article class="topic" id="review-shortcuts" data-accent="pink">
+          <h3>Review shortcuts are not doing what I expect</h3>
+          <p>Keep focus inside the Review panel. <strong>Up</strong> and <strong>Down</strong> move through images. The <strong>Approve + next</strong> control chooses <strong>Enter</strong> or <strong>Space</strong> for acceptance; Numpad 1–9 switches assigned classes. Check the selected class and image before pressing the approval key.</p>
+        </article>
+      </section>
+
+      <section class="category" id="local-training">
+        <div class="category-header"><h2>Training: local runs</h2><span class="category-label">RUNTIME &amp; PREFLIGHT</span></div>
+        <article class="topic" id="training-runtime">
+          <h3>Training says the local runtime is missing</h3>
+          <p>Open <strong>Training Data → Training</strong> and run <strong>Check runtime</strong>. If unavailable, choose <strong>Install training runtime</strong>. Installation downloads the dependencies for the local VaporLock trainer into the current VaporLock copy.</p>
+          <p>Use the Training status to distinguish an install still in progress from a failed one. NVIDIA systems may install the matching CUDA training runtime; others can train on CPU.</p>
+        </article>
+        <article class="topic" id="onnx-training" data-accent="yellow">
+          <h3>My ONNX file is not available as a training base</h3>
+          <p>An <code>.onnx</code> file is an inference export, not a trainable checkpoint in this workflow. In <strong>Training → Base model</strong>, choose a compatible <code>.pt</code> checkpoint or <code>.yaml</code> model definition from the local models library. Keep the <code>.onnx</code> file for detection or annotation.</p>
+        </article>
+        <article class="topic" id="training-dataset-missing" data-accent="purple">
+          <h3>Training cannot find my dataset images</h3>
+          <p>Build the prepared dataset from <strong>Collection</strong>, then refresh and select it under <strong>Training → Prepared dataset</strong>. Run <strong>Training preflight</strong> to check <code>data.yaml</code>, image/label pairs, free space, and available NVIDIA memory.</p>
+          <p>If you moved a prepared dataset after building it, rebuild or select a valid local dataset. Merely selecting a ZIP from elsewhere does not repair paths inside an old <code>data.yaml</code>.</p>
+        </article>
+        <article class="topic" id="training-stalled" data-accent="pink">
+          <h3>Training appears stalled</h3>
+          <p>Check the Training task status and <strong>Status &amp; Diagnostics</strong> for a current error. The first epoch, larger image sizes, and CPU training can take much longer than the preflight. If the task reports a failure, resolve that message before starting another run.</p>
+          <p>Try a smaller image size or a memory-safe batch setting for a controlled test. Keep output and dataset folders until you have checked the produced checkpoints.</p>
         </article>
       </section>
 
@@ -531,8 +596,8 @@
         <div class="category-header"><h2>External hardware</h2><span class="category-label">OUTPUT DEVICE</span></div>
         <article class="topic" id="serial-hardware">
           <h3>MAKCU or a serial HID bridge will not move</h3>
-          <p>In <strong>Aim &amp; Output → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge for supported Arduino, RP2350, and Teensy setups. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
-          <p>Close other software holding that serial port. Start capture and check <strong>Status &amp; Diagnostics</strong>: VaporLock validates the adapter before output and stops the session on a device write failure.</p>
+          <p>In <strong>Aim &amp; Output → Output device</strong>, choose the transport matching the device protocol: MAKCU legacy, MAKCU binary, or VaporLock HID bridge. The bridge sketch supports native-USB RP2040 and RP2350 boards, SAMD boards such as Arduino Zero and MKR models, Arduino Micro and Leonardo, and Teensy boards. Under <strong>Hardware movement adapters</strong> on that same tab, enter the Windows <code>COM</code> port and the device's configured baud rate.</p>
+          <p>Close other software holding that serial port. VaporLock sends a no-movement <code>VLMB HELLO</code> check before a bridge session is accepted. A port that opens without returning <code>VLMB READY 1</code> is rejected before any movement output. The included firmware supports native-USB RP2040/RP2350, SAMD, Teensy and ESP32-S2/S3/P4/S31 boards. Start capture and check <strong>Status &amp; Diagnostics</strong> for the exact adapter error.</p>
         </article>
         <article class="topic" id="kmbox-net" data-accent="purple">
           <h3>KMBox Net is selected but no movement reaches it</h3>
@@ -544,9 +609,11 @@
           <p>Select the <strong>official KMBox A DLL</strong> under <strong>Aim &amp; Output → Output device → Hardware movement adapters</strong> and check the device vendor and product IDs. The app uses the documented initialization and movement calls; a DLL from another device or an incompatible version will not provide the needed adapter.</p>
         </article>
         <article class="topic" id="virtual-controller" data-accent="yellow">
-          <h3>Controller output works, but the destination reads another controller</h3>
-          <p>In <strong>Aim &amp; Output → Output device</strong>, check <strong>Controller route</strong>. <strong>Mirror my controller</strong> mirrors physical input into the Xbox-compatible output for software reading Controller 1; <strong>New virtual controller</strong> creates another device. Use <strong>Open Windows controller test</strong> to check stick motion and slot order.</p>
-          <p>Choose <strong>Install controller support</strong> and approve the Windows setup prompt. The approved service starts when controller sessions need it. If an old setup blocks installation, choose <strong>Repair leftover setup</strong>, then retry installation.</p>
+          <h3>Controller input repeats or the wrong pad responds</h3>
+          <p>Stop the session and open <strong>Output devices → Input routing</strong>. Choose <strong>Both pads · no mirror</strong> if the game reads both controllers or you are unsure. Your physical pad supplies its own buttons, triggers and sticks once.</p>
+          <p>Choose <strong>Virtual pad only · mirror</strong> when you can select the virtual Xbox One alone in the game. The routing tab shows the physical and virtual numbers in order. If it shows 1 → 2, choose Controller 2. Windows still exposes both devices.</p>
+          <p>For <strong>Mouse and keyboard</strong>, focus the destination window and press <strong>F8</strong> or your chosen conversion key. The input routing tab shows whether conversion is on, paused or waiting for focus. Leave <strong>Send only controller input</strong> enabled to block standard mouse input and mapped keys. If the game reads raw mouse input, select controller-only input there too. Set <strong>Fast flick carry-over</strong> to 0 ms to discard excess movement after a flick.</p>
+          <p>The controller component is optional and requires an explicit installation with Windows administrator approval. Selecting the transport alone does not install it.</p>
         </article>
         <article class="topic" id="virtual-mouse" data-accent="purple">
           <h3>Virtual mouse output is unavailable</h3>
