@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vaporlock::hardware {
@@ -40,6 +41,9 @@ struct HardwareOutputConfig {
 [[nodiscard]] std::string makeMakcuLegacyMoveCommand(int x, int y);
 [[nodiscard]] std::vector<std::uint8_t> makeMakcuBinaryMoveFrame(int x, int y);
 [[nodiscard]] std::string makeVaporLockBridgeMoveCommand(int x, int y);
+// Validate a complete, movement-free bridge response. The native output path
+// uses this before accepting a serial adapter as ready.
+[[nodiscard]] bool isVaporLockBridgeReady(std::string_view response);
 [[nodiscard]] bool parseKmboxDeviceCode(const std::wstring& value, std::uint32_t& code);
 
 class HardwareMovementOutput {

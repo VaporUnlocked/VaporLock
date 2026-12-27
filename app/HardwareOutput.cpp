@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cctype>
 #include <cstddef>
 #include <cwchar>
@@ -234,7 +235,7 @@ void configureSerialFormat(DCB& settings, int baud) {
     settings.fNull = FALSE;
 }
 
-bool configureSerial(HANDLE handle, int baud, std::wstring& error) {
+bool configureSerial(HANDLE handle, int baud, bool avoidBridgeReset, std::wstring& error) {
     DCB settings{};
     settings.DCBlength = sizeof(settings);
     if (!GetCommState(handle, &settings)) {
@@ -243,6 +244,13 @@ bool configureSerial(HANDLE handle, int baud, std::wstring& error) {
         return false;
     }
     configureSerialFormat(settings, baud);
+    // Native USB boards can reset when DTR or RTS changes on open. Keep the
+    // bridge application running so the diagnostic handshake cannot race its
+    // bootloader. MAKCU keeps the historical signal behavior.
+    if (avoidBridgeReset) {
+        settings.fDtrControl = DTR_CONTROL_DISABLE;
+        settings.fRtsControl = RTS_CONTROL_DISABLE;
+    }
     if (!SetCommState(handle, &settings)) {
         error = L"Windows rejected the selected serial settings (error "
             + std::to_wstring(GetLastError()) + L"). Check the device baud rate.";
@@ -376,6 +384,89 @@ std::string makeVaporLockBridgeMoveCommand(int x, int y) {
     return "VLMB 1 " + std::to_string(clampI16(x)) + " " + std::to_string(clampI16(y)) + "\n";
 }
 
+bool isVaporLockBridgeReady(std::string_view response) {
+    while (!response.empty()) {
+        const auto end = response.find('\n');
+        auto line = response.substr(0, end == std::string_view::npos ? response.size() : end);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (end != std::string_view::npos && line == "VLMB READY 1") return true;
+        if (end == std::string_view::npos) break;
+        response.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+bool probeSerialBridge(HANDLE handle, int baud, std::wstring& error) {
+    if (handle == INVALID_HANDLE_VALUE) {
+        error = L"The USB bridge port is not open.";
+        return false;
+    }
+    COMMTIMEOUTS previous{};
+    if (!GetCommTimeouts(handle, &previous)) {
+        error = L"Windows could not read the USB bridge timeout settings.";
+        return false;
+    }
+    COMMTIMEOUTS probe = previous;
+    probe.ReadIntervalTimeout = 20;
+    probe.ReadTotalTimeoutMultiplier = 0;
+    probe.ReadTotalTimeoutConstant = 45;
+    if (!SetCommTimeouts(handle, &probe)) {
+        error = L"Windows could not prepare the USB bridge diagnostic.";
+        return false;
+    }
+
+    const std::string hello = "VLMB HELLO 1\n";
+    io::BoundedWindowsWrite writer;
+    std::string response;
+    response.reserve(256);
+    bool ready = false;
+    for (int attempt = 0; attempt < 3 && !ready; ++attempt) {
+        PurgeComm(handle, PURGE_RXABORT | PURGE_RXCLEAR);
+        const DWORD writeFailure = writer.write(handle, hello.data(), static_cast<DWORD>(hello.size()),
+                                                serialWriteTimeoutMilliseconds(static_cast<DWORD>(hello.size()), baud));
+        if (writeFailure != ERROR_SUCCESS) {
+            error = writeFailure == ERROR_TIMEOUT
+                ? L"The USB bridge did not accept its diagnostic request in time."
+                : L"Windows could not query the USB bridge (error " + std::to_wstring(writeFailure) + L").";
+            SetCommTimeouts(handle, &previous);
+            return false;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(420);
+        while (std::chrono::steady_clock::now() < deadline && response.size() < 256) {
+            OVERLAPPED operation{};
+            operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!operation.hEvent) break;
+            std::array<char, 64> buffer{};
+            DWORD count = 0;
+            const BOOL started = ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &count, &operation);
+            if (!started && GetLastError() == ERROR_IO_PENDING) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                const DWORD wait = static_cast<DWORD>(std::clamp<std::int64_t>(remaining.count(), 1, 100));
+                if (WaitForSingleObject(operation.hEvent, wait) == WAIT_OBJECT_0)
+                    GetOverlappedResult(handle, &operation, &count, FALSE);
+                else {
+                    CancelIoEx(handle, &operation);
+                    GetOverlappedResult(handle, &operation, &count, TRUE);
+                }
+            }
+            if (started || count) {
+                response.append(buffer.data(), count);
+                if (isVaporLockBridgeReady(response)) { ready = true; }
+            }
+            CloseHandle(operation.hEvent);
+            if (ready) break;
+        }
+        if (!ready) response.clear();
+    }
+    SetCommTimeouts(handle, &previous);
+    if (!ready) {
+        error = L"The selected COM port did not identify itself as a VaporLock bridge. Check the uploaded firmware, USB mode and board port.";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 bool parseKmboxDeviceCode(const std::wstring& value, std::uint32_t& code) {
     std::wstring text = uppercase(trim(value));
     if (text.rfind(L"0X", 0) == 0) text.erase(0, 2);
@@ -439,8 +530,15 @@ bool HardwareMovementOutput::prepare(int transport, const HardwareOutputConfig& 
                 : L"Reconnect the device and check its COM port under Output devices.";
             return false;
         }
-        if (!configureSerial(state->serial, config.serialBaud, error)) {
+        if (!configureSerial(state->serial, config.serialBaud,
+                             transport == kSerialHidBridgeTransport, error)) {
             CloseHandle(state->serial);
+            return false;
+        }
+        if (transport == kSerialHidBridgeTransport && !probeSerialBridge(state->serial, state->serialBaud, error)) {
+            PurgeComm(state->serial, PURGE_TXABORT | PURGE_TXCLEAR | PURGE_RXABORT | PURGE_RXCLEAR);
+            CloseHandle(state->serial);
+            state->serial = INVALID_HANDLE_VALUE;
             return false;
         }
         m_impl = std::move(state);
